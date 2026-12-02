@@ -17,6 +17,10 @@ Cách dễ nhất để hình dung một database là một file bảng tính (n
 - Mỗi **cột** (column) là một thuộc tính mà đối tượng nào cũng có: tên, thành phố, giá bán.
 - **Database** là nơi chứa tất cả các bảng đó, cùng các quy tắc giữ cho dữ liệu đúng.
 
+Bấm từng nút bên dưới để xem bảng, hàng, cột và database nằm ở đâu trên dữ liệu thật của cửa hàng:
+
+<TableAnatomy />
+
 Điểm khác lớn nhất giữa database và bảng tính là **database có cấu trúc chặt chẽ**. Trong bảng tính, mỗi ô có thể chứa bất cứ thứ gì, và hai trang có thể ghi cùng một thông tin theo hai kiểu khác nhau. Trong database:
 
 - Mỗi bảng có một danh sách cột cố định, và mỗi cột được khai báo một **kiểu dữ liệu** (data type): số nguyên, chuỗi chữ, ngày tháng. PostgreSQL và MySQL sẽ từ chối nếu bạn đưa chữ vào cột giá. SQLite, phần mềm chạy trong các ô thực hành của khóa học, dễ dãi hơn ở điểm này; bài 26 sẽ nói rõ sự khác biệt đó.

@@ -1,0 +1,105 @@
+---
+// Minh họa database / bảng / hàng / cột trên dữ liệu thật của bảng customers.
+// Dùng trong MDX: <TableAnatomy />. Chỉ HTML + CSS (radio + :has()), không cần JS.
+// name của nhóm radio cố định, nên mỗi trang chỉ dùng component này một lần.
+const cols = ['id', 'name', 'city', 'joined_on'];
+const rows = [
+  ['1', 'Nguyễn Thu Hà', 'Hà Nội', '2024-02-11'],
+  ['2', 'Trần Minh Khoa', 'TP.HCM', '2024-03-05'],
+  ['3', 'Lê Bảo Ngọc', 'Đà Nẵng', '2024-05-20'],
+  ['4', 'Phạm Quốc Huy', 'TP.HCM', '2024-07-01'],
+];
+const ROW = 2; // hàng được tô ở chế độ "Hàng" (Lê Bảo Ngọc)
+const COL = 2; // cột được tô ở chế độ "Cột" (city)
+const tabs = ['customers', 'orders', 'order_items', 'products'];
+const modes = [
+  { id: 'table', label: 'Bảng', text: 'Bảng customers chứa một loại thông tin: khách hàng. Cửa hàng còn ba bảng khác, mỗi bảng là một "trang" ở dưới.' },
+  { id: 'row', label: 'Hàng', text: 'Một hàng là một khách hàng cụ thể: Lê Bảo Ngọc, mã 3, ở Đà Nẵng, tham gia ngày 2024-05-20.' },
+  { id: 'col', label: 'Cột', text: 'Cột city là một thuộc tính mà khách nào cũng có. Mọi ô trong cột cùng một loại thông tin: tên thành phố.' },
+  { id: 'db', label: 'Database', text: 'Database chứa cả bốn bảng customers, orders, order_items, products, cùng các quy tắc giữ dữ liệu đúng.' },
+];
+---
+
+<figure class="anatomy">
+  <fieldset class="anatomy-pick">
+    <legend>Tô sáng:</legend>
+    {modes.map((m, i) => (
+      <label>
+        <input type="radio" name="anatomy-mode" value={m.id} checked={i === 0} />
+        <span>{m.label}</span>
+      </label>
+    ))}
+  </fieldset>
+
+  <div class="anatomy-db">
+    <span class="anatomy-dbname" aria-hidden="true">database: shop</span>
+    <div class="anatomy-scroll">
+      <table>
+        <thead>
+          <tr>{cols.map((c, j) => <th class={j === COL ? 'is-col' : undefined} scope="col">{c}</th>)}</tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr class={i === ROW ? 'is-row' : undefined}>
+              {r.map((v, j) => <td class={j === COL ? 'is-col' : undefined}>{v}</td>)}
+            </tr>
+          ))}
+          <tr class="anatomy-more"><td colspan={cols.length}>… còn 8 khách nữa, và các cột email, phone, referred_by</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="anatomy-tabs" aria-label="Các bảng trong database">
+      {tabs.map((t, i) => <span class={i === 0 ? 'is-open' : undefined}>{t}</span>)}
+    </div>
+  </div>
+
+  <figcaption>
+    {modes.map((m) => <span class={`anatomy-cap cap-${m.id}`}>{m.text}</span>)}
+  </figcaption>
+</figure>
+
+<style>
+  .anatomy { margin: 1.5rem 0; }
+  .anatomy-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); border: 0; padding: 0; margin: 0 0 var(--space-3); }
+  .anatomy-pick legend { float: left; margin-right: var(--space-2); color: var(--ink-soft); font-size: var(--step--1); }
+  .anatomy-pick label { position: relative; cursor: pointer; }
+  .anatomy-pick input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .anatomy-pick span {
+    display: inline-block; padding: 0.3rem 0.85rem; border: 1px solid var(--rule-strong);
+    border-radius: 999px; background: var(--surface); color: var(--ink); font-size: var(--step--1); font-weight: 500;
+  }
+  .anatomy-pick input:checked + span { background: var(--mark); border-color: var(--mark); color: var(--mark-ink); font-weight: 600; }
+  .anatomy-pick input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  .anatomy-db { position: relative; border: 2px dashed var(--rule); border-radius: var(--radius-m); background: var(--paper); padding: var(--space-4); padding-top: var(--space-5); }
+  .anatomy-dbname { position: absolute; top: -0.75rem; left: var(--space-3); padding: 0 0.5rem; background: var(--paper); color: var(--ink-soft); font: 600 var(--step--1) var(--font-code); visibility: hidden; }
+  .anatomy-scroll { overflow-x: auto; }
+  .anatomy table { width: 100%; min-width: 28rem; border-collapse: collapse; background: var(--surface); font-size: var(--step--1); }
+  .anatomy th, .anatomy td { padding: 0.4rem 0.7rem; border: 1px solid var(--rule); text-align: left; white-space: nowrap; transition: background-color 0.15s; }
+  .anatomy th { font-family: var(--font-code); font-weight: 600; background: var(--surface-sunken); }
+  .anatomy td { color: var(--ink); }
+  .anatomy .anatomy-more td { color: var(--ink-soft); font-style: italic; }
+  .anatomy-tabs { display: flex; gap: 2px; margin-top: var(--space-2); overflow-x: auto; }
+  .anatomy-tabs span { padding: 0.25rem 0.7rem; border: 1px solid var(--rule); border-top: 0; border-radius: 0 0 var(--radius-s) var(--radius-s); background: var(--surface-sunken); color: var(--ink-soft); font: 500 var(--step--1) var(--font-code); }
+  .anatomy-tabs .is-open { background: var(--surface); color: var(--ink); font-weight: 700; }
+
+  .anatomy-cap { display: none; }
+  figcaption { margin-top: 0.6rem; color: var(--ink-soft); font-size: 0.95rem; }
+
+  /* Bảng: tô toàn bộ bảng đang mở và tab của nó */
+  .anatomy:has(input[value='table']:checked) :is(th, td, .anatomy-tabs .is-open) { background: var(--mark); color: var(--mark-ink); }
+  .anatomy:has(input[value='table']:checked) table { outline: 3px solid var(--mark); }
+  /* Hàng */
+  .anatomy:has(input[value='row']:checked) .is-row td { background: var(--mark); color: var(--mark-ink); font-weight: 600; }
+  /* Cột */
+  .anatomy:has(input[value='col']:checked) .is-col { background: var(--mark); color: var(--mark-ink); font-weight: 600; }
+  /* Database: khung ngoài cùng, gồm mọi tab */
+  .anatomy:has(input[value='db']:checked) .anatomy-db { border: 3px solid var(--mark); }
+  .anatomy:has(input[value='db']:checked) .anatomy-dbname { visibility: visible; color: var(--ink); }
+  .anatomy:has(input[value='db']:checked) .anatomy-tabs span { background: var(--mark); color: var(--mark-ink); border-color: var(--mark); }
+
+  .anatomy:has(input[value='table']:checked) .cap-table,
+  .anatomy:has(input[value='row']:checked) .cap-row,
+  .anatomy:has(input[value='col']:checked) .cap-col,
+  .anatomy:has(input[value='db']:checked) .cap-db { display: inline; }
+</style>
