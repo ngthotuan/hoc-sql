@@ -1,44 +1,258 @@
 ---
 title: Làm quen PostgreSQL
-description: Vì sao PostgreSQL được ưa chuộng, và chạy thử một PostgreSQL thật ngay trên trình duyệt.
+description: Biết PostgreSQL là gì, mô hình client–server và công cụ psql, những chỗ khác SQLite mà bạn sẽ gặp ngay, và chạy câu SQL đầu tiên trên một PostgreSQL thật trong trình duyệt.
 order: 1
 ---
 
-PostgreSQL (gọi tắt là Postgres) là hệ quản trị database mã nguồn mở, nổi tiếng vì tuân thủ chuẩn SQL chặt chẽ và có nhiều kiểu dữ liệu mạnh như `JSONB`, mảng, khoảng thời gian.
+Ở lộ trình cơ bản, bạn đã học SQL trên SQLite: một database gọn nhẹ, nằm trong một file, chạy ngay trong trình duyệt. Nhưng khi một cửa hàng lớn dần, có trang web, ứng dụng điện thoại và đội ngũ cùng đọc ghi dữ liệu một lúc, người ta thường chuyển sang một database chạy trên máy chủ riêng. **PostgreSQL** là một trong những lựa chọn phổ biến nhất cho việc đó.
 
-Các ô thực hành trong lộ trình này chạy **PostgreSQL thật** (bản biên dịch sang WebAssembly), không phải mô phỏng. Lần chạy đầu sẽ tải khoảng 5 MB, các lần sau trình duyệt dùng lại bản đã lưu.
+Lộ trình này đi sâu vào PostgreSQL: những kiểu dữ liệu (data type) mạnh như ngày giờ có múi giờ, mảng, JSONB, các công cụ truy vấn nâng cao, và cách nó xử lý nhiều người dùng cùng lúc. Bài đầu tiên giúp bạn làm quen: PostgreSQL là gì, khác SQLite ở đâu, và chạy câu lệnh (statement) đầu tiên trên một PostgreSQL thật.
 
-## Phiên bản đang chạy
+## PostgreSQL là gì
+
+PostgreSQL (thường gọi tắt là **Postgres**) là một hệ quản trị database mã nguồn mở. Nó bắt đầu từ dự án POSTGRES ở Đại học California, Berkeley vào giữa những năm 1980, được thêm SQL vào giữa thập niên 1990 (bản Postgres95), rồi đổi tên thành PostgreSQL năm 1996. Từ đó tới nay, nó được một cộng đồng lớn phát triển, ra một phiên bản chính mỗi năm.
+
+Những điểm người ta hay nhắc khi chọn PostgreSQL:
+
+- **Theo sát chuẩn SQL.** Phần lớn cú pháp bạn học ở lộ trình cơ bản chạy nguyên vẹn, và những chỗ SQLite dễ dãi thì PostgreSQL làm đúng chuẩn.
+- **Kiểu dữ liệu phong phú.** Ngoài số, chữ, ngày, PostgreSQL có kiểu ngày giờ kèm múi giờ, khoảng thời gian, mảng, JSONB, và cho bạn tự định nghĩa kiểu mới.
+- **Chặt chẽ với dữ liệu.** Kiểu khai báo là luật, ràng buộc (constraint) luôn được kiểm, transaction (giao dịch) bao được cả các lệnh đổi cấu trúc bảng (table).
+- **Mở rộng được.** Có hệ thống extension (phần mở rộng) cho tìm kiếm toàn văn, dữ liệu bản đồ, và nhiều thứ khác.
+
+## Mô hình client–server
+
+SQLite là database **nhúng**: nó là một thư viện chạy ngay bên trong chương trình của bạn, đọc ghi trực tiếp một file. Không có máy chủ nào cả.
+
+PostgreSQL thì theo mô hình **client–server** (máy khách – máy chủ):
+
+- **Server** (máy chủ PostgreSQL) là một chương trình chạy liên tục, thường trên một máy riêng. Nó giữ dữ liệu, nhận câu lệnh, chạy chúng, và trả kết quả (result set). Mặc định nó lắng nghe ở cổng mạng 5432.
+- **Client** (máy khách) là bất cứ chương trình nào kết nối tới server: trang web của cửa hàng, ứng dụng quản lý kho, một công cụ để bạn gõ SQL. Mỗi client đăng nhập bằng tài khoản riêng, có quyền riêng.
+- Hàng trăm client có thể kết nối cùng lúc. Server lo việc để họ đọc ghi đồng thời mà không làm hỏng dữ liệu của nhau.
+
+Vì vậy, để làm việc với PostgreSQL thật, bạn cần một client. Công cụ đi kèm PostgreSQL là **psql**, một chương trình dòng lệnh. Ví dụ một phiên làm việc với psql trên máy tính (không chạy trong ô thực hành):
+
+```sql
+-- Trong cửa sổ dòng lệnh: kết nối tới database shop trên máy mình
+-- psql -h localhost -U postgres shop
+
+shop=# SELECT COUNT(*) FROM customers;
+--  count
+-- -------
+--     12
+-- (1 row)
+
+-- Liệt kê các bảng:
+shop=# \dt
+-- Xem cấu trúc bảng customers:
+shop=# \d customers
+-- Thoát:
+shop=# \q
+```
+
+Câu SQL viết như bình thường, kết thúc bằng dấu chấm phẩy. Các lệnh bắt đầu bằng dấu `\` (như `\dt`, `\d`, `\q`) là lệnh riêng của psql, không phải SQL; mỗi lệnh chiếm cả dòng và không kết thúc bằng dấu chấm phẩy, nên đừng viết chú thích cùng dòng với chúng (psql sẽ hiểu chú thích là tham số). Ngoài psql còn nhiều client có giao diện đồ họa như pgAdmin, DBeaver, DataGrip.
+
+## PostgreSQL thật trong trình duyệt
+
+Các ô thực hành của lộ trình này chạy **PostgreSQL thật**, không phải mô phỏng: đó là PGlite, mã nguồn PostgreSQL được biên dịch sang WebAssembly để chạy trong trình duyệt. Lần bấm Chạy đầu tiên sẽ tải vài MB, nên chờ lâu hơn một chút. Mỗi ô có một database riêng, nạp sẵn dataset (dữ liệu mẫu) `shop` của cửa hàng mà bạn đã quen.
 
 <Playground engine="postgres">
 ```sql
-SELECT version();
+SELECT VERSION();
+
+SELECT CURRENT_USER,
+       CURRENT_DATABASE();
 ```
 </Playground>
 
-## Kiểu dữ liệu đặc thù
+Hàm `VERSION()` trả về một chuỗi mô tả phiên bản. Trong ô thực hành, chuỗi đó bắt đầu bằng `PostgreSQL 18.7 (PGlite …) on wasm32-unknown-emscripten`: PostgreSQL bản 18, chạy trong môi trường WebAssembly (con số cụ thể có thể khác khi trang được cập nhật). Trên một máy chủ thật, phần sau sẽ là hệ điều hành của máy, ví dụ Linux.
 
-Postgres có kiểu `DATE` thật, nên bạn tính toán được trên ngày tháng:
+Bảng thứ hai cho biết bạn đang đăng nhập với tài khoản `postgres` và đang ở database tên `postgres`: dữ liệu cửa hàng được nạp vào database mặc định này. `CURRENT_USER` cũng giống `CURRENT_DATE` ở phần sau: là hàm đặc biệt của chuẩn SQL, gọi không có ngoặc; còn `CURRENT_DATABASE()` là hàm thường của PostgreSQL nên cần ngoặc, giống `VERSION()`. Trên máy chủ thật, một server chứa nhiều database, và mỗi người dùng một tài khoản; trong trình duyệt chỉ có một người dùng là bạn.
+
+PGlite khác một máy chủ PostgreSQL ở chỗ: nó chạy cho một người, không có mạng, không có nhiều kết nối cùng lúc. Cú pháp và hành vi của các câu SQL trong lộ trình giống máy chủ thật (riêng thứ tự sắp xếp chữ có dấu có thể khác, tùy cách cấu hình server); riêng những bài về nhiều người dùng đồng thời (khóa, mức cô lập) sẽ mô tả bằng ví dụ.
+
+## Những chỗ khác SQLite bạn sẽ gặp ngay
+
+Lộ trình cơ bản đã nhiều lần so sánh SQLite với PostgreSQL. Ô dưới đây cho thấy vài khác biệt đó trên PostgreSQL thật:
 
 <Playground engine="postgres">
 ```sql
 SELECT name,
        joined_on,
-       CURRENT_DATE - joined_on AS so_ngay_tham_gia
+       joined_on + 30 AS sau_30_ngay,
+       DATE '2025-11-01' - joined_on AS so_ngay_toi_1_11
 FROM customers
+WHERE city = 'Hà Nội'
 ORDER BY joined_on;
+
+SELECT name,
+       price > 200000 AS dat_tien
+FROM products
+WHERE category = 'Trà'
+ORDER BY price;
 ```
 </Playground>
 
-Và trả kết quả dạng JSON ngay trong câu truy vấn:
+Bảng đầu có 4 khách ở Hà Nội. Cột (column) `joined_on` có kiểu `DATE` thật, nên phép tính trên ngày cho kết quả là ngày:
+
+- `joined_on + 30` là ngày sau 30 ngày: chị Nguyễn Thu Hà tham gia 2024-02-11, cộng 30 ngày ra 2024-03-12.
+- `DATE '2025-11-01' - joined_on` là số ngày giữa hai ngày: 629 ngày với chị Hà, 30 ngày với Dương Hải Yến (tham gia 2025-10-02). Cách viết `DATE '…'` (tên kiểu đứng trước một chuỗi) cho PostgreSQL biết chuỗi đó là một ngày.
+
+Trên SQLite, ngày là chữ, nên `'2024-02-11' + 30` bị đổi thành phép cộng số: `2024 + 30 = 2054`. Đây là lý do lộ trình cơ bản phải dùng `STRFTIME` để tách năm, tháng, và không cộng trừ ngày trực tiếp được.
+
+Ở bảng sau, cột `dat_tien` là kiểu đúng/sai thật (`BOOLEAN`) của PostgreSQL, hiện `true`/`false` chứ không phải 1/0 như SQLite. Trà ô long 140000 đồng là `false`; Trà sen Tây Hồ 390000 và Trà shan tuyết 260000 là `true`.
+
+Một vài khác biệt khác bạn đã gặp ở lộ trình cơ bản, nay áp dụng thẳng:
+
+| | SQLite | PostgreSQL |
+|---|---|---|
+| Kiểu khai báo của cột | gợi ý, nhận cả giá trị sai kiểu | luật, từ chối giá trị sai kiểu (bài cơ bản 26) |
+| Ngày, đúng/sai | chữ, số 1/0 | kiểu `DATE`, `BOOLEAN` thật |
+| `UPPER('Hà Nội')` | `Hà NộI` (chỉ chữ không dấu) | `HÀ NỘI` |
+| Khóa ngoại (foreign key) | chỉ kiểm khi bật `PRAGMA foreign_keys` | luôn kiểm |
+| Bí danh (alias) trong `WHERE` | được | lỗi `column … does not exist` |
+| Lỗi trong transaction | chỉ hủy câu lỗi | transaction hỏng, chỉ còn cách `ROLLBACK` (bài cơ bản 30) |
+| `"Hà Nội"` (nháy kép) | coi là chuỗi nếu không trùng tên cột | luôn là **tên** cột hoặc bảng |
+
+## Ngày hôm nay: CURRENT_DATE
+
+`CURRENT_DATE` cho ngày hôm nay, tính theo múi giờ của phiên làm việc. Nó là một từ khóa (keyword) của chuẩn SQL, hoạt động như một hàm đặc biệt và gọi **không có cặp ngoặc**, khác với `VERSION()`. Ô thực hành dùng múi giờ UTC, nên trước 7 giờ sáng giờ Việt Nam bạn sẽ thấy ngày hôm qua; bài 5 của lộ trình sẽ nói về múi giờ.
 
 <Playground engine="postgres">
 ```sql
-SELECT jsonb_build_object(
-         'ten', name,
-         'gia', price
-       ) AS san_pham
-FROM products
-WHERE category = 'Trà';
+SELECT CURRENT_DATE AS hom_nay;
+
+SELECT name,
+       CURRENT_DATE - joined_on AS so_ngay_da_tham_gia
+FROM customers
+WHERE city = 'Đà Nẵng'
+ORDER BY so_ngay_da_tham_gia DESC;
 ```
 </Playground>
+
+Bảng đầu là ngày hôm nay theo giờ UTC. Bảng sau tính mỗi khách ở Đà Nẵng đã tham gia được bao nhiêu ngày tính tới hôm nay: Lê Bảo Ngọc (tham gia 2024-05-20) đứng trước Trịnh Quang Vinh (tham gia 2025-08-15), vì đã tham gia lâu hơn. Các con số cụ thể tăng thêm 1 mỗi ngày, nên bạn sẽ thấy khác nhau tùy hôm chạy.
+
+Vì kết quả thay đổi theo ngày, các bài tập trong khóa học dùng một ngày cố định (như `DATE '2025-11-01'`) thay cho `CURRENT_DATE`, để đáp án không đổi.
+
+## Bên trong database: một máy chủ, nhiều tiến trình
+
+Khi server PostgreSQL khởi động, nó chạy một tiến trình chính lắng nghe kết nối. Mỗi client kết nối tới thì tiến trình chính tạo ra một **tiến trình riêng** để phục vụ client đó suốt phiên làm việc. Các tiến trình dùng chung một vùng bộ nhớ đệm, nơi giữ những trang dữ liệu hay đọc, và dùng chung WAL (nhật ký ghi trước, bài cơ bản 30) để ghi thay đổi an toàn xuống đĩa.
+
+Ngoài ra còn các tiến trình chạy nền: ghi dần dữ liệu từ bộ nhớ xuống đĩa, dọn dẹp các phiên bản hàng (row) cũ không còn ai cần (VACUUM, sẽ học ở bài về MVCC), cập nhật thống kê để lập kế hoạch thực thi (execution plan).
+
+Mô hình "mỗi kết nối một tiến trình" cho mỗi phiên bộ nhớ riêng, và để hệ điều hành lo việc chia thời gian xử lý giữa các phiên. Nhưng nếu một tiến trình bị sập, server sẽ ngắt mọi kết nối và khởi động lại, để bảo vệ vùng bộ nhớ dùng chung.
+
+Đổi lại, mỗi kết nối tốn vài MB bộ nhớ, nên các ứng dụng lớn thường dùng một bộ gom kết nối (connection pool) thay vì mở hàng nghìn kết nối. PGlite thì gói tất cả vào một tiến trình duy nhất trong trình duyệt.
+
+## Lỗi hay gặp
+
+<Playground engine="postgres" expect="error">
+```sql
+SELECT name
+FROM customers
+WHERE city = "Hà Nội";
+```
+</Playground>
+
+Câu này chạy được trên SQLite (bài cơ bản 4), nhưng PostgreSQL báo `column "Hà Nội" does not exist`.
+
+<Callout type="warn" title="Dùng nháy kép cho chuỗi">
+Với PostgreSQL, nháy kép luôn bao **tên** cột hoặc bảng, nên `"Hà Nội"` được hiểu là một cột tên `Hà Nội`, và cột đó không tồn tại. Chuỗi luôn dùng nháy đơn: `'Hà Nội'`.
+</Callout>
+
+<Callout type="warn" title="Thêm ngoặc sau CURRENT_DATE">
+`SELECT CURRENT_DATE();` báo `syntax error at or near "("`. `CURRENT_DATE` thuộc nhóm hàm đặc biệt của chuẩn SQL, gọi không có ngoặc. Ngược lại, `VERSION()` là hàm và cần ngoặc.
+</Callout>
+
+<Callout type="warn" title="Mong PostgreSQL dễ dãi như SQLite">
+Những câu "chạy được" trên SQLite có thể báo lỗi trên PostgreSQL: chữ vào cột số, ngày không có thật như `'2025-02-30'`, bí danh dùng trong `WHERE`, cột trong `SELECT` không nằm trong `GROUP BY`. Lỗi đó là PostgreSQL đang bảo vệ bạn. Đọc thông báo lỗi: nó thường nói rõ cột nào, giá trị nào.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| Mô hình | nhúng, một file | client–server | client–server |
+| Cổng mặc định | không có | 5432 | 3306 |
+| Client dòng lệnh | `sqlite3` | `psql` | `mysql` |
+| Xem phiên bản | `SELECT SQLITE_VERSION();` | `SELECT VERSION();` | `SELECT VERSION();` |
+| Ngày hôm nay | `CURRENT_DATE` (trả về chữ) | `CURRENT_DATE` (kiểu `DATE`) | `CURRENT_DATE` (kiểu `DATE`; MySQL nhận cả `CURRENT_DATE()`) |
+
+## Tóm tắt
+
+- PostgreSQL là database mã nguồn mở, theo sát chuẩn SQL, chặt chẽ với dữ liệu và có nhiều kiểu dữ liệu mạnh.
+- PostgreSQL theo mô hình client–server: server giữ dữ liệu và phục vụ nhiều client cùng lúc; `psql` là client dòng lệnh, các lệnh bắt đầu bằng `\` là lệnh của psql.
+- Ô thực hành chạy PostgreSQL thật (PGlite) trong trình duyệt; `VERSION()` cho biết phiên bản, `CURRENT_USER` và `CURRENT_DATABASE()` cho biết bạn là ai, đang ở database nào.
+- Ngày và đúng/sai là kiểu thật: `ngày + số` ra ngày, `ngày - ngày` ra số ngày; `DATE '…'` biến chuỗi thành ngày. `CURRENT_DATE` (không ngoặc) cho ngày hôm nay.
+- Chuỗi luôn dùng nháy đơn; nháy kép là tên cột hoặc bảng.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="Một ngày cố định trừ một cột kiểu DATE ra số ngày. Viết ngày cố định bằng DATE '…'.">
+Vào ngày 2025-11-20, cửa hàng muốn biết các đơn **đang giao** đã nằm trên đường bao nhiêu ngày kể từ ngày gửi. Lấy 3 cột theo thứ tự: mã đơn, ngày gửi, số ngày tính tới 2025-11-20; sắp theo mã đơn.
+
+```sql
+SELECT id,
+       shipped_on,
+       DATE '2025-11-20' - shipped_on AS so_ngay
+FROM orders
+WHERE status = 'đang giao'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Đọc thông báo lỗi: PostgreSQL đang hiểu chữ trong nháy kép là gì?" starter={"SELECT id, ordered_on\nFROM orders\nWHERE status = \"đã hủy\"\nORDER BY id;"}>
+Câu dưới đây (chạy được trên SQLite) báo lỗi trên PostgreSQL. Sửa để lấy mã và ngày đặt của các đơn đã hủy, sắp theo mã đơn.
+
+```sql
+SELECT id, ordered_on
+FROM orders
+WHERE status = 'đã hủy'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Cộng một số nguyên vào cột kiểu DATE ra một ngày mới.">
+Cửa hàng cho khách đổi trả trong **7 ngày kể từ ngày nhận hàng** (coi như ngày gửi `shipped_on`). Với mỗi đơn **đã giao** có ngày gửi từ 2025-10-01 trở đi, lấy 3 cột theo thứ tự: mã đơn, ngày gửi, hạn cuối đổi trả (ngày gửi cộng 7 ngày); sắp theo mã đơn.
+
+```sql
+SELECT id,
+       shipped_on,
+       shipped_on + 7 AS han_doi_tra
+FROM orders
+WHERE status = 'đã giao'
+  AND shipped_on >= DATE '2025-10-01'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Điều kiện còn hàng đặt trong WHERE; cột đúng/sai là một phép so sánh trong SELECT.">
+Với các sản phẩm **còn hàng** (tồn kho lớn hơn 0) thuộc danh mục Dụng cụ, lấy 3 cột theo thứ tự: tên, tồn kho, và cột đúng/sai cho biết tồn kho có dưới 50 không; sắp theo tên.
+
+```sql
+SELECT name,
+       stock,
+       stock < 50 AS sap_het
+FROM products
+WHERE category = 'Dụng cụ'
+  AND stock > 0
+ORDER BY name;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="shipped_on - ordered_on ra số ngày. AVG trên số nguyên ra số có rất nhiều chữ số thập phân: làm tròn bằng ROUND(…, 1).">
+Với mỗi thành phố, tính thời gian giao hàng trung bình (số ngày từ ngày đặt tới ngày gửi) của các đơn **đã giao**, làm tròn 1 chữ số thập phân. Lấy 3 cột theo thứ tự: thành phố, số đơn đã giao, số ngày trung bình; sắp theo số ngày trung bình giảm dần, rồi theo thành phố.
+
+```sql
+SELECT c.city,
+       COUNT(*) AS so_don,
+       ROUND(AVG(o.shipped_on - o.ordered_on), 1) AS so_ngay_tb
+FROM orders AS o
+INNER JOIN customers AS c
+  ON c.id = o.customer_id
+WHERE o.status = 'đã giao'
+GROUP BY c.city
+ORDER BY so_ngay_tb DESC, c.city;
+```
+</Exercise>
+
+Bạn đã thấy PostgreSQL coi kiểu dữ liệu là luật. Bài tiếp theo đi sâu vào các kiểu dữ liệu của PostgreSQL: số chính xác `NUMERIC`, ngày giờ có và không có múi giờ, khoảng thời gian, và cách ép kiểu.

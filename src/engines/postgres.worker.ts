@@ -6,6 +6,11 @@ import { fetchDataset, type Request, type Response } from './protocol';
 
 let db: PGlite | null = null;
 
+// Trả ngày giờ (date, time, timestamp, timestamptz, interval, timetz) đúng dạng chữ PostgreSQL hiển thị,
+// thay vì đổi sang Date của JavaScript (sẽ mất giờ và múi giờ khi hiển thị).
+const asText = (v: string) => v;
+const parsers = { 1082: asText, 1083: asText, 1114: asText, 1184: asText, 1186: asText, 1266: asText };
+
 async function reset(dataset: string) {
   const seed = await fetchDataset(dataset);
   await db?.close();
@@ -15,7 +20,7 @@ async function reset(dataset: string) {
 
 async function exec(sql: string) {
   if (!db) throw new Error('Database chưa sẵn sàng');
-  const out = await db.exec(sql, { rowMode: 'array' });
+  const out = await db.exec(sql, { rowMode: 'array', parsers });
   let changes = 0;
   const results = out
     .filter((r) => {

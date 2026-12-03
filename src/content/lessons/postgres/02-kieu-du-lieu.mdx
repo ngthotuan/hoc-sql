@@ -1,0 +1,356 @@
+---
+title: Kiểu dữ liệu trong PostgreSQL
+description: "Chọn đúng kiểu số (integer, bigint, numeric), hiểu text và varchar(n) trong PostgreSQL, dùng boolean, date, timestamp, timestamptz, interval, và ép kiểu bằng :: hay CAST."
+order: 2
+---
+
+Kế toán của cửa hàng muốn biết giá trị kho nếu nhập 100000 máy xay, còn bộ phận giao hàng thì ghi giờ giao mà không ai biết đó là giờ Việt Nam hay giờ quốc tế. Cả hai chuyện đều xoay quanh một câu hỏi: cột (column) này nên có kiểu gì? Bài 1 đã thấy `DATE` và `BOOLEAN` thật của PostgreSQL. Bài cơ bản 26 đã giới thiệu kiểu dữ liệu (data type) và cho thấy PostgreSQL coi kiểu khai báo là luật, không phải gợi ý như SQLite. Nhưng bài đó chỉ dùng những kiểu chạy được trên cả hai database. PostgreSQL có nhiều kiểu hơn hẳn, và chọn đúng kiểu ngay từ đầu quyết định dữ liệu của bạn có chính xác không, có chứa được không, và có tính toán được không.
+
+Bài này đi qua những kiểu bạn sẽ dùng hằng ngày với PostgreSQL: số nguyên và số chính xác, chuỗi, đúng/sai, ngày giờ có và không có múi giờ, khoảng thời gian. Cuối cùng là cách ép kiểu, kể cả cú pháp `::` riêng của PostgreSQL. Hàm `pg_typeof(…)` (tương tự `TYPEOF` của SQLite ở bài cơ bản 26) sẽ giúp bạn xem kiểu của từng giá trị.
+
+## Số nguyên: integer và bigint
+
+`INTEGER` (viết tắt `int`) chiếm 4 byte và chứa được số từ khoảng âm 2,1 tỷ tới 2147483647. Phần lớn các cột mã, số lượng, giá tính bằng đồng của cửa hàng nằm gọn trong khoảng đó. Nhưng khi một phép tính vượt quá, PostgreSQL không lặng lẽ cho ra số sai mà báo lỗi:
+
+<Playground engine="postgres" expect="error">
+```sql
+-- Giá trị kho nếu nhập 100000 máy xay cà phê tay (450000 đồng một cái)
+SELECT name,
+       price * 100000 AS gia_tri
+FROM products
+WHERE id = 10;
+```
+</Playground>
+
+PostgreSQL báo `integer out of range`: `price` là `INTEGER`, `100000` cũng là `INTEGER`, nên tích của chúng cũng phải là `INTEGER`, mà 45 tỷ thì vượt quá giới hạn. Bài cơ bản 3 đã thấy phép chia số nguyên bỏ phần lẻ; ở đây là cùng một quy tắc: kiểu của kết quả phép tính theo kiểu của các vế.
+
+`BIGINT` chiếm 8 byte và chứa tới khoảng 9,2 tỷ tỷ (9223372036854775807). Chỉ cần một vế là `BIGINT`, phép tính được làm bằng `BIGINT`:
+
+<Playground engine="postgres">
+```sql
+SELECT name,
+       CAST(price AS BIGINT) * 100000 AS gia_tri,
+       PG_TYPEOF(CAST(price AS BIGINT) * 100000) AS kieu
+FROM products
+WHERE id = 10;
+```
+</Playground>
+
+Kết quả: Máy xay cà phê tay, giá trị 45000000000 đồng, `pg_typeof` ghi `bigint`. Dùng `BIGINT` cho những cột có thể vượt 2 tỷ: mã của bảng (table) có rất nhiều hàng (row) như nhật ký truy cập, tổng tiền tính bằng đơn vị nhỏ, số lượt xem. Còn `SMALLINT` (2 byte, tới 32767) thì ít khi đáng để tiết kiệm.
+
+## Số chính xác: numeric
+
+Bài cơ bản 26 đã kết luận: tiền không lưu bằng số thực. Trên PostgreSQL, kiểu dành cho số thập phân chính xác là **`NUMERIC`** (`DECIMAL` là tên khác của chính nó). Còn số thực có hai kiểu: `REAL` (4 byte) và `DOUBLE PRECISION` (8 byte, viết tắt `FLOAT8`).
+
+<Playground engine="postgres">
+```sql
+SELECT CAST(0.1 AS NUMERIC) + 0.2 AS tong_numeric,
+       CAST(0.1 AS DOUBLE PRECISION) + 0.2 AS tong_float8,
+       CAST(0.1 AS NUMERIC) + 0.2 = 0.3 AS numeric_bang,
+       CAST(0.1 AS DOUBLE PRECISION) + 0.2 = 0.3 AS float8_bang;
+
+SELECT 10 / 3 AS chia_nguyen,
+       CAST(10 AS NUMERIC) / 3 AS chia_numeric;
+
+SELECT name,
+       price * 1.08 AS gia_co_thue,
+       PG_TYPEOF(price * 1.08) AS kieu
+FROM products
+WHERE id IN (1, 2)
+ORDER BY id;
+```
+</Playground>
+
+Bảng đầu: `NUMERIC` cộng ra đúng `0.3` và so sánh với `0.3` ra `true`; `DOUBLE PRECISION` ra `0.30000000000000004` và so sánh ra `false`. Bảng thứ hai: `10 / 3` giữa hai số nguyên ra `3`, còn khi một vế là `NUMERIC` thì ra `3.3333333333333333`. Bảng thứ ba: trên PostgreSQL, một số viết có dấu chấm như `1.08` mặc nhiên là `NUMERIC`, nên giá có thuế của phin nhôm là đúng `48600.00`, của Robusta là `129600.00`. Bài cơ bản 10 đã thấy SQLite cho ra `129600.00000000001` với cùng phép nhân.
+
+Khai báo `NUMERIC(p, s)`: tối đa `p` chữ số, trong đó `s` chữ số ở phần thập phân, như `DECIMAL(10, 2)` ở bài cơ bản 26. Có ghi `(p, s)` thì giá trị có nhiều chữ số lẻ hơn bị làm tròn khi ghi: `CAST(12.345 AS NUMERIC(10, 2))` ra `12.35`. Phần nguyên dài quá `p - s` chữ số thì báo lỗi `numeric field overflow` (như bài cơ bản 26 đã thấy). Không ghi `(p, s)` thì `NUMERIC` lưu được rất nhiều chữ số (hơn 100 nghìn chữ số phần nguyên); riêng phép chia không hết (như `10 / 3` ở trên) vẫn phải dừng ở một số chữ số nhất định. Cái giá của `NUMERIC` là tính chậm hơn số nguyên và số thực, vì máy tính không có phép tính sẵn cho nó; với tiền và số liệu kế toán, độ chính xác quan trọng hơn.
+
+## Chuỗi: text, varchar(n) và char(n)
+
+Trên PostgreSQL, `TEXT` (không cần khai báo độ dài, một giá trị tối đa khoảng 1 GB) và `VARCHAR(n)` (tối đa `n` ký tự) được lưu **giống hệt nhau**, nhanh như nhau. Khác biệt duy nhất: `VARCHAR(n)` kiểm độ dài khi ghi. Vì vậy nhiều người dùng PostgreSQL chọn `TEXT` cho mọi cột chữ, và chỉ dùng `VARCHAR(n)` khi độ dài tối đa là một luật thật của dữ liệu (mã giảm giá tối đa 20 ký tự, mã tỉnh 2 ký tự).
+
+Có hai bẫy:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE codes (
+  fixed    CHAR(5),
+  variable VARCHAR(5)
+);
+
+INSERT INTO codes (fixed, variable)
+VALUES ('ab', 'ab');
+
+SELECT fixed || '|' AS fixed_noi,
+       variable || '|' AS variable_noi,
+       OCTET_LENGTH(fixed) AS so_byte_fixed
+FROM codes;
+
+SELECT CAST('TET2026-VIP' AS VARCHAR(5)) AS ep_kieu;
+```
+</Playground>
+
+- `CHAR(5)` (chuỗi độ dài cố định) **thêm dấu cách** cho đủ 5 ký tự khi lưu: `octet_length` (số byte) của `fixed` là 5. Khi nối chuỗi, so sánh bằng `=` hay đếm bằng `LENGTH`, PostgreSQL bỏ qua các dấu cách thêm vào đó (nhưng `LIKE` thì không: `fixed LIKE 'ab'` ra `false`), nên `fixed || '|'` ra `ab|`. Hành vi nửa nọ nửa kia này dễ gây nhầm lẫn khi so sánh; trên PostgreSQL, gần như không có lý do để dùng `CHAR(n)`.
+- Ép kiểu bằng tay sang `VARCHAR(5)` **cắt bớt** chuỗi mà không báo lỗi: `'TET2026-VIP'` thành `TET20`. Trong khi đó, `INSERT` một chuỗi quá dài vào cột `VARCHAR(5)` thì báo lỗi `value too long` (bài cơ bản 26). Cùng một kiểu, hai hành vi khác nhau tùy bạn ghi hay ép kiểu.
+
+## Đúng/sai: boolean
+
+`BOOLEAN` có ba giá trị: `true`, `false` và NULL (chưa biết). PostgreSQL nhận nhiều cách viết khi đổi chữ sang `BOOLEAN`: `'true'`, `'t'`, `'yes'`, `'on'`, `'1'` là đúng; `'false'`, `'f'`, `'no'`, `'off'`, `'0'` là sai. Chữ khác (như `'rồi'`, `'có'`) thì báo lỗi `invalid input syntax for type boolean`, như bài cơ bản 26 đã thấy.
+
+Một cột `BOOLEAN` dùng thẳng được làm điều kiện (condition), không cần `= true`:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE purchases (
+  id      INTEGER,
+  is_paid BOOLEAN       -- đã trả tiền cho nhà cung cấp chưa
+);
+
+INSERT INTO purchases (id, is_paid)
+VALUES (1, 'yes'),
+       (2, 'off'),
+       (3, NULL),
+       (4, 't');
+
+SELECT id, is_paid
+FROM purchases
+WHERE is_paid
+ORDER BY id;
+
+SELECT id, is_paid
+FROM purchases
+WHERE NOT is_paid
+ORDER BY id;
+```
+</Playground>
+
+Bốn phiếu nhập được ghi bằng bốn cách: `'yes'` và `'t'` thành `true`, `'off'` thành `false`, phiếu 3 chưa rõ (NULL). Bảng đầu (`WHERE is_paid`, tương đương `WHERE is_paid = true`) có phiếu 1 và 4. Bảng sau (`WHERE NOT is_paid`) chỉ có phiếu 2. Phiếu 3 không có mặt ở bảng nào: với NULL, cả `is_paid` lẫn `NOT is_paid` đều ra "không xác định", không phải đúng (bài cơ bản 7). Muốn tìm phiếu chưa rõ, dùng `WHERE is_paid IS NULL`.
+
+## Ngày giờ: date, timestamp, timestamptz, interval
+
+PostgreSQL có bốn kiểu chính cho thời gian:
+
+| Kiểu | Chứa gì | Ví dụ |
+|---|---|---|
+| `DATE` | một ngày | `2025-11-20` |
+| `TIMESTAMP` | ngày và giờ, **không** kèm múi giờ | `2025-11-20 14:30:00` |
+| `TIMESTAMPTZ` | một **thời điểm** tuyệt đối, hiển thị theo múi giờ của phiên làm việc (session, một kết nối tới database) | `2025-11-20 07:30:00+00` |
+| `INTERVAL` | một khoảng thời gian | `2 days 03:00:00` |
+
+`TIMESTAMP` (tên đầy đủ: `TIMESTAMP WITHOUT TIME ZONE`) chỉ là "ngày và giờ trên đồng hồ treo tường", không biết đồng hồ đó ở đâu. `TIMESTAMPTZ` (`TIMESTAMP WITH TIME ZONE`) thì khác: PostgreSQL đổi giá trị bạn ghi về giờ quốc tế UTC để lưu, và khi hiển thị thì đổi sang múi giờ của phiên làm việc. Ô dưới đây ghi cùng một chuỗi vào hai cột, rồi đổi múi giờ của phiên bằng `SET timezone`:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE deliveries (
+  id          INTEGER,
+  local_time  TIMESTAMP,
+  instant     TIMESTAMPTZ
+);
+
+INSERT INTO deliveries (id, local_time, instant)
+VALUES (1, '2025-11-20 14:30+07', '2025-11-20 14:30+07');
+
+-- Phiên mặc định của ô thực hành dùng giờ UTC
+SELECT local_time, instant
+FROM deliveries;
+
+SET timezone = 'Asia/Ho_Chi_Minh';
+
+SELECT local_time, instant
+FROM deliveries;
+```
+</Playground>
+
+Chuỗi `'2025-11-20 14:30+07'` nghĩa là 14 giờ 30 theo giờ Việt Nam (UTC+7).
+
+- Cột `TIMESTAMP` bỏ qua phần `+07` và lưu `2025-11-20 14:30:00`. Cột `local_time` ở hai bảng kết quả (result set) hiện y như nhau: múi giờ của phiên không ảnh hưởng gì.
+- Cột `TIMESTAMPTZ` hiểu đúng thời điểm đó. Phiên đang ở UTC (mặc định của ô thực hành) thì hiện `2025-11-20 07:30:00+00`; sau `SET timezone = 'Asia/Ho_Chi_Minh'` thì hiện `2025-11-20 14:30:00+07`. Cùng một thời điểm, chỉ khác cách hiển thị. `SET timezone` giữ nguyên tới hết phiên (trong ô thực hành: tới khi bấm Khôi phục). Chuỗi không ghi múi giờ, như `'2025-11-20 14:30'`, đưa vào `TIMESTAMPTZ` được hiểu theo múi giờ của phiên.
+
+Quy tắc thường được khuyên: lưu thời điểm xảy ra sự việc (đơn được đặt lúc nào, hàng được giao lúc nào) bằng `TIMESTAMPTZ`. `TIMESTAMP` chỉ hợp với giờ "trên lịch" không gắn với nơi chốn, như "cửa hàng mở cửa lúc 8 giờ". Bài 5 của lộ trình sẽ đi sâu vào múi giờ.
+
+`INTERVAL` là khoảng thời gian, kết quả của phép trừ hai `TIMESTAMP`, và cộng được vào ngày giờ:
+
+<Playground engine="postgres">
+```sql
+SELECT TIMESTAMP '2025-11-20 18:00' - TIMESTAMP '2025-11-19 09:15' AS thoi_gian_giao,
+       INTERVAL '90 minutes' AS chin_muoi_phut,
+       INTERVAL '1 day' > INTERVAL '23 hours' AS so_sanh,
+       DATE '2025-01-31' + INTERVAL '1 month' AS mot_thang_sau;
+```
+</Playground>
+
+- Hai thời điểm cách nhau `1 day 08:45:00`: 1 ngày 8 giờ 45 phút.
+- `INTERVAL '90 minutes'` hiển thị là `01:30:00`. Cách viết `INTERVAL '…'` và `TIMESTAMP '…'` giống `DATE '…'` ở bài 1: tên kiểu đứng trước chuỗi.
+- Hai khoảng thời gian so sánh được với nhau: 1 ngày dài hơn 23 giờ, ra `true`.
+- Ngày 31 tháng 1 cộng một tháng ra `2025-02-28 00:00:00`: tháng 2 không có ngày 31, nên PostgreSQL lấy ngày cuối tháng. Kết quả là `TIMESTAMP`, không còn là `DATE`, vì `INTERVAL` có thể chứa cả giờ.
+
+Bài 1 đã thấy `DATE - DATE` ra **số ngày** (số nguyên); còn `TIMESTAMP - TIMESTAMP` thì ra **`INTERVAL`**.
+
+## Ép kiểu: :: và CAST
+
+`CAST(giá_trị AS kiểu)` (bài cơ bản 10) là cách viết chuẩn SQL; cú pháp này có trên mọi database, dù tên kiểu có thể khác (MySQL dùng `SIGNED` thay cho `INTEGER`, bài cơ bản 10). PostgreSQL có thêm cách viết ngắn: **`giá_trị::kiểu`**.
+
+<Playground engine="postgres">
+```sql
+SELECT '7'::INTEGER + 1 AS cong_so,
+       CAST('7' AS INTEGER) + 1 AS cong_so_cast,
+       '2025-11-20'::DATE + 10 AS muoi_ngay_sau,
+       'yes'::BOOLEAN AS dung_sai,
+       price::NUMERIC / 7 AS chia_chinh_xac,
+       id::TEXT || '-' || name AS ma_va_ten
+FROM products
+WHERE id = 1;
+```
+</Playground>
+
+`'7'::INTEGER` và `CAST('7' AS INTEGER)` cho cùng kết quả: 8. `'2025-11-20'::DATE + 10` ra `2025-11-30`. `price::NUMERIC / 7` tránh được phép chia số nguyên: 45000 / 7 ra `6428.5714285714285714`. `id::TEXT` đổi mã thành chữ để nối: `1-Cà phê phin nhôm` (ở đây ép kiểu cho tường minh: khi một vế của `||` là chữ, PostgreSQL vẫn tự đổi vế kia).
+
+`::` gọn hơn nên được dùng rất nhiều trong tài liệu và mã nguồn PostgreSQL; nhưng nó chỉ có trên PostgreSQL (và vài database học theo). Câu SQL cần chạy được trên database khác thì dùng `CAST`. Ép kiểu thất bại thì báo lỗi, không đoán: `'abc'::INTEGER` báo `invalid input syntax for type integer: "abc"`.
+
+## Bên trong database: mỗi kiểu được lưu ra sao
+
+Kích thước lưu trữ là một lý do để chọn kiểu cho đúng:
+
+| Kiểu | Kích thước |
+|---|---|
+| `BOOLEAN` | 1 byte |
+| `SMALLINT`, `INTEGER`, `BIGINT` | 2, 4, 8 byte |
+| `REAL`, `DOUBLE PRECISION` | 4, 8 byte |
+| `DATE` | 4 byte |
+| `TIMESTAMP`, `TIMESTAMPTZ` | 8 byte (cả hai) |
+| `INTERVAL` | 16 byte |
+| `NUMERIC` | thay đổi: khoảng 2 byte cho mỗi 4 chữ số, cộng vài byte đầu |
+| `TEXT`, `VARCHAR(n)` | thay đổi: độ dài chuỗi (tính bằng byte, chữ có dấu tốn 2–3 byte) cộng 1–4 byte |
+
+Hai điều đáng chú ý. `TIMESTAMPTZ` không tốn hơn `TIMESTAMP` một byte nào: nó không lưu múi giờ, chỉ lưu thời điểm quy về UTC, và múi giờ chỉ dùng lúc đọc và ghi. Còn `NUMERIC` lưu số dưới dạng các nhóm 4 chữ số thập phân; bộ xử lý không có phép tính sẵn cho dạng này, nên PostgreSQL tính bằng phần mềm; đó là lý do nó chính xác nhưng chậm hơn số nguyên.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Phép tính số nguyên tràn">
+`INTEGER * INTEGER` vẫn là `INTEGER`, nên tích vượt 2147483647 báo `integer out of range`, kể cả khi bạn chỉ muốn xem kết quả, không lưu vào cột nào. Ép một vế sang `BIGINT` hoặc `NUMERIC` trước khi nhân: `price::BIGINT * 100000`.
+</Callout>
+
+<Callout type="warn" title="Lưu thời điểm bằng timestamp">
+Ứng dụng ở Việt Nam ghi `TIMESTAMP '2025-11-20 14:30'`, ứng dụng ở chỗ khác đọc lên không biết đó là giờ nào. Thời điểm của sự việc nên lưu bằng `TIMESTAMPTZ`, và ghi kèm múi giờ (`'2025-11-20 14:30+07'`) hoặc đặt đúng `timezone` của phiên trước khi ghi.
+</Callout>
+
+<Callout type="warn" title="Dùng double precision cho tiền">
+`DOUBLE PRECISION` (và `REAL`) lưu gần đúng: `0.1 + 0.2` không bằng `0.3`. Tiền dùng `NUMERIC`, hoặc `INTEGER`/`BIGINT` theo đơn vị nhỏ nhất.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Số chính xác | `NUMERIC`, `DECIMAL` | không có (lưu số thực) | `DECIMAL` |
+| Số thực 8 byte | `DOUBLE PRECISION` | `REAL` | `DOUBLE` |
+| `TEXT` so với `VARCHAR(n)` | lưu như nhau, `VARCHAR` chỉ thêm kiểm độ dài | như nhau, không kiểm độ dài | khác nhau (cách lưu, giới hạn, index (chỉ mục)) |
+| Ngày giờ có múi giờ | `TIMESTAMPTZ` | không có (lưu chữ) | `TIMESTAMP` (đổi theo múi giờ phiên), `DATETIME` không múi giờ |
+| Khoảng thời gian | `INTERVAL` | không có | không có kiểu cột; dùng `INTERVAL 1 DAY` trong biểu thức (expression) hoặc `DATE_ADD` |
+| Ép kiểu | `CAST(x AS t)`, `x::t` | `CAST(x AS t)` | `CAST(x AS t)` |
+
+## Tóm tắt
+
+- `INTEGER` (4 byte) báo lỗi khi tràn; dùng `BIGINT` (8 byte) cho số có thể vượt 2 tỷ, và ép một vế sang `BIGINT` trước khi nhân số lớn.
+- `NUMERIC(p, s)` là số chính xác, dùng cho tiền; số có dấu chấm như `1.08` mặc nhiên là `NUMERIC`. `DOUBLE PRECISION` lưu gần đúng.
+- `TEXT` và `VARCHAR(n)` lưu như nhau; `VARCHAR(n)` chỉ thêm kiểm độ dài khi ghi (ép kiểu thì cắt bớt). Tránh `CHAR(n)`.
+- `BOOLEAN` có `true`/`false`/NULL; `TIMESTAMP` là giờ không múi giờ, `TIMESTAMPTZ` là thời điểm tuyệt đối hiển thị theo `timezone` của phiên; `INTERVAL` là khoảng thời gian, kết quả của `TIMESTAMP - TIMESTAMP`.
+- Ép kiểu bằng `CAST(x AS kiểu)` (chuẩn SQL) hoặc `x::kiểu` (riêng PostgreSQL); ép thất bại thì báo lỗi.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="Giá nhân tồn kho nhân 1000 với mọi vế là INTEGER sẽ tràn với hầu hết sản phẩm. Ép một vế sang BIGINT trước khi nhân.">
+Kế toán muốn dự tính giá trị kho của **từng sản phẩm** khi cửa hàng mở rộng gấp **1000 lần** (tồn kho gấp 1000 lần hiện tại, giá giữ nguyên). Lấy 2 cột theo thứ tự: tên sản phẩm, giá trị dự tính (giá nhân tồn kho nhân 1000); sắp theo giá trị giảm dần, rồi theo tên.
+
+```sql
+SELECT name,
+       price::BIGINT * stock * 1000 AS gia_tri_du_tinh
+FROM products
+ORDER BY gia_tri_du_tinh DESC, name;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Kết quả đang bị cắt phần lẻ vì cả hai vế đều là số nguyên. Ép một vế sang numeric." starter={"SELECT category,\n       ROUND(SUM(stock) / COUNT(*), 2) AS ton_kho_tb\nFROM products\nGROUP BY category\nORDER BY category;"}>
+Câu dưới đây tính tồn kho trung bình mỗi sản phẩm của từng danh mục, làm tròn 2 chữ số thập phân, nhưng kết quả mất phần lẻ: danh mục Trà (tồn kho 45, 8, 20) ra 24.00, trong khi trung bình thật là 24.33. Sửa để phép chia giữ phần lẻ, giữ nguyên các cột: danh mục, tồn kho trung bình; sắp theo danh mục.
+
+```sql
+SELECT category,
+       ROUND(SUM(stock)::NUMERIC / COUNT(*), 2) AS ton_kho_tb
+FROM products
+GROUP BY category
+ORDER BY category;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Tạo bảng với hai cột timestamp, thêm dữ liệu, rồi trừ hai cột để ra interval; so sánh với INTERVAL '1 day'.">
+Tạo bảng `shipments` gồm 3 cột: `id` (số nguyên), `picked_at` và `delivered_at` (ngày giờ, **không** kèm múi giờ). Thêm 3 chuyến: chuyến 1 lấy hàng 2025-11-18 09:00, giao 2025-11-18 16:30; chuyến 2 lấy 2025-11-18 10:15, giao 2025-11-20 08:00; chuyến 3 lấy 2025-11-19 14:00, giao 2025-11-20 13:45. Rồi lấy cả 3 chuyến, gồm 4 cột theo thứ tự: mã chuyến, lúc lấy hàng, thời gian giao (giao trừ lấy), và cột đúng/sai cho biết chuyến đó có mất **hơn 1 ngày** không; sắp theo mã.
+
+```sql
+CREATE TABLE shipments (
+  id           INTEGER,
+  picked_at    TIMESTAMP,
+  delivered_at TIMESTAMP
+);
+
+INSERT INTO shipments (id, picked_at, delivered_at)
+VALUES (1, '2025-11-18 09:00', '2025-11-18 16:30'),
+       (2, '2025-11-18 10:15', '2025-11-20 08:00'),
+       (3, '2025-11-19 14:00', '2025-11-20 13:45');
+
+SELECT id,
+       picked_at,
+       delivered_at - picked_at AS thoi_gian,
+       delivered_at - picked_at > INTERVAL '1 day' AS qua_mot_ngay
+FROM shipments
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Mọi cột của bảng nhập đều là chữ. Ép quantity sang INTEGER để sắp theo giá trị số, ép received_on sang DATE để cộng được số ngày.">
+Cửa hàng nhập dữ liệu kiểm kho từ một file bảng tính, nên mọi cột đều là chữ. Tạo bảng `stock_import` gồm 3 cột kiểu `TEXT`: `sku`, `quantity`, `received_on`. Thêm 4 hàng: (`'CF-ROB'`, `'40'`, `'2025-11-03'`), (`'CF-ROB'`, `'120'`, `'2025-11-17'`), (`'TRA-OL'`, `'8'`, `'2025-11-10'`), (`'CF-ROB'`, `'15'`, `'2025-10-28'`). Rồi liệt kê cả 4 hàng, gồm 3 cột theo thứ tự: mã hàng, số lượng (đổi sang số nguyên), hạn dùng (kiểu `DATE`: ngày nhập cộng số nguyên 180, như bài 1; cộng `INTERVAL` sẽ ra ngày giờ, không đúng yêu cầu); sắp theo số lượng **giảm dần**.
+
+```sql
+CREATE TABLE stock_import (
+  sku         TEXT,
+  quantity    TEXT,
+  received_on TEXT
+);
+
+INSERT INTO stock_import (sku, quantity, received_on)
+VALUES ('CF-ROB', '40', '2025-11-03'),
+       ('CF-ROB', '120', '2025-11-17'),
+       ('TRA-OL', '8', '2025-11-10'),
+       ('CF-ROB', '15', '2025-10-28');
+
+SELECT sku,
+       quantity::INTEGER AS so_luong,
+       received_on::DATE + 180 AS han_dung
+FROM stock_import
+ORDER BY so_luong DESC;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Cột timestamptz hiển thị theo timezone của phiên: đặt SET timezone trước câu SELECT.">
+Tạo bảng `logins` gồm 2 cột: `user_name` (chữ) và `logged_in_at` (thời điểm, **kèm** múi giờ). Thêm 2 lượt đăng nhập: `'Hà'` lúc 2025-11-20 08:00 giờ Việt Nam (`+07`), `'Khoa'` lúc 2025-11-20 01:30 giờ UTC (`+00`). Một đồng nghiệp ở Tokyo cần xem danh sách. Hiển thị cả hai lượt **theo giờ Tokyo** (múi giờ `Asia/Tokyo`), gồm 3 cột theo thứ tự: tên, thời điểm, và khoảng thời gian từ lượt đăng nhập của Hà tới lượt này (thời điểm trừ `TIMESTAMPTZ '2025-11-20 08:00+07'`); sắp theo thời điểm.
+
+```sql
+CREATE TABLE logins (
+  user_name    TEXT,
+  logged_in_at TIMESTAMPTZ
+);
+
+INSERT INTO logins (user_name, logged_in_at)
+VALUES ('Hà', '2025-11-20 08:00+07'),
+       ('Khoa', '2025-11-20 01:30+00');
+
+SET timezone = 'Asia/Tokyo';
+
+SELECT user_name,
+       logged_in_at,
+       logged_in_at - TIMESTAMPTZ '2025-11-20 08:00+07' AS cach_ha
+FROM logins
+ORDER BY logged_in_at;
+```
+</Exercise>
+
+Bạn đã chọn được kiểu cho từng cột. Còn cột mã (`id`) thì vẫn phải tự ghi số: bài tiếp theo dạy để PostgreSQL tự sinh mã bằng `IDENTITY` và `SEQUENCE`, và khi nào nên dùng `UUID` làm khóa chính (primary key).

@@ -1,0 +1,356 @@
+---
+title: Schema và search_path
+description: Tổ chức bảng thành từng nhóm bằng schema, hiểu search_path quyết định PostgreSQL tìm bảng ở đâu, và nắm quy ước đặt tên cùng cách PostgreSQL xử lý chữ hoa và nháy kép.
+order: 4
+---
+
+Cửa hàng lớn dần, và database có thêm nhiều bảng (table): bộ phận kho cần bảng phiếu nhập, phiếu xuất; bộ phận báo cáo cần bảng tổng hợp doanh thu theo ngày; đội kỹ thuật cần bảng nhật ký. Nếu tất cả nằm chung một chỗ với `customers`, `orders`, `products`, danh sách bảng sẽ dài và rối, và hai bộ phận có thể vô tình đặt trùng tên bảng.
+
+PostgreSQL cho phép chia các bảng trong một database thành từng nhóm, gọi là **schema**. Bài này dạy cách tạo schema, cách nhắc tới bảng trong một schema, và cách PostgreSQL quyết định một cái tên như `products` là bảng nào, nhờ thiết lập `search_path`. Bài cũng nói về quy ước đặt tên, vì PostgreSQL có cách xử lý chữ hoa khiến nhiều người mới bối rối.
+
+## Schema là gì
+
+Một server PostgreSQL chứa nhiều **database**; mỗi database chứa nhiều **schema**; mỗi schema chứa bảng, view, sequence (bài 3) và các đối tượng khác. Có thể hình dung database là một tủ hồ sơ, schema là các ngăn kéo, bảng là các tập hồ sơ trong ngăn.
+
+Mỗi database mới tạo đã có sẵn một schema tên **`public`**, và bảng tạo ra mà không nói gì thêm sẽ nằm ở đó. Mọi bảng của dataset (dữ liệu mẫu) `shop` đều ở `public`:
+
+<Playground engine="postgres">
+```sql
+SELECT table_schema, table_name
+FROM information_schema.tables
+WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+ORDER BY table_name;
+
+SHOW search_path;
+
+SELECT schema_name
+FROM information_schema.schemata
+ORDER BY schema_name;
+```
+</Playground>
+
+Bảng đầu liệt kê 4 bảng `customers`, `order_items`, `orders`, `products`, cột (column) `table_schema` của cả bốn đều là `public`. `information_schema` là một schema đặc biệt, chứa các view hệ thống (đọc như bảng, bài cơ bản 32) mô tả chính database: `information_schema.tables` liệt kê mọi bảng, `information_schema.schemata` liệt kê mọi schema.
+
+Bảng thứ hai, kết quả (result set) của lệnh `SHOW`, là giá trị của thiết lập `search_path`: `public`. Phần sau sẽ nói nó dùng để làm gì. (`SHOW tên_thiết_lập` cho xem giá trị hiện tại của một thiết lập; bài 2 đã đổi một thiết lập khác bằng `SET timezone`.)
+
+Bảng thứ ba có 4 schema. Ngoài `public` và `information_schema` còn `pg_catalog` (nơi PostgreSQL giữ thông tin nội bộ và các hàm có sẵn như `VERSION()`, `GEN_RANDOM_UUID()`) và `pg_toast` (nơi PostgreSQL cất những giá trị quá lớn, như một đoạn chữ rất dài). Bạn hiếm khi phải đụng tới hai schema này trực tiếp.
+
+## CREATE SCHEMA và tên đầy đủ
+
+`CREATE SCHEMA tên` tạo một schema mới. Để tạo hay đọc bảng trong schema đó, viết tên đầy đủ dạng **`schema.bảng`**:
+
+<Playground engine="postgres">
+```sql
+CREATE SCHEMA inventory;
+
+CREATE TABLE inventory.stock_moves (
+  id         INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES public.products (id),
+  quantity   INTEGER NOT NULL      -- dương: nhập kho, âm: xuất kho
+);
+
+INSERT INTO inventory.stock_moves (product_id, quantity)
+VALUES (2, 40),
+       (11, 30),
+       (2, -5);
+
+SELECT p.name,
+       SUM(m.quantity) AS thay_doi
+FROM inventory.stock_moves AS m
+INNER JOIN public.products AS p
+  ON p.id = m.product_id
+GROUP BY p.name
+ORDER BY p.name;
+```
+</Playground>
+
+Bảng `stock_moves` (biến động kho) nằm trong schema `inventory`, và khóa ngoại (foreign key) của nó trỏ sang bảng `products` ở schema `public`: bảng ở các schema khác nhau vẫn nối, vẫn trỏ tới nhau bình thường, vì chúng cùng một database. Kết quả: Culi tăng 30, Robusta tăng 35 (nhập 40, xuất 5).
+
+Schema có ích khi database có nhiều nhóm bảng do nhiều nhóm người phụ trách. Một ứng dụng nhỏ, một nhóm làm, để mọi bảng ở `public` vẫn là lựa chọn gọn và phổ biến; đừng chia schema chỉ để chia.
+
+Nếu quên tên schema thì sao?
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE SCHEMA inventory;
+
+CREATE TABLE inventory.stock_moves (
+  id         INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  product_id INTEGER NOT NULL,
+  quantity   INTEGER NOT NULL
+);
+
+SELECT id, quantity
+FROM stock_moves;
+```
+</Playground>
+
+PostgreSQL báo `relation "stock_moves" does not exist` (relation, "quan hệ", là tên gọi chung của bảng, view và những thứ tương tự trong thông báo của PostgreSQL). Bảng có tồn tại lúc câu `SELECT` chạy, nhưng PostgreSQL không tìm thấy nó, vì một cái tên không kèm schema chỉ được tìm trong các schema liệt kê ở `search_path`, mà `search_path` lúc này chỉ có `public`.
+
+<Callout type="note">
+Ô thực hành gửi cả ô như một khối, nên khi một câu báo lỗi, các câu trước đó trong ô cũng bị hủy: sau ô trên, schema `inventory` không còn. Chạy lại một ô có `CREATE SCHEMA` (khi không có lỗi) sẽ báo `schema … already exists`, và `SET search_path` giữ nguyên ở các lần chạy sau; bấm Khôi phục để bắt đầu lại.
+</Callout>
+
+## search_path: PostgreSQL tìm bảng ở đâu
+
+`search_path` là danh sách các schema, theo thứ tự, mà PostgreSQL lần lượt tìm khi gặp một cái tên không kèm schema. Nó tìm từ trái sang phải và dừng ở schema đầu tiên có bảng mang tên đó. Đổi `search_path` bằng `SET`:
+
+<Playground engine="postgres">
+```sql
+CREATE SCHEMA inventory;
+
+-- Bảng trùng tên với public.products, nhưng ở schema khác
+CREATE TABLE inventory.products (
+  sku  TEXT,
+  name TEXT
+);
+
+INSERT INTO inventory.products (sku, name)
+VALUES ('BAO-JUTE', 'Bao đay đựng cà phê');
+
+SET search_path = inventory, public;
+
+SHOW search_path;
+
+SELECT COUNT(*) AS so_hang
+FROM products;
+
+SELECT COUNT(*) AS so_hang
+FROM public.products;
+
+SELECT COUNT(*) AS so_khach
+FROM customers;
+```
+</Playground>
+
+Sau `SET search_path = inventory, public`, lệnh `SHOW` cho thấy `inventory, public`. Ba câu đếm cho thấy cách tìm:
+
+- `products` (không kèm schema) ra **1** hàng (row): PostgreSQL tìm ở `inventory` trước, thấy ngay `inventory.products`, và dừng. Bảng `public.products` bị "che".
+- `public.products` (tên đầy đủ) ra **12**: tên đầy đủ không phụ thuộc `search_path`.
+- `customers` ra **12**: không có `inventory.customers`, nên PostgreSQL tìm tiếp ở `public` và thấy bảng ở đó.
+
+`search_path` còn quyết định một điều nữa: bảng tạo mới bằng tên không kèm schema sẽ nằm ở **schema đầu tiên có tồn tại** trong danh sách. Với `search_path` là `inventory, public`, câu `CREATE TABLE notes (…)` sẽ tạo `inventory.notes`.
+
+`SET` chỉ đổi `search_path` cho phiên làm việc hiện tại. Trên máy chủ thật, người quản trị có thể đặt `search_path` mặc định cho từng người dùng hoặc từng database. Mặc định của PostgreSQL là `"$user", public`: trước hết tìm ở schema trùng tên người dùng (nếu có; không có thì PostgreSQL bỏ qua nó, và bảng mới vào `public`), rồi tới `public`; ô thực hành chỉ có `public`.
+
+## Tên trong PostgreSQL: chữ thường và nháy kép
+
+PostgreSQL **đổi mọi tên không nằm trong nháy kép thành chữ thường**. `CREATE TABLE OrderLog` tạo ra bảng tên `orderlog`; sau đó `SELECT … FROM ORDERLOG`, `FROM OrderLog` hay `FROM orderlog` đều trỏ tới cùng bảng đó. Nháy kép thì giữ nguyên từng chữ:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE OrderLog (
+  Id   INTEGER,
+  Note TEXT
+);
+
+INSERT INTO ORDERLOG (ID, NOTE)
+VALUES (1, 'Khách đổi địa chỉ');
+
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = 'public'
+  AND table_name LIKE 'order%'
+ORDER BY table_name;
+```
+</Playground>
+
+Câu `INSERT` viết `ORDERLOG` hoa toàn bộ vẫn chạy, vì nó cũng được đổi thành `orderlog`. Bảng kết quả có 3 tên khớp mẫu `'order%'`: `order_items`, `orderlog`, `orders`. Bảng mới mang tên `orderlog`, toàn chữ thường, dù câu `CREATE TABLE` viết `OrderLog`.
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE TABLE OrderLog (
+  Id   INTEGER,
+  Note TEXT
+);
+
+SELECT id
+FROM "OrderLog";
+```
+</Playground>
+
+Lần này PostgreSQL báo `relation "OrderLog" does not exist`: `"OrderLog"` trong nháy kép là đúng chữ `OrderLog` có chữ hoa, mà bảng thật tên `orderlog`.
+
+Ngược lại, bảng được tạo bằng tên trong nháy kép, như `CREATE TABLE "Khách Hàng" ("Tên" TEXT)`, thì **mãi mãi** phải viết đúng `"Khách Hàng"`, `"Tên"` kèm nháy kép; viết `Tên` không nháy sẽ bị đổi thành `tên` và báo `column "tên" does not exist`. Các công cụ thiết kế database bằng giao diện đồ họa hay tạo ra những tên như vậy.
+
+Vì vậy quy ước phổ biến với PostgreSQL, và là quy ước khóa học dùng từ lộ trình cơ bản (bài cơ bản 26): tên bảng, cột, schema viết **chữ thường, không dấu, nối bằng gạch dưới** (`snake_case`): `stock_moves`, `ordered_on`, `inventory`. Như vậy gần như không bao giờ cần nháy kép. Ngoại lệ là tên trùng **từ khóa dành riêng** (reserved keyword) của SQL, như `order`, `user`, `group`: `CREATE TABLE t (order INTEGER)` báo `syntax error at or near "order"`. Hãy tránh những tên đó (khóa học dùng `orders`; một bảng người dùng có thể đặt là `app_users`). Nhiều từ khóa (keyword) khác như `name`, `day` không dành riêng, vẫn dùng làm tên được (cột `name` của cửa hàng là ví dụ), nhưng dễ gây nhầm, nên tránh khi có thể.
+
+## Bên trong database: schema và quyền
+
+Bên trong, PostgreSQL giữ danh sách schema trong bảng hệ thống `pg_catalog.pg_namespace` (namespace: không gian tên), và mỗi bảng ghi nó thuộc schema nào. Hai bảng ở hai schema khác nhau là hai bảng hoàn toàn riêng, dù trùng tên.
+
+Nếu bạn không ghi `pg_catalog` vào `search_path`, PostgreSQL ngầm tìm nó **trước** mọi schema trong danh sách. Nhờ vậy các hàm và kiểu có sẵn như `COUNT`, `TEXT`, `VERSION()` luôn được tìm thấy, và một bảng bạn tự đặt tên `pg_class` sẽ không che được bảng hệ thống cùng tên.
+
+Ngoài việc gom nhóm, schema là đơn vị phân quyền. Người quản trị có thể cho bộ phận kho quyền tạo và sửa bảng trong `inventory` nhưng chỉ được đọc `public`, hoặc cho bộ phận báo cáo chỉ đọc schema `report`. Lộ trình này sẽ học phân quyền ở bài 22 (vai trò, quyền và Row Level Security). Cũng vì `search_path` quyết định một cái tên trỏ tới đâu, những ứng dụng quan trọng thường ghi tên đầy đủ `schema.bảng`, để không ai có thể tạo một bảng trùng tên ở schema khác và "chen" vào trước.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Bảng có thật nhưng báo does not exist">
+`relation "stock_moves" does not exist` không phải lúc nào cũng nghĩa là bảng chưa được tạo. Kiểm tra xem bảng nằm ở schema nào (`information_schema.tables`), rồi ghi tên đầy đủ `inventory.stock_moves` hoặc thêm schema đó vào `search_path`.
+</Callout>
+
+<Callout type="warn" title="Bảng trùng tên ở hai schema">
+Với `search_path` là `inventory, public`, `products` trỏ tới `inventory.products` chứ không phải bảng sản phẩm của cửa hàng. Câu truy vấn (query) vẫn chạy, chỉ là ra kết quả của bảng khác. Tránh đặt trùng tên, hoặc luôn ghi tên đầy đủ khi có nhiều schema.
+</Callout>
+
+<Callout type="warn" title="Đặt tên có chữ hoa trong nháy kép">
+Tạo bảng `"Customers"` hay cột `"OrderDate"` thì mọi câu SQL về sau phải viết đúng như vậy, kèm nháy kép. Dùng chữ thường `snake_case` cho mọi tên, tránh tên trùng từ khóa dành riêng, và bạn sẽ không cần nháy kép.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Cấp tổ chức | server → database → schema → bảng | file → bảng (gắn thêm file khác bằng `ATTACH`) | server → database (gọi là schema) → bảng |
+| Schema mặc định | `public` | `main` | database đang chọn (`USE tên`) |
+| Tên đầy đủ | `schema.bảng`; `database.schema.bảng` được chấp nhận nhưng phần database phải là database đang kết nối | `main.bảng` | `database.bảng` |
+| Đường tìm tên | `search_path` | thứ tự cố định (temp → main → file gắn thêm), không đổi được | không có |
+| Tên không nháy kép | đổi thành chữ thường | giữ nguyên, so sánh không phân biệt hoa thường | tên bảng: tùy hệ điều hành và cấu hình; tên cột: không phân biệt hoa thường |
+| Ký tự bao tên | nháy kép `"…"` | nháy kép | dấu huyền `` `…` `` |
+
+Trong MySQL, "schema" và "database" là một: `CREATE SCHEMA` và `CREATE DATABASE` là cùng một lệnh. Câu truy vấn trên PostgreSQL không nối được bảng của hai database khác nhau (nếu không dùng extension như `postgres_fdw`), chỉ nối được bảng của các schema trong cùng một database.
+
+## Tóm tắt
+
+- Một database chứa nhiều schema; mỗi schema chứa bảng, view, sequence. Bảng tạo không kèm schema nằm ở schema đầu tiên của `search_path` (mặc định ở ô thực hành là `public`).
+- `CREATE SCHEMA tên` tạo schema; tên đầy đủ `schema.bảng` dùng được ở mọi nơi, và bảng ở các schema khác nhau vẫn nối, vẫn trỏ khóa ngoại tới nhau.
+- `search_path` là danh sách schema PostgreSQL lần lượt tìm khi gặp tên không kèm schema; dừng ở schema đầu tiên có tên đó (có thể "che" bảng cùng tên ở schema sau). `SET search_path = …` đổi cho phiên hiện tại, `SHOW search_path` xem giá trị.
+- Tên không nháy kép được đổi thành chữ thường; tên trong nháy kép giữ nguyên và phải luôn viết kèm nháy kép. Quy ước: chữ thường `snake_case`.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="Bảng thật đang mang tên gì? Câu INSERT viết shippers không nháy kép thì PostgreSQL tìm tên nào?" starter={"CREATE TABLE \"Shippers\" (\n  \"Id\"   INTEGER,\n  \"Name\" TEXT\n);\n\nINSERT INTO shippers (id, name)\nVALUES (1, 'Giao Nhanh Phố'),\n       (2, 'Xe Ôm Công Nghệ');\n\nSELECT id, name\nFROM shippers\nORDER BY id;"}>
+Đoạn lệnh dưới đây tạo bảng đơn vị giao hàng nhưng câu `INSERT` báo `relation "shippers" does not exist`. Sửa **câu `CREATE TABLE`** theo quy ước chữ thường của khóa học (giữ nguyên `INSERT` và `SELECT`). Kết quả gồm 2 cột theo thứ tự: mã, tên; sắp theo mã.
+
+```sql
+CREATE TABLE shippers (
+  id   INTEGER,
+  name TEXT
+);
+
+INSERT INTO shippers (id, name)
+VALUES (1, 'Giao Nhanh Phố'),
+       (2, 'Xe Ôm Công Nghệ');
+
+SELECT id, name
+FROM shippers
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Đọc thông báo lỗi: search_path lúc này có những schema nào? Bảng customers nằm ở đâu, bảng targets nằm ở đâu?" starter={"CREATE SCHEMA report;\n\nCREATE TABLE report.targets (\n  city   TEXT,\n  target INTEGER\n);\n\nINSERT INTO report.targets (city, target)\nVALUES ('Hà Nội', 5),\n       ('TP.HCM', 4);\n\nSET search_path = report;\n\nSELECT c.city,\n       COUNT(*) AS so_khach,\n       t.target\nFROM customers AS c\nINNER JOIN targets AS t\n  ON t.city = c.city\nGROUP BY c.city, t.target\nORDER BY c.city;"}>
+Bộ phận báo cáo có bảng chỉ tiêu số khách `report.targets` cho hai thành phố, và đặt `search_path` chỉ gồm schema `report` để viết tên bảng cho ngắn. Câu so sánh số khách thật với chỉ tiêu báo lỗi. Sửa **câu `SET`** (giữ nguyên các câu khác, kể cả tên bảng không kèm schema) để câu cuối chạy được. Kết quả gồm 3 cột theo thứ tự: thành phố, số khách, chỉ tiêu; sắp theo thành phố.
+
+```sql
+CREATE SCHEMA report;
+
+CREATE TABLE report.targets (
+  city   TEXT,
+  target INTEGER
+);
+
+INSERT INTO report.targets (city, target)
+VALUES ('Hà Nội', 5),
+       ('TP.HCM', 4);
+
+SET search_path = report, public;
+
+SELECT c.city,
+       COUNT(*) AS so_khach,
+       t.target
+FROM customers AS c
+INNER JOIN targets AS t
+  ON t.city = c.city
+GROUP BY c.city, t.target
+ORDER BY c.city;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Bảng tạo bằng tên không kèm schema rơi vào schema đầu tiên trong search_path. Liệt kê bằng information_schema.tables, lọc các schema của bạn.">
+Tạo schema `inventory` và bảng `inventory.suppliers` (cột `id` số nguyên, `name` chữ). Rồi đặt `search_path` thành `inventory, public`, và tạo bảng `purchases` (cột `id` số nguyên, `supplier_id` số nguyên) **bằng tên không kèm schema**. Cuối cùng dùng `information_schema.tables` liệt kê các bảng thuộc schema `inventory` hoặc `public`, gồm 2 cột theo thứ tự: tên schema, tên bảng; sắp theo tên schema rồi tên bảng.
+
+```sql
+CREATE SCHEMA inventory;
+
+CREATE TABLE inventory.suppliers (
+  id   INTEGER,
+  name TEXT
+);
+
+SET search_path = inventory, public;
+
+CREATE TABLE purchases (
+  id          INTEGER,
+  supplier_id INTEGER
+);
+
+SELECT table_schema, table_name
+FROM information_schema.tables
+WHERE table_schema IN ('inventory', 'public')
+ORDER BY table_schema, table_name;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Khi tạo và chép dữ liệu, ghi tên đầy đủ archive.orders và public.orders. Sau khi đổi search_path, tên orders không kèm schema trỏ tới schema đầu tiên có bảng tên đó.">
+Cửa hàng muốn lưu một bản sao các đơn **đã hủy** trong một schema lưu trữ (không xóa khỏi bảng gốc). Tạo schema `archive` và bảng `archive.orders` gồm 3 cột `id` (số nguyên), `customer_id` (số nguyên), `ordered_on` (ngày); chép sang các đơn đã hủy của `public.orders`. Rồi đặt `search_path` thành `archive, public`. Cuối cùng lấy 3 cột theo thứ tự: mã đơn, mã khách, ngày đặt từ bảng `orders`, **viết tên bảng không kèm schema**; sắp theo mã đơn. (Hãy đoán trước: câu đó đọc bảng nào?)
+
+<details>
+<summary>Đáp án câu đoán</summary>
+
+`archive.orders`: schema đầu tiên trong `search_path` có bảng tên `orders` là `archive`, nên câu ra 2 hàng chứ không phải 20.
+</details>
+
+```sql
+CREATE SCHEMA archive;
+
+CREATE TABLE archive.orders (
+  id          INTEGER,
+  customer_id INTEGER,
+  ordered_on  DATE
+);
+
+INSERT INTO archive.orders (id, customer_id, ordered_on)
+SELECT id,
+       customer_id,
+       ordered_on
+FROM public.orders
+WHERE status = 'đã hủy';
+
+SET search_path = archive, public;
+
+SELECT id,
+       customer_id,
+       ordered_on
+FROM orders
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="CREATE SCHEMA, rồi CREATE TABLE với tên đầy đủ report.…, rồi INSERT … SELECT (bài cơ bản 24) có JOIN và GROUP BY.">
+Bộ phận báo cáo muốn một bảng doanh thu theo ngày, đặt trong schema riêng. Tạo schema `report` và bảng `report.daily_revenue` gồm 2 cột: `sale_day` (ngày) và `revenue` (số nguyên lớn, `BIGINT`). Đổ vào bảng doanh thu (tổng `quantity * unit_price`) của từng **ngày đặt** từ 2025-08-01 trở đi, chỉ tính các đơn **đã giao**. Cuối cùng lấy 2 cột theo thứ tự từ `report.daily_revenue`: ngày, doanh thu; sắp theo ngày.
+
+```sql
+CREATE SCHEMA report;
+
+CREATE TABLE report.daily_revenue (
+  sale_day DATE,
+  revenue  BIGINT
+);
+
+INSERT INTO report.daily_revenue (sale_day, revenue)
+SELECT o.ordered_on,
+       SUM(oi.quantity * oi.unit_price)
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao'
+  AND o.ordered_on >= DATE '2025-08-01'
+GROUP BY o.ordered_on;
+
+SELECT sale_day, revenue
+FROM report.daily_revenue
+ORDER BY sale_day;
+```
+</Exercise>
+
+Các bài tới chuyển sang những kiểu dữ liệu mạnh của PostgreSQL. Bài tiếp theo bắt đầu với ngày giờ: tính toán với `INTERVAL`, cắt ngày về đầu tháng, lấy từng phần của ngày, đổi múi giờ, và sinh dãy ngày để lấp những ngày không có đơn trong báo cáo.

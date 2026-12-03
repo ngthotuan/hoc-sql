@@ -1,0 +1,353 @@
+---
+title: Ngày giờ và múi giờ
+description: Tính toán với ngày giờ trên PostgreSQL, cắt ngày về đầu tháng với DATE_TRUNC, lấy từng phần của ngày với EXTRACT, đổi múi giờ với AT TIME ZONE, và sinh dãy ngày bằng GENERATE_SERIES để lấp những ngày trống trong báo cáo.
+order: 5
+---
+
+Chủ cửa hàng muốn ba báo cáo: doanh thu từng tháng, đơn hàng theo thứ trong tuần, và số đơn mỗi ngày của tháng 10 (kể cả ngày không có đơn nào, để thấy rõ những ngày vắng khách). Ở lộ trình cơ bản, bạn làm việc với ngày trên SQLite bằng `STRFTIME` (bài cơ bản 10), cắt chuỗi ngày thành năm, tháng. PostgreSQL có kiểu ngày giờ thật (bài 2), và đi kèm là một bộ hàm làm việc trực tiếp với ngày giờ.
+
+Bài này dạy những hàm đó: `NOW()` cho thời điểm hiện tại, `DATE_TRUNC` cắt ngày về đầu tháng, đầu quý, `EXTRACT` lấy từng phần (năm, tháng, thứ), `AT TIME ZONE` đổi giữa các múi giờ, và `GENERATE_SERIES` sinh một dãy ngày liên tục. Cuối bài, bạn sẽ làm được cả ba báo cáo trên.
+
+## Thời điểm hiện tại: NOW()
+
+Bài 1 đã dùng `CURRENT_DATE` cho ngày hôm nay. `NOW()` cho **thời điểm** hiện tại, kiểu `TIMESTAMPTZ`:
+
+<Playground engine="postgres">
+```sql
+SELECT NOW() AS bay_gio,
+       CURRENT_DATE AS hom_nay,
+       NOW() > TIMESTAMPTZ '2025-01-01 00:00+07' AS sau_2025;
+
+BEGIN;
+SELECT PG_SLEEP(1);
+SELECT NOW() AS luc_bat_dau,
+       CLOCK_TIMESTAMP() AS dong_ho_that,
+       CLOCK_TIMESTAMP() - NOW() AS chenh_lech;
+COMMIT;
+```
+</Playground>
+
+Ở bảng (table) đầu, cột (column) `bay_gio` là ngày giờ lúc bạn bấm Chạy, theo giờ UTC (múi giờ mặc định của ô thực hành, bài 2), dạng `năm-tháng-ngày giờ:phút:giây.phần_lẻ+00`; mỗi lần chạy một khác. Cột `hom_nay` cũng tính theo UTC, nên trước 7 giờ sáng giờ Việt Nam nó là ngày hôm qua (bài 1). Cột `sau_2025` là `true`.
+
+Bảng cuối cho thấy một điều ít người để ý. Câu `PG_SLEEP(1)` dừng 1 giây (bảng thứ hai, một ô trống, là kết quả của nó: `PG_SLEEP` không trả về giá trị gì). Sau đó, `NOW()` vẫn là thời điểm **bắt đầu transaction** (giao dịch), còn `CLOCK_TIMESTAMP()` là đồng hồ thật lúc gọi, nên cột `chenh_lech` ra khoảng `00:00:01`. Trong cùng một transaction, `NOW()` luôn trả về cùng một thời điểm, dù các câu lệnh (statement) chạy sau đó bao lâu; nhờ vậy, mọi hàng (row) được thêm trong một transaction với `NOW()` (ví dụ cột `DEFAULT NOW()`) mang cùng dấu thời gian.
+
+<Callout type="note">
+Trong ô thực hành PostgreSQL, cả ô được gửi một lần và chạy trong một transaction ngầm, kể cả khi không có `BEGIN`; `BEGIN` ở ô trên chỉ để nói rõ ý.
+</Callout>
+
+Vì kết quả của `NOW()` thay đổi theo thời gian, các ví dụ còn lại trong bài dùng ngày giờ cố định.
+
+## Tính toán với INTERVAL
+
+Bài 2 đã giới thiệu `INTERVAL`. Trong báo cáo, nó hay được dùng cho hai việc: tính một mốc (hạn chót, ngày bắt đầu kỳ) và lọc "trong N ngày gần đây". Cửa hàng hứa gửi hàng trong 2 ngày kể từ ngày đặt:
+
+<Playground engine="postgres">
+```sql
+SELECT id,
+       ordered_on,
+       shipped_on,
+       ordered_on + INTERVAL '2 days' AS han_gui,
+       shipped_on <= ordered_on + INTERVAL '2 days' AS dung_han
+FROM orders
+WHERE shipped_on IS NOT NULL
+  AND ordered_on >= DATE '2025-09-01'
+ORDER BY id;
+
+SELECT id,
+       ordered_on,
+       status
+FROM orders
+WHERE ordered_on >= DATE '2025-11-20' - INTERVAL '30 days'
+ORDER BY id;
+```
+</Playground>
+
+Bảng đầu có 6 đơn đã gửi, đặt từ tháng 9. `DATE + INTERVAL` ra một ngày giờ (bài 2), nên `han_gui` hiện dạng `2025-10-07 00:00:00`. Chỉ đơn 13 trễ hạn (`dung_han` là `false`): đặt 5/10, hạn 7/10, nhưng gửi 8/10. Các đơn khác gửi đúng hoặc trước hạn.
+
+Bảng sau lấy các đơn đặt trong 30 ngày tính tới 20/11: `DATE '2025-11-20' - INTERVAL '30 days'` là `2025-10-21 00:00:00`, và có 6 đơn từ đơn 15 (30/10) tới đơn 20 (16/11), tính mọi trạng thái. Trong ứng dụng thật, mốc cố định được thay bằng `NOW()` hoặc `CURRENT_DATE`: `WHERE ordered_on >= CURRENT_DATE - INTERVAL '30 days'`.
+
+## DATE_TRUNC: cắt về đầu tháng, đầu quý
+
+`DATE_TRUNC('đơn_vị', thời_điểm)` cắt bỏ mọi phần nhỏ hơn đơn vị: `'month'` đưa về 0 giờ ngày đầu tháng, `'quarter'` về đầu quý, `'year'` về đầu năm, `'day'` về 0 giờ của ngày. Đây là cách thường dùng để gom nhóm theo thời gian:
+
+<Playground engine="postgres">
+```sql
+SELECT DATE_TRUNC('month', ordered_on) AS dau_thang,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY DATE_TRUNC('month', ordered_on)
+ORDER BY dau_thang;
+
+SELECT DATE_TRUNC('month', ordered_on)::DATE AS thang,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY DATE_TRUNC('month', ordered_on)::DATE
+ORDER BY thang;
+```
+</Playground>
+
+Cả hai bảng có 9 tháng, từ tháng 3 (2 đơn) tới tháng 11 (5 đơn), tính mọi trạng thái. Nhưng nhìn cột đầu tiên:
+
+- Bảng đầu hiện `2025-03-01 00:00:00+00`: một `TIMESTAMPTZ`, dù `ordered_on` là `DATE`. `DATE_TRUNC` không có phiên bản cho `DATE`, nên PostgreSQL đổi `DATE` thành `TIMESTAMPTZ` trước, và kết quả (result set) là ngày giờ.
+- Bảng sau thêm `::DATE` (bài 2) để đưa về `2025-03-01`, gọn hơn cho báo cáo theo tháng.
+
+So với SQLite, `DATE_TRUNC` giữ kết quả là ngày giờ thật, nên vẫn so sánh, sắp xếp, cộng trừ được như ngày; còn `STRFTIME('%Y-%m', …)` ra chuỗi chữ. Và `STRFTIME` không có trên PostgreSQL: gọi nó sẽ báo `function strftime(unknown, date) does not exist`.
+
+## EXTRACT: lấy từng phần của ngày
+
+`EXTRACT(phần FROM thời_điểm)` lấy ra một con số: `YEAR`, `MONTH`, `DAY`, `HOUR`, `MINUTE`, hay `ISODOW` (thứ trong tuần theo chuẩn ISO: 1 là thứ Hai, 7 là Chủ nhật).
+
+<Playground engine="postgres">
+```sql
+SELECT EXTRACT(ISODOW FROM ordered_on) AS thu,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY EXTRACT(ISODOW FROM ordered_on)
+ORDER BY thu;
+```
+</Playground>
+
+Kết quả (result set) có 7 hàng, mỗi thứ trong tuần một hàng: thứ Hai (1), thứ Bảy (6) và Chủ nhật (7) đều có 4 đơn, thứ Sáu (5) ít nhất với 1 đơn. Cộng lại đủ 20 đơn.
+
+Hai điều nên biết về `EXTRACT`:
+
+- Kết quả có kiểu `NUMERIC`, không phải `INTEGER`. So sánh với số nguyên vẫn được (`EXTRACT(MONTH FROM ordered_on) = 10`), nhưng nếu cần số nguyên thật thì thêm `::INTEGER`.
+- Có cả `DOW` (0 là Chủ nhật, 6 là thứ Bảy) và `ISODOW` (1 là thứ Hai, 7 là Chủ nhật). `ISODOW` hợp với cách người Việt đếm tuần bắt đầu từ thứ Hai.
+
+`EXTRACT` hợp với câu hỏi "theo thứ", "theo giờ trong ngày", vì nó gom các tháng khác nhau lại với nhau (mọi thứ Hai, dù tháng nào). Còn `DATE_TRUNC` giữ thứ tự thời gian (tháng 3 năm 2025 khác tháng 3 năm 2026). Đừng gom doanh thu theo `EXTRACT(MONTH …)` khi dữ liệu kéo dài nhiều năm.
+
+## AT TIME ZONE: đổi múi giờ
+
+Dataset (dữ liệu mẫu) `shop` chỉ có ngày, không có giờ. Ô dưới đây tạo bảng đơn đặt trên trang web, với thời điểm đặt kiểu `TIMESTAMPTZ` (bài 2):
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE web_orders (
+  id        INTEGER,
+  placed_at TIMESTAMPTZ
+);
+
+INSERT INTO web_orders (id, placed_at)
+VALUES (1, '2025-10-31 22:15+07'),
+       (2, '2025-11-01 06:40+07'),
+       (3, '2025-11-01 09:05+07'),
+       (4, '2025-11-01 23:50+07'),
+       (5, '2025-11-02 07:30+07');
+
+SELECT id,
+       placed_at,
+       placed_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS gio_viet_nam
+FROM web_orders
+ORDER BY id;
+
+SELECT placed_at::DATE AS ngay,
+       COUNT(*) AS so_don
+FROM web_orders
+GROUP BY placed_at::DATE
+ORDER BY ngay;
+
+SELECT (placed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE AS ngay,
+       COUNT(*) AS so_don
+FROM web_orders
+GROUP BY (placed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE
+ORDER BY ngay;
+```
+</Playground>
+
+Bảng đầu: cột `placed_at` hiển thị theo UTC (đơn 2 đặt lúc 6 giờ 40 sáng ngày 1/11 giờ Việt Nam hiện là `2025-10-31 23:40:00+00`), còn cột `gio_viet_nam` đổi về giờ Việt Nam (`2025-11-01 06:40:00`, không kèm `+07`). `TIMESTAMPTZ AT TIME ZONE 'vùng'` trả về giờ địa phương của vùng đó, kiểu `TIMESTAMP` (không múi giờ).
+
+Hai bảng sau đếm đơn theo ngày, và ra kết quả **khác nhau**:
+
+- Đổi thẳng sang ngày (`placed_at::DATE`) lấy ngày theo múi giờ của phiên làm việc (session), ở đây là UTC: ngày 31/10 có 2 đơn, ngày 1/11 có 2 đơn, ngày 2/11 có 1 đơn.
+- Đổi sang giờ Việt Nam trước rồi mới lấy ngày: ngày 31/10 có 1 đơn, ngày 1/11 có 3 đơn, ngày 2/11 có 1 đơn. (Đơn 5 đặt lúc 7 giờ 30 sáng giờ Việt Nam, tức 0 giờ 30 UTC, nên cùng ngày ở cả hai cách.)
+
+Đơn 2, đặt lúc 6 giờ 40 sáng 1/11 ở Việt Nam, bị tính sang ngày 31/10 nếu dùng UTC. Báo cáo doanh thu theo ngày của một cửa hàng ở Việt Nam phải dùng ngày Việt Nam. Đây là một lỗi dễ mắc khi máy chủ đặt ở múi giờ khác với người dùng; `DATE_TRUNC` trên `TIMESTAMPTZ` cũng chịu ảnh hưởng y hệt.
+
+`AT TIME ZONE` còn có chiều ngược lại: `TIMESTAMP '2025-11-20 14:30' AT TIME ZONE 'Asia/Ho_Chi_Minh'` hiểu giờ không múi giờ đó là giờ Việt Nam và trả về một `TIMESTAMPTZ` (hiện là `2025-11-20 07:30:00+00` trong phiên UTC). Nói gọn: `AT TIME ZONE` đổi qua lại giữa "thời điểm tuyệt đối" và "giờ trên đồng hồ ở một nơi".
+
+Tên vùng nên dùng dạng `'Châu_lục/Thành_phố'` như `'Asia/Ho_Chi_Minh'`, `'Asia/Tokyo'`, `'Europe/Paris'`. Có hai lý do. Một: nhiều nơi trên thế giới đổi giờ theo mùa (giờ mùa hè), và tên vùng biết điều đó. Hai: viết độ lệch dạng chuỗi như `'+07'` trong `AT TIME ZONE` bị PostgreSQL hiểu theo quy ước POSIX, **ngược dấu**: `'+07'` là UTC−7, không phải UTC+7. Phần "Lỗi hay gặp" có ví dụ.
+
+## GENERATE_SERIES: lấp ngày trống trong báo cáo
+
+`GENERATE_SERIES(bắt_đầu, kết_thúc, bước)` sinh ra một dãy giá trị, mỗi giá trị một hàng, và được dùng như một bảng trong `FROM`. Với ngày giờ, bước là một `INTERVAL`:
+
+<Playground engine="postgres">
+```sql
+WITH ngay AS (
+  SELECT d::DATE AS ngay
+  FROM GENERATE_SERIES(DATE '2025-10-01', DATE '2025-10-31', INTERVAL '1 day') AS d
+)
+SELECT n.ngay,
+       COUNT(o.id) AS so_don
+FROM ngay AS n
+LEFT JOIN orders AS o
+  ON o.ordered_on = n.ngay
+GROUP BY n.ngay
+ORDER BY n.ngay;
+```
+</Playground>
+
+CTE (common table expression) `ngay` (bài cơ bản 22) sinh 31 ngày (`AS d` đặt tên cho dãy; với hàm sinh một cột, `d` cũng là tên của cột đó. Dãy sinh ra có kiểu `TIMESTAMPTZ`, như `DATE_TRUNC`, nên `d::DATE` đưa về ngày) của tháng 10, từ `2025-10-01` tới `2025-10-31`. Nối nó với `orders` bằng `LEFT JOIN` (bài cơ bản 17) và đếm `COUNT(o.id)`: kết quả có đủ **31 hàng**, mỗi ngày một hàng. Chỉ ba ngày có đơn (5/10, 18/10, 30/10, mỗi ngày 1 đơn); 28 ngày còn lại hiện `0`.
+
+Nếu chỉ `GROUP BY ordered_on` trên bảng `orders`, kết quả chỉ có 3 hàng, và những ngày không có đơn biến mất. Biểu đồ vẽ từ kết quả như vậy sẽ nối thẳng 5/10 sang 18/10, che mất gần hai tuần vắng khách. `GENERATE_SERIES` + `LEFT JOIN` là cách thường dùng để mọi ngày, mọi tháng đều có mặt.
+
+`GENERATE_SERIES` cũng sinh được dãy số: `GENERATE_SERIES(1, 5)` cho 1, 2, 3, 4, 5.
+
+## Bên trong database: PostgreSQL lưu thời gian ra sao
+
+`TIMESTAMP` và `TIMESTAMPTZ` đều được lưu bằng một số nguyên 8 byte: số **micro giây** tính từ 0 giờ ngày 1/1/2000. Với `TIMESTAMPTZ`, mốc đó là theo giờ UTC. Vì vậy so sánh, sắp xếp, trừ hai thời điểm đều chỉ là phép tính trên số nguyên, rất nhanh. `DATE` là số ngày (4 byte) tính từ cùng mốc.
+
+Múi giờ được dùng khi đọc chuỗi bạn ghi vào (đổi về UTC), khi hiển thị (đổi từ UTC sang `timezone` của phiên), và khi tính theo lịch (lấy ngày bằng `::DATE`, `DATE_TRUNC`, cộng `INTERVAL` theo ngày hay tháng). Phần lưu trữ và so sánh thì không cần múi giờ. Để biết "Asia/Ho_Chi_Minh" lệch bao nhiêu giờ vào một ngày cụ thể, PostgreSQL dùng bộ dữ liệu múi giờ IANA đi kèm, ghi lại lịch sử đổi giờ của từng vùng. Việt Nam hiện cố định ở UTC+7, nhưng nhiều nơi khác đổi giờ hai lần mỗi năm; với những nơi đó, một khoảng `INTERVAL '1 day'` cộng vào lúc đổi giờ có thể chỉ dài 23 hoặc 25 giờ thực tế, và PostgreSQL xử lý đúng nhờ bộ dữ liệu này, khi `timezone` của phiên là vùng đó (ở phiên UTC, một ngày luôn là 24 giờ).
+
+Về `NOW()`: nó là thời điểm **bắt đầu transaction**, được ghi lại một lần. Ngoài nó còn `STATEMENT_TIMESTAMP()` (lúc câu lệnh hiện tại bắt đầu) và `CLOCK_TIMESTAMP()` (đồng hồ thật, đổi giữa từng lần gọi).
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Gom nhóm theo ngày UTC thay vì ngày địa phương">
+`placed_at::DATE` và `DATE_TRUNC('day', placed_at)` trên `TIMESTAMPTZ` lấy ngày theo `timezone` của phiên. Nếu phiên là UTC, mọi đơn đặt từ 0 giờ tới trước 7 giờ sáng ở Việt Nam bị tính sang ngày hôm trước. Đổi về giờ địa phương trước: `(placed_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::DATE`, hoặc `SET timezone` đúng ngay đầu phiên.
+</Callout>
+
+<Callout type="warn" title="Viết độ lệch '+07' trong AT TIME ZONE">
+Trong chuỗi ngày giờ như `'2025-11-01 06:40+07'`, `+07` đúng là UTC+7. Nhưng `AT TIME ZONE '+07'` (và `SET timezone = '+07:00'` hay `'UTC+7'`) hiểu theo quy ước POSIX (dương là phía tây), tức UTC−7, lệch 14 giờ mà không có cảnh báo nào. Luôn dùng tên vùng như `'Asia/Ho_Chi_Minh'`.
+</Callout>
+
+<Playground engine="postgres">
+```sql
+SELECT TIMESTAMPTZ '2025-11-01 00:00+00' AT TIME ZONE '+07' AS viet_do_lech,
+       TIMESTAMPTZ '2025-11-01 00:00+00' AT TIME ZONE 'Asia/Ho_Chi_Minh' AS viet_ten_vung;
+```
+</Playground>
+
+Cùng thời điểm 0 giờ UTC ngày 1/11: viết `'+07'` ra `2025-10-31 17:00:00` (lùi 7 giờ), viết `'Asia/Ho_Chi_Minh'` ra `2025-11-01 07:00:00` (đúng giờ Việt Nam).
+
+<Callout type="warn" title="Báo cáo theo ngày thiếu những ngày trống">
+`GROUP BY` chỉ ra những ngày có dữ liệu. Báo cáo cần đủ mọi ngày thì sinh dãy ngày bằng `GENERATE_SERIES` rồi `LEFT JOIN` dữ liệu vào, đếm bằng `COUNT(cột_của_bảng_phải)` và dùng `COALESCE(…, 0)` cho tổng tiền.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Thời điểm hiện tại | `NOW()` (cố định trong transaction) | `DATETIME('now')` (chữ, giờ UTC) | `NOW()` (đầu câu lệnh) |
+| Cắt về đầu tháng | `DATE_TRUNC('month', d)` | `STRFTIME('%Y-%m-01', d)` | `DATE_FORMAT(d, '%Y-%m-01')` |
+| Lấy năm, tháng | `EXTRACT(YEAR FROM d)` | `STRFTIME('%Y', d)` (chữ) | `EXTRACT(YEAR FROM d)`, `YEAR(d)` |
+| Đổi múi giờ | `AT TIME ZONE` | không có (tự cộng trừ giờ) | `CONVERT_TZ(d, from, to)` |
+| Sinh dãy ngày | `GENERATE_SERIES` | CTE đệ quy | CTE đệ quy (MySQL 8) |
+
+## Tóm tắt
+
+- `NOW()` là thời điểm hiện tại (`TIMESTAMPTZ`), cố định trong suốt một transaction.
+- `DATE_TRUNC('month' | 'quarter' | 'day' …, t)` cắt về đầu đơn vị, giữ thứ tự thời gian; trên `DATE` kết quả là ngày giờ, thêm `::DATE` để gọn. Dùng để gom nhóm theo từng tháng.
+- `EXTRACT(YEAR | MONTH | ISODOW … FROM t)` lấy một phần của ngày, kiểu `NUMERIC`; hợp với câu hỏi "theo thứ", "theo giờ", không dùng để gom theo tháng khi dữ liệu nhiều năm.
+- `TIMESTAMPTZ AT TIME ZONE 'Asia/Ho_Chi_Minh'` cho giờ Việt Nam; gom theo ngày phải dùng ngày địa phương, không phải ngày UTC.
+- `GENERATE_SERIES(đầu, cuối, INTERVAL '1 day')` sinh dãy ngày; `LEFT JOIN` dữ liệu vào để báo cáo có đủ mọi ngày, kể cả ngày trống.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="STRFTIME là hàm của SQLite. Trên PostgreSQL, EXTRACT(YEAR FROM …) lấy năm (kiểu số)." starter={"SELECT STRFTIME('%Y', joined_on) AS nam,\n       COUNT(*) AS so_khach\nFROM customers\nGROUP BY STRFTIME('%Y', joined_on)\nORDER BY nam;"}>
+Câu dưới đây (viết cho SQLite) đếm số khách tham gia mỗi năm, nhưng báo lỗi trên PostgreSQL. Viết lại cho PostgreSQL, giữ ý nghĩa. Kết quả gồm 2 cột theo thứ tự: năm (dạng số), số khách; sắp theo năm.
+
+```sql
+SELECT EXTRACT(YEAR FROM joined_on) AS nam,
+       COUNT(*) AS so_khach
+FROM customers
+GROUP BY EXTRACT(YEAR FROM joined_on)
+ORDER BY nam;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="DATE_TRUNC('quarter', …) đưa ngày về đầu quý; thêm ::DATE cho gọn. Gom theo đầu quý, chỉ tính đơn đã giao.">
+Tính doanh thu (tổng `quantity * unit_price`) của các đơn **đã giao** theo từng **quý** (theo ngày đặt). Lấy 2 cột theo thứ tự: ngày đầu quý (kiểu `DATE`), doanh thu; sắp theo ngày đầu quý.
+
+```sql
+SELECT DATE_TRUNC('quarter', o.ordered_on)::DATE AS dau_quy,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao'
+GROUP BY DATE_TRUNC('quarter', o.ordered_on)::DATE
+ORDER BY dau_quy;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="EXTRACT(ISODOW …) cho 6 là thứ Bảy, 7 là Chủ nhật. Dùng CASE (bài cơ bản 11) để gắn nhãn, rồi gom nhóm theo nhãn.">
+Cửa hàng muốn biết khách đặt đơn vào **cuối tuần** (thứ Bảy, Chủ nhật) hay **ngày thường** nhiều hơn. Đếm số đơn (tính mọi trạng thái) theo hai nhóm, gồm 2 cột theo thứ tự: nhóm (`'cuối tuần'` hoặc `'ngày thường'`), số đơn; sắp theo số đơn giảm dần.
+
+```sql
+SELECT CASE
+         WHEN EXTRACT(ISODOW FROM ordered_on) IN (6, 7) THEN 'cuối tuần'
+         ELSE 'ngày thường'
+       END AS nhom,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY nhom
+ORDER BY so_don DESC;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Hạn giao là ngày gửi cộng 4 ngày (cộng INTERVAL rồi ép về DATE, hoặc cộng số nguyên như bài 1). So sánh mốc 2025-11-20 với hạn đó ngay trong SELECT.">
+Đơn vị vận chuyển cam kết giao tới khách trong **4 ngày** kể từ ngày gửi. Với mỗi đơn **đang giao**, lấy 4 cột theo thứ tự: mã đơn, ngày gửi, hạn giao (kiểu `DATE`: ngày gửi cộng 4 ngày), và cột đúng/sai cho biết tới ngày 2025-11-20 đơn đã **quá hạn** chưa (hạn giao trước ngày 2025-11-20); sắp theo mã đơn.
+
+```sql
+SELECT id,
+       shipped_on,
+       (shipped_on + INTERVAL '4 days')::DATE AS han_giao,
+       shipped_on + INTERVAL '4 days' < DATE '2025-11-20' AS qua_han
+FROM orders
+WHERE status = 'đang giao'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Đổi placed_at sang giờ Việt Nam bằng AT TIME ZONE, rồi lấy giờ bằng EXTRACT(HOUR …). Buổi sáng là giờ nhỏ hơn 12.">
+Tạo bảng `web_orders` gồm 2 cột `id` (số nguyên) và `placed_at` (thời điểm, kèm múi giờ). Thêm 4 đơn đặt theo giờ Việt Nam: đơn 1 lúc 2025-11-01 06:40, đơn 2 lúc 2025-11-01 11:55, đơn 3 lúc 2025-11-01 13:10, đơn 4 lúc 2025-11-01 21:30 (ghi kèm `+07`). Rồi với mỗi đơn, lấy 4 cột theo thứ tự: mã đơn, thời điểm đặt theo giờ Việt Nam (ngày và giờ, không múi giờ), giờ đặt theo giờ Việt Nam (số giờ, từ 0 tới 23), và cột đúng/sai cho biết đơn được đặt **buổi sáng** (trước 12 giờ trưa, giờ Việt Nam) không; sắp theo mã đơn.
+
+```sql
+CREATE TABLE web_orders (
+  id        INTEGER,
+  placed_at TIMESTAMPTZ
+);
+
+INSERT INTO web_orders (id, placed_at)
+VALUES (1, '2025-11-01 06:40+07'),
+       (2, '2025-11-01 11:55+07'),
+       (3, '2025-11-01 13:10+07'),
+       (4, '2025-11-01 21:30+07');
+
+SELECT id,
+       placed_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS luc_dat_vn,
+       EXTRACT(HOUR FROM placed_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AS gio_vn,
+       EXTRACT(HOUR FROM placed_at AT TIME ZONE 'Asia/Ho_Chi_Minh') < 12 AS buoi_sang
+FROM web_orders
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="CTE 1 sinh 9 tháng bằng GENERATE_SERIES với bước INTERVAL '1 month'. CTE 2 tính doanh thu theo DATE_TRUNC('month', …)::DATE. LEFT JOIN và COALESCE(…, 0).">
+Lập báo cáo doanh thu từng tháng của các đơn **đã giao** (theo ngày đặt), cho **đủ mọi tháng** từ tháng 3 tới tháng 11 năm 2025, tháng nào không có doanh thu thì ghi 0. Lấy 2 cột theo thứ tự: ngày đầu tháng (kiểu `DATE`), doanh thu; sắp theo tháng.
+
+```sql
+WITH thang AS (
+  SELECT m::DATE AS thang
+  FROM GENERATE_SERIES(DATE '2025-03-01', DATE '2025-11-01', INTERVAL '1 month') AS m
+),
+doanh_thu AS (
+  SELECT DATE_TRUNC('month', o.ordered_on)::DATE AS thang,
+         SUM(oi.quantity * oi.unit_price) AS tien
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY DATE_TRUNC('month', o.ordered_on)::DATE
+)
+SELECT t.thang,
+       COALESCE(d.tien, 0) AS doanh_thu
+FROM thang AS t
+LEFT JOIN doanh_thu AS d
+  ON d.thang = t.thang
+ORDER BY t.thang;
+```
+</Exercise>
+
+Bạn đã làm được ba báo cáo theo thời gian của cửa hàng. Bài tiếp theo giới thiệu một kiểu dữ liệu mà SQLite không có: **mảng**, một cột chứa được nhiều giá trị, cùng các cách tìm và trải mảng thành hàng.

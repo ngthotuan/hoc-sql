@@ -2403,31 +2403,461 @@
       "hash": "5d8c8c56244e"
     }
   ],
-  "postgres/01-gioi-thieu#285313331a98": [
-    {
-      "columns": [
-        "name",
-        "joined_on",
-        "so_ngay_tham_gia"
-      ],
-      "rows": 12
-    }
-  ],
-  "postgres/01-gioi-thieu#5b582ae38689": [
-    {
-      "columns": [
-        "san_pham"
-      ],
-      "rows": 3,
-      "hash": "c4ce4d76dcb3"
-    }
-  ],
-  "postgres/01-gioi-thieu#ce2ba3e1b733": [
+  "postgres/01-gioi-thieu#488b80633d7c": [
     {
       "columns": [
         "version"
       ],
       "rows": 1
+    },
+    {
+      "columns": [
+        "current_user",
+        "current_database"
+      ],
+      "rows": 1
+    }
+  ],
+  "postgres/01-gioi-thieu#bf262fc4ce7f": [
+    {
+      "columns": [
+        "hom_nay"
+      ],
+      "rows": 1
+    },
+    {
+      "columns": [
+        "name",
+        "so_ngay_da_tham_gia"
+      ],
+      "rows": 2
+    }
+  ],
+  "postgres/01-gioi-thieu#e555b49b869e": [
+    {
+      "columns": [
+        "name",
+        "joined_on",
+        "sau_30_ngay",
+        "so_ngay_toi_1_11"
+      ],
+      "rows": 4,
+      "hash": "f3b5df13020d"
+    },
+    {
+      "columns": [
+        "name",
+        "dat_tien"
+      ],
+      "rows": 3,
+      "hash": "03212263a8a8"
+    }
+  ],
+  "postgres/02-kieu-du-lieu#17f20573e78f": [
+    {
+      "columns": [
+        "name",
+        "gia_tri",
+        "kieu"
+      ],
+      "rows": 1,
+      "hash": "610832d93229"
+    }
+  ],
+  "postgres/02-kieu-du-lieu#318d05b2fcdf": [
+    {
+      "columns": [
+        "id",
+        "is_paid"
+      ],
+      "rows": 2,
+      "hash": "b65b2c70df5d"
+    },
+    {
+      "columns": [
+        "id",
+        "is_paid"
+      ],
+      "rows": 1,
+      "hash": "9abd3ebf621b"
+    }
+  ],
+  "postgres/02-kieu-du-lieu#515acf71375a": [
+    {
+      "columns": [
+        "tong_numeric",
+        "tong_float8",
+        "numeric_bang",
+        "float8_bang"
+      ],
+      "rows": 1,
+      "hash": "eec2c0ce8d2a"
+    },
+    {
+      "columns": [
+        "chia_nguyen",
+        "chia_numeric"
+      ],
+      "rows": 1,
+      "hash": "f12bc5e1e6ac"
+    },
+    {
+      "columns": [
+        "name",
+        "gia_co_thue",
+        "kieu"
+      ],
+      "rows": 2,
+      "hash": "b7e9bd78f1c9"
+    }
+  ],
+  "postgres/02-kieu-du-lieu#5402876c891d": [
+    {
+      "columns": [
+        "fixed_noi",
+        "variable_noi",
+        "so_byte_fixed"
+      ],
+      "rows": 1,
+      "hash": "0f103476db81"
+    },
+    {
+      "columns": [
+        "ep_kieu"
+      ],
+      "rows": 1,
+      "hash": "2fc0617f409b"
+    }
+  ],
+  "postgres/02-kieu-du-lieu#c2eae6a02c8f": [
+    {
+      "columns": [
+        "cong_so",
+        "cong_so_cast",
+        "muoi_ngay_sau",
+        "dung_sai",
+        "chia_chinh_xac",
+        "ma_va_ten"
+      ],
+      "rows": 1,
+      "hash": "fdd059155a3f"
+    }
+  ],
+  "postgres/02-kieu-du-lieu#e398c138e495": [
+    {
+      "columns": [
+        "local_time",
+        "instant"
+      ],
+      "rows": 1,
+      "hash": "f252667867dc"
+    },
+    {
+      "columns": [
+        "local_time",
+        "instant"
+      ],
+      "rows": 1,
+      "hash": "b50f0eb39ce3"
+    }
+  ],
+  "postgres/02-kieu-du-lieu#fc430ed217f9": [
+    {
+      "columns": [
+        "thoi_gian_giao",
+        "chin_muoi_phut",
+        "so_sanh",
+        "mot_thang_sau"
+      ],
+      "rows": 1,
+      "hash": "643122f9f830"
+    }
+  ],
+  "postgres/03-identity-uuid#2eb3899716ba": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "so_byte"
+      ],
+      "rows": 2
+    }
+  ],
+  "postgres/03-identity-uuid#6b4012cc2d52": [
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 3,
+      "hash": "315cbf3aecf9"
+    }
+  ],
+  "postgres/03-identity-uuid#a6555ece3c2b": [
+    {
+      "columns": [
+        "dat_lai"
+      ],
+      "rows": 1,
+      "hash": "e0cb2115120c"
+    },
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 2,
+      "hash": "09c93f3d4967"
+    }
+  ],
+  "postgres/03-identity-uuid#a9081aa537b0": [
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 2,
+      "hash": "d8031e9b00b6"
+    }
+  ],
+  "postgres/03-identity-uuid#b4d910d297f9": [
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 1,
+      "hash": "b3761aa212d5"
+    },
+    {
+      "columns": [
+        "column_default"
+      ],
+      "rows": 1,
+      "hash": "2da90aa298ba"
+    }
+  ],
+  "postgres/03-identity-uuid#d16348ee53b2": [
+    {
+      "columns": [
+        "lan_1",
+        "lan_2",
+        "vua_cap"
+      ],
+      "rows": 1,
+      "hash": "87a2bd27a400"
+    }
+  ],
+  "postgres/03-identity-uuid#dc65e795c784": [
+    {
+      "columns": [
+        "ten_sequence",
+        "so_bi_lay"
+      ],
+      "rows": 1,
+      "hash": "0cccccc8c5ed"
+    },
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 2,
+      "hash": "d8031e9b00b6"
+    }
+  ],
+  "postgres/04-schema#404eb4c9c324": [
+    {
+      "columns": [
+        "search_path"
+      ],
+      "rows": 1,
+      "hash": "e2b5c2e60aa1"
+    },
+    {
+      "columns": [
+        "so_hang"
+      ],
+      "rows": 1,
+      "hash": "e0cb2115120c"
+    },
+    {
+      "columns": [
+        "so_hang"
+      ],
+      "rows": 1,
+      "hash": "91ef02100e01"
+    },
+    {
+      "columns": [
+        "so_khach"
+      ],
+      "rows": 1,
+      "hash": "91ef02100e01"
+    }
+  ],
+  "postgres/04-schema#8077be14a26f": [
+    {
+      "columns": [
+        "table_name"
+      ],
+      "rows": 3,
+      "hash": "41a1bd96a2dc"
+    }
+  ],
+  "postgres/04-schema#ebf6ef779dde": [
+    {
+      "columns": [
+        "table_schema",
+        "table_name"
+      ],
+      "rows": 4,
+      "hash": "54d56ca26493"
+    },
+    {
+      "columns": [
+        "search_path"
+      ],
+      "rows": 1,
+      "hash": "91700e711938"
+    },
+    {
+      "columns": [
+        "schema_name"
+      ],
+      "rows": 4,
+      "hash": "67471203ac21"
+    }
+  ],
+  "postgres/04-schema#fff4bdcfdcf8": [
+    {
+      "columns": [
+        "name",
+        "thay_doi"
+      ],
+      "rows": 2,
+      "hash": "bfa25db976c5"
+    }
+  ],
+  "postgres/05-ngay-gio#564572ff717c": [
+    {
+      "columns": [
+        "thu",
+        "so_don"
+      ],
+      "rows": 7,
+      "hash": "cf9204c3c154"
+    }
+  ],
+  "postgres/05-ngay-gio#8e6c86b98188": [
+    {
+      "columns": [
+        "id",
+        "placed_at",
+        "gio_viet_nam"
+      ],
+      "rows": 5,
+      "hash": "b839ad0e619e"
+    },
+    {
+      "columns": [
+        "ngay",
+        "so_don"
+      ],
+      "rows": 3,
+      "hash": "a0b2446d2e15"
+    },
+    {
+      "columns": [
+        "ngay",
+        "so_don"
+      ],
+      "rows": 3,
+      "hash": "04dd50203ca5"
+    }
+  ],
+  "postgres/05-ngay-gio#b26d71612fc0": [
+    {
+      "columns": [
+        "id",
+        "ordered_on",
+        "shipped_on",
+        "han_gui",
+        "dung_han"
+      ],
+      "rows": 6,
+      "hash": "9ab73a10db4d"
+    },
+    {
+      "columns": [
+        "id",
+        "ordered_on",
+        "status"
+      ],
+      "rows": 6,
+      "hash": "69a64eadcd3c"
+    }
+  ],
+  "postgres/05-ngay-gio#d748901804b7": [
+    {
+      "columns": [
+        "viet_do_lech",
+        "viet_ten_vung"
+      ],
+      "rows": 1,
+      "hash": "034ff29c5aed"
+    }
+  ],
+  "postgres/05-ngay-gio#edc0fde1e212": [
+    {
+      "columns": [
+        "dau_thang",
+        "so_don"
+      ],
+      "rows": 9,
+      "hash": "97f5b27e51ef"
+    },
+    {
+      "columns": [
+        "thang",
+        "so_don"
+      ],
+      "rows": 9,
+      "hash": "53dd59286417"
+    }
+  ],
+  "postgres/05-ngay-gio#ee66c27ec2a2": [
+    {
+      "columns": [
+        "bay_gio",
+        "hom_nay",
+        "sau_2025"
+      ],
+      "rows": 1
+    },
+    {
+      "columns": [
+        "pg_sleep"
+      ],
+      "rows": 1
+    },
+    {
+      "columns": [
+        "luc_bat_dau",
+        "dong_ho_that",
+        "chenh_lech"
+      ],
+      "rows": 1
+    }
+  ],
+  "postgres/05-ngay-gio#f52c023768bb": [
+    {
+      "columns": [
+        "ngay",
+        "so_don"
+      ],
+      "rows": 31,
+      "hash": "6bd7f08f396e"
     }
   ]
 }

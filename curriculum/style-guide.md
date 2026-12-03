@@ -149,3 +149,6 @@ Các lỗi dưới đây đã bị reviewer bắt ở những bài trước. Ki�
 - **Khẳng định về kiểu dữ liệu phải đúng với từng engine**: `REAL` của PostgreSQL là 4 byte (kém `REAL` 8 byte của SQLite); `TEXT` của MySQL tối đa 64 KB; `STRICT` của SQLite chỉ chặn sai kiểu, không kiểm ngày hay độ dài.
 - **Hành vi khóa ngoại khác nhau theo engine**: PostgreSQL/MySQL chặn `DROP TABLE` bảng cha theo cấu trúc; SQLite (khi bật kiểm tra) chỉ chặn khi còn hàng trỏ tới, và mặc định không chặn gì. MySQL tự tạo index cho cột khóa ngoại, SQLite/PostgreSQL thì không.
 - **Tên hàm viết hoa** trong khối SQL (`TYPEOF`, `LENGTH`), như mọi từ khóa.
+- **Lộ trình PostgreSQL: đề bài phải nói rõ kiểu kết quả** khi có nhiều cách viết đúng cho ra kiểu khác nhau (`ngày + 4` ra `DATE`, `ngày + INTERVAL '4 days'` ra `TIMESTAMP`): trình chấm so chuỗi hiển thị, nên `2025-11-05` khác `2025-11-05 00:00:00`.
+- **Ô thực hành PostgreSQL gửi cả ô một lần**: các câu trước `BEGIN` đầu tiên thuộc cùng transaction ngầm (ROLLBACK sẽ hủy cả `CREATE TABLE` trước đó), một câu lỗi hủy cả ô, `SET` giữ tới khi bấm Khôi phục. Viết ví dụ và lời giải theo hành vi này.
+- **Ví dụ không được mâu thuẫn với lời khuyên trong chính bài** (ví dụ sequence cho "số hóa đơn" trong khi bài dặn không dùng sequence cho số hóa đơn).

@@ -659,7 +659,8 @@
         "VERSION",
         "CURRENT_DATE"
       ],
-      "status": "rewrite"
+      "status": "done",
+      "recap": "Người học biết PostgreSQL là database mã nguồn mở theo mô hình client–server (server cổng 5432, nhiều client, mỗi kết nối một tiến trình; psql là client dòng lệnh, lệnh \\\\ là của psql và chiếm cả dòng), và ô thực hành chạy PostgreSQL thật (PGlite, một người dùng, múi giờ UTC, database mặc định postgres, collation C). Dùng VERSION(), CURRENT_USER, CURRENT_DATABASE(), CURRENT_DATE (không ngoặc, theo múi giờ phiên). Nắm khác biệt với SQLite: DATE và BOOLEAN thật (ngày + số ra ngày, ngày - ngày ra số ngày, DATE '…' biến chuỗi thành ngày), kiểu là luật, UPPER đúng tiếng Việt, khóa ngoại luôn kiểm, bí danh không dùng trong WHERE, nháy kép luôn là tên cột/bảng (\"Hà Nội\" báo column does not exist)."
     },
     {
       "id": "postgres/02-kieu-du-lieu",
@@ -678,10 +679,13 @@
         "TIMESTAMPTZ",
         "INTERVAL",
         "BIGINT",
-        "::"
+        "::",
+        "PG_TYPEOF",
+        "OCTET_LENGTH"
       ],
-      "status": "planned",
-      "notes": "VARCHAR(n), BOOLEAN, DECIMAL, DATE đã giới thiệu ở basics/26 (SQLite không kiểm độ dài VARCHAR, BOOLEAN là 1/0, DECIMAL vẫn lưu số thực; PostgreSQL kiểm chặt). Bài này đi sâu: NUMERIC, TIMESTAMP/TIMESTAMPTZ, INTERVAL, BIGINT, ép kiểu ::."
+      "status": "done",
+      "notes": "VARCHAR(n), BOOLEAN, DECIMAL, DATE đã giới thiệu ở basics/26 (SQLite không kiểm độ dài VARCHAR, BOOLEAN là 1/0, DECIMAL vẫn lưu số thực; PostgreSQL kiểm chặt). Bài này đi sâu: NUMERIC, TIMESTAMP/TIMESTAMPTZ, INTERVAL, BIGINT, ép kiểu ::.",
+      "recap": "Người học chọn kiểu số: INTEGER (4 byte, tràn báo integer out of range; kiểu kết quả theo kiểu các vế, ép một vế sang BIGINT trước khi nhân), BIGINT, NUMERIC(p, s) chính xác cho tiền (1.08 mặc nhiên là NUMERIC; làm tròn phần lẻ thừa, numeric field overflow khi phần nguyên dài), REAL/DOUBLE PRECISION gần đúng. Biết TEXT và VARCHAR(n) lưu như nhau (VARCHAR chỉ kiểm độ dài khi ghi, ép kiểu thì cắt bớt), tránh CHAR(n) (độn dấu cách; OCTET_LENGTH đếm byte). BOOLEAN nhận yes/t/on/1…, WHERE cột_bool trực tiếp, NULL không thỏa cả hai. Ngày giờ: DATE, TIMESTAMP (không múi giờ, bỏ +07), TIMESTAMPTZ (thời điểm tuyệt đối lưu theo UTC, hiển thị theo SET timezone của phiên; chuỗi không múi giờ hiểu theo phiên), INTERVAL (TIMESTAMP - TIMESTAMP, cộng vào ngày ra TIMESTAMP, 31/1 + 1 tháng = 28/2). Ép kiểu bằng CAST hoặc :: (riêng PostgreSQL), lỗi thì báo invalid input syntax; PG_TYPEOF xem kiểu."
     },
     {
       "id": "postgres/03-identity-uuid",
@@ -700,9 +704,16 @@
         "SEQUENCE",
         "NEXTVAL",
         "UUID",
-        "GEN_RANDOM_UUID"
+        "GEN_RANDOM_UUID",
+        "CURRVAL",
+        "SETVAL",
+        "PG_GET_SERIAL_SEQUENCE",
+        "PG_COLUMN_SIZE",
+        "ALWAYS",
+        "BY DEFAULT"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học để PostgreSQL tự sinh mã bằng INTEGER/BIGINT GENERATED ALWAYS AS IDENTITY (chặn chèn mã bằng tay; OVERRIDING SYSTEM VALUE để chép dữ liệu cũ) hoặc BY DEFAULT; biết SERIAL là cách cũ (INTEGER + sequence + DEFAULT nextval). Hiểu sequence: CREATE SEQUENCE … START n, NEXTVAL, CURRVAL, PG_GET_SERIAL_SEQUENCE, SETVAL để đẩy bộ đếm lên MAX(id) sau khi chèn mã bằng tay (không thì trùng khóa chính); sequence phát số không chờ transaction nên ROLLBACK, lỗi ràng buộc, server sập để lại lỗ hổng: mã không trùng, tăng dần, không liền mạch (không dùng để đếm hàng hay số hóa đơn theo luật). Dùng UUID (16 byte, GEN_RANDOM_UUID() phiên bản 4, UUIDV7() có phần đầu theo thời gian, PG_COLUMN_SIZE) khi mã lộ ra ngoài hoặc nhiều nơi cùng sinh mã, biết cái giá: to hơn, chèn ngẫu nhiên vào index, khó đọc. Trong ô thực hành, cả ô chạy một transaction ngầm nên phải bọc phần cần giữ trong BEGIN … COMMIT trước khi ROLLBACK."
     },
     {
       "id": "postgres/04-schema",
@@ -716,10 +727,10 @@
       ],
       "introduces": [
         "CREATE SCHEMA",
-        "SEARCH_PATH",
         "SHOW"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học biết cấp tổ chức server → database → schema → bảng; schema public mặc định, information_schema (view mô tả database, như information_schema.tables/columns/schemata), pg_catalog (hàm, kiểu có sẵn, ngầm được tìm trước). Tạo schema bằng CREATE SCHEMA, dùng tên đầy đủ schema.bảng (nối, khóa ngoại giữa các schema được; không nối khác database nếu không có extension). Hiểu search_path: danh sách schema tìm lần lượt cho tên không kèm schema, dừng ở schema đầu tiên có tên đó (bảng trùng tên bị che), bảng mới rơi vào schema đầu tiên có tồn tại; SET search_path = … đổi cho phiên, SHOW search_path xem giá trị; mặc định \"$user\", public. Tên không nháy kép thành chữ thường, tên trong nháy kép giữ nguyên và phải luôn viết kèm; từ khóa dành riêng (order, user, group) phải nháy kép nên tránh; quy ước snake_case chữ thường. Trong ô thực hành, lỗi một câu hủy cả ô, chạy lại CREATE SCHEMA báo already exists."
     },
     {
       "id": "postgres/05-ngay-gio",
@@ -736,9 +747,12 @@
         "EXTRACT",
         "GENERATE_SERIES",
         "AT TIME ZONE",
-        "NOW"
+        "NOW",
+        "CLOCK_TIMESTAMP",
+        "PG_SLEEP"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học dùng NOW() (TIMESTAMPTZ, cố định trong transaction; CLOCK_TIMESTAMP() là đồng hồ thật), tính với INTERVAL (ngày + INTERVAL ra TIMESTAMP, lọc N ngày gần đây bằng mốc - INTERVAL), DATE_TRUNC(month|quarter|day, t) để gom theo kỳ (trên DATE ra TIMESTAMPTZ, thêm ::DATE), EXTRACT(YEAR|MONTH|HOUR|ISODOW FROM t) kiểu NUMERIC cho câu hỏi theo chu kỳ (không gom theo EXTRACT(MONTH) khi nhiều năm). Đổi múi giờ: TIMESTAMPTZ AT TIME ZONE \"Asia/Ho_Chi_Minh\" ra giờ địa phương (TIMESTAMP), chiều ngược lại cũng được; gom theo ngày phải dùng ngày địa phương, không phải ngày UTC của phiên; dùng tên vùng, vì AT TIME ZONE +07 bị hiểu là UTC−7. GENERATE_SERIES(đầu, cuối, INTERVAL) + LEFT JOIN + COALESCE để báo cáo đủ mọi ngày/tháng. STRFTIME không có trên PostgreSQL."
     },
     {
       "id": "postgres/06-array",

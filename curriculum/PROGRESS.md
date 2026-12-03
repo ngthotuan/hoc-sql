@@ -2,7 +2,7 @@
 
 > File này do `npm run validate` tự sinh từ `syllabus.json`. Đừng sửa tay.
 
-**Bài cần làm tiếp theo:** `postgres/01-gioi-thieu` (Làm quen PostgreSQL), trạng thái: Bản nháp cũ, cần viết lại
+**Bài cần làm tiếp theo:** `postgres/06-array` (Mảng (ARRAY)), trạng thái: Chưa viết
 
 ## SQL từ con số 0: 33/33 bài xong
 
@@ -42,15 +42,15 @@
 | 32 | Vận hành | View | Xong |
 | 33 | Tổng kết | Dự án: báo cáo bán hàng | Xong |
 
-## PostgreSQL chuyên sâu: 0/25 bài xong
+## PostgreSQL chuyên sâu: 5/25 bài xong
 
 | # | Module | Bài | Trạng thái |
 |---|---|---|---|
-| 1 | Nền tảng | Làm quen PostgreSQL | Bản nháp cũ, cần viết lại |
-| 2 | Nền tảng | Kiểu dữ liệu trong PostgreSQL | Chưa viết |
-| 3 | Nền tảng | Sinh khóa: IDENTITY, SEQUENCE, UUID | Chưa viết |
-| 4 | Nền tảng | Schema và search_path | Chưa viết |
-| 5 | Kiểu dữ liệu mạnh | Ngày giờ và múi giờ | Chưa viết |
+| 1 | Nền tảng | Làm quen PostgreSQL | Xong |
+| 2 | Nền tảng | Kiểu dữ liệu trong PostgreSQL | Xong |
+| 3 | Nền tảng | Sinh khóa: IDENTITY, SEQUENCE, UUID | Xong |
+| 4 | Nền tảng | Schema và search_path | Xong |
+| 5 | Kiểu dữ liệu mạnh | Ngày giờ và múi giờ | Xong |
 | 6 | Kiểu dữ liệu mạnh | Mảng (ARRAY) | Chưa viết |
 | 7 | Kiểu dữ liệu mạnh | JSONB cơ bản | Chưa viết |
 | 8 | Kiểu dữ liệu mạnh | JSONB nâng cao | Chưa viết |

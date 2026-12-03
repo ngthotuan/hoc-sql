@@ -56,7 +56,9 @@ try {
     const { PGlite } = await import(require.resolve('@electric-sql/pglite'));
     const db = await PGlite.create();
     await db.exec(seed);
-    const out = await db.exec(sql, { rowMode: 'array' });
+    const asText = (v) => v;
+    const parsers = { 1082: asText, 1083: asText, 1114: asText, 1184: asText, 1186: asText, 1266: asText };
+    const out = await db.exec(sql, { rowMode: 'array', parsers });
     let any = false;
     for (const r of out) {
       if (r.fields.length) { any = true; show(r.fields.map((f) => f.name), r.rows); }

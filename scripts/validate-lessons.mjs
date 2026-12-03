@@ -123,6 +123,9 @@ async function runSqlite(ds, sql) {
 // PostgreSQL: một instance cho mỗi dataset; mỗi câu chạy trong BEGIN … ROLLBACK
 // (PostgreSQL hỗ trợ DDL trong transaction). Câu tự quản lý transaction thì dùng instance riêng.
 let PGlite = null;
+// Giống src/engines/postgres.worker.ts: ngày giờ trả về đúng dạng chữ của PostgreSQL.
+const asText = (v) => v;
+const pgParsers = { 1082: asText, 1083: asText, 1114: asText, 1184: asText, 1186: asText, 1266: asText };
 const pgCache = new Map();
 const toRows = (out) =>
   out.filter((r) => r.fields.length > 0).map((r) => ({ columns: r.fields.map((f) => f.name), rows: r.rows }));
@@ -132,7 +135,7 @@ async function runPostgres(ds, sql) {
     const db = await PGlite.create();
     try {
       await db.exec(dataset(ds));
-      return toRows(await db.exec(sql, { rowMode: 'array' }));
+      return toRows(await db.exec(sql, { rowMode: 'array', parsers: pgParsers }));
     } finally {
       await db.close();
     }
@@ -145,7 +148,7 @@ async function runPostgres(ds, sql) {
   const db = pgCache.get(ds);
   await db.exec('BEGIN');
   try {
-    return toRows(await db.exec(sql, { rowMode: 'array' }));
+    return toRows(await db.exec(sql, { rowMode: 'array', parsers: pgParsers }));
   } finally {
     await db.exec('ROLLBACK');
   }

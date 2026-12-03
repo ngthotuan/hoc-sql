@@ -14,6 +14,19 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-03: postgres/01–05 (nền tảng PostgreSQL, ngày giờ)
+- Đã làm: 01 làm quen (viết lại hoàn toàn bản nháp, PASS vòng 2), 02 kiểu dữ liệu (PASS vòng 4), 03 IDENTITY/SEQUENCE/UUID (PASS vòng 4), 04 schema và search_path (PASS vòng 3), 05 ngày giờ và múi giờ (PASS vòng 3).
+- Vượt quy tắc 3 vòng ở 02 và 03: mỗi vòng chỉ còn 1–2 lỗi cụ thể (bài tập không lộ giá trị nhập, đề không nói kiểu kết quả nên lời giải đúng bị chấm sai, ví dụ "số hóa đơn" mâu thuẫn với lời khuyên), sửa dứt điểm nên tiếp tục.
+- Công cụ: ô thực hành PostgreSQL, validator và `scripts/sql.mjs` nay trả ngày giờ (date, time, timestamp, timestamptz, interval, timetz) đúng dạng chữ PostgreSQL (`parsers` của PGlite). Trước đó UI cắt mọi TIMESTAMP thành chỉ còn ngày. Snapshot của postgres/01 đã cập nhật theo.
+- Quyết định nội dung:
+  - PGlite: múi giờ phiên UTC, database `postgres`, collation C, một người dùng. Cả ô gửi một lần db.exec: các câu trước BEGIN đầu tiên cùng transaction ngầm; một câu lỗi hủy cả ô; `SET` giữ tới khi bấm Khôi phục.
+  - Tên kiểu và tên hàm viết hoa trong khối SQL (`INTEGER`, `TIMESTAMPTZ`, `PG_TYPEOF`); tên thiết lập (`search_path`, `timezone`) viết thường. SEARCH_PATH bỏ khỏi introduces của postgres/04.
+  - `AT TIME ZONE '+07'` là UTC−7 (POSIX); `SET timezone = '+07'` là UTC+7 nhưng `'+07:00'`/`'UTC+7'` là UTC−7: luôn dùng tên vùng.
+  - Sequence không liền mạch (ROLLBACK, lỗi, crash); ví dụ sequence dùng mã vận đơn, không dùng số hóa đơn. Chèn mã bằng tay theo cách nào cũng phải SETVAL.
+  - Chỉ từ khóa dành riêng (order, user, group) mới buộc nháy kép.
+  - postgres/02 introduces bỏ VARCHAR/BOOLEAN (đã dạy ở basics/26), thêm PG_TYPEOF, OCTET_LENGTH; postgres/03 thêm CURRVAL, SETVAL, PG_GET_SERIAL_SEQUENCE, PG_COLUMN_SIZE, ALWAYS, BY DEFAULT; postgres/05 thêm CLOCK_TIMESTAMP, PG_SLEEP.
+- Cần lưu ý cho bài sau (postgres/06 ARRAY): bài tập trên PG phải nói rõ kiểu kết quả khi có nhiều cách viết cho ra kiểu khác nhau (DATE so với TIMESTAMP), vì trình chấm so chuỗi.
+
 ## 2026-12-03: basics/26–33 (thiết kế bảng, vận hành, dự án): hết chương 1
 - Đã làm: 26 CREATE TABLE và kiểu dữ liệu (PASS vòng 5), 27 ràng buộc (PASS vòng 4), 28 ALTER/DROP (PASS vòng 4), 29 chuẩn hóa (PASS vòng 2), 30 transaction (PASS vòng 2), 31 index (PASS vòng 2), 32 view (PASS vòng 4), 33 dự án báo cáo (PASS vòng 2, kind "project").
 - Vượt quy tắc 3 vòng ở 26, 27, 28: mỗi vòng chỉ còn 1–2 lỗi cụ thể (khẳng định đúng với SQLite nhưng sai với MySQL/PostgreSQL, bài tập không lộ giá trị người học nhập), sửa dứt điểm nên tiếp tục. Reviewer nhiều lần bị ngắt do hết hạn mức hoặc máy ngủ; tiếp tục bằng SendMessage, có lần phải mở agent mới.
