@@ -1,0 +1,414 @@
+---
+title: Thay đổi và xóa bảng
+description: Thêm cột, đổi tên cột và đổi tên bảng với ALTER TABLE, xóa bảng với DROP TABLE và IF EXISTS, biết DROP khác DELETE ra sao, và vì sao đổi cấu trúc bảng lớn cần cân nhắc.
+order: 28
+---
+
+Thiết kế bảng (table) hiếm khi đúng ngay từ đầu. Cửa hàng chạy được một thời gian thì nảy ra nhu cầu mới: lưu **giá vốn** của từng sản phẩm để tính lãi, phân hạng khách hàng, đổi tên một cột (column) đặt chưa rõ nghĩa. Bảng `products` đang có 12 sản phẩm, lại được `order_items` trỏ tới. Tạo lại bảng từ đầu như bài 26 thì mất dữ liệu.
+
+Bài này dạy `ALTER TABLE`, câu lệnh (statement) sửa **cấu trúc** của một bảng đang có dữ liệu: thêm cột, đổi tên cột, đổi tên bảng. Bài cũng dạy `DROP TABLE` để xóa hẳn một bảng, và lời hẹn của bài 26: cách để một ô có `CREATE TABLE` chạy lại nhiều lần mà không báo lỗi.
+
+## Thêm cột: ADD COLUMN
+
+<Playground>
+```sql
+ALTER TABLE products
+ADD COLUMN cost INTEGER;      -- giá vốn mỗi cái, đơn vị đồng
+
+UPDATE products
+SET cost = 78000
+WHERE id = 2;
+
+SELECT id,
+       name,
+       price,
+       cost
+FROM products
+WHERE category = 'Cà phê'
+ORDER BY id;
+```
+</Playground>
+
+`ALTER TABLE products ADD COLUMN cost INTEGER` thêm cột `cost` vào cuối bảng `products`. Phần sau `ADD COLUMN` viết y như một dòng trong `CREATE TABLE`: tên cột rồi kiểu dữ liệu (data type), có thể kèm ràng buộc (constraint).
+
+Kết quả (result set) có ba sản phẩm cà phê. Robusta (mã 2) có giá vốn 78000 nhờ câu `UPDATE` (bài 25). Arabica (mã 3) và Culi (mã 11) có `cost` là NULL: cột mới thêm vào bảng đã có dữ liệu thì mọi hàng (row) cũ nhận giá trị mặc định, ở đây là NULL. Thêm cột rồi `UPDATE` để điền dần là cách làm thường gặp.
+
+<Callout type="note">
+Câu đổi cấu trúc chỉ chạy được một lần trên cùng một bảng: bấm Chạy lần hai ở ô trên sẽ báo `duplicate column name: cost` (SQLite không có `ADD COLUMN IF NOT EXISTS`). Muốn chạy lại, bấm Khôi phục. Các ô `ALTER TABLE` khác trong bài cũng vậy.
+</Callout>
+
+### Cột mới có NOT NULL
+
+Nếu cột mới phải có `NOT NULL`, các hàng cũ cần một giá trị để điền vào, nên SQLite và PostgreSQL đòi `DEFAULT` (bài 27):
+
+<Playground>
+```sql
+ALTER TABLE customers
+ADD COLUMN tier TEXT NOT NULL DEFAULT 'thường';
+
+UPDATE customers
+SET tier = 'thân thiết'
+WHERE id IN (1, 2, 6);
+
+SELECT tier,
+       COUNT(*) AS so_khach
+FROM customers
+GROUP BY tier
+ORDER BY tier;
+```
+</Playground>
+
+Cả 12 khách cũ nhận hạng `thường` lúc thêm cột. Câu `UPDATE` nâng ba khách 1, 2, 6 lên `thân thiết`, nên kết quả có 3 khách `thân thiết` và 9 khách `thường`.
+
+Bỏ `DEFAULT 'thường'` đi thì SQLite báo `Cannot add a NOT NULL column with default value NULL`: không có `DEFAULT`, các hàng cũ sẽ nhận NULL, vi phạm `NOT NULL` ngay lúc thêm cột. PostgreSQL cũng từ chối, với thông báo `column "tier" of relation "customers" contains null values`.
+
+SQLite còn giới hạn thêm: không thêm được cột có `UNIQUE` hay `PRIMARY KEY` bằng `ADD COLUMN` (báo `Cannot add a UNIQUE column` hay `Cannot add a PRIMARY KEY column`). SQLite thêm cột chỉ bằng cách sửa mô tả bảng (xem phần "Bên trong database"), nên không dựng được index mà `UNIQUE` cần; PostgreSQL thì dựng index và kiểm dữ liệu cũ ngay lúc thêm, nên cho thêm cột `UNIQUE`. Thêm cột khóa chính (primary key) vào `customers` thì PostgreSQL cũng từ chối (`multiple primary keys for table "customers" are not allowed`), vì mỗi bảng chỉ có một khóa chính.
+
+## Đổi tên: RENAME
+
+`RENAME` có hai dạng: đổi tên cột và đổi tên bảng.
+
+<Playground>
+```sql
+ALTER TABLE customers
+RENAME COLUMN referred_by TO referrer_id;
+
+ALTER TABLE products
+RENAME TO items;
+
+SELECT c.name AS ten_khach,
+       r.name AS nguoi_gioi_thieu
+FROM customers AS c
+INNER JOIN customers AS r
+  ON r.id = c.referrer_id
+WHERE c.city = 'Hà Nội'
+ORDER BY c.name;
+
+SELECT COUNT(*) AS so_san_pham
+FROM items;
+```
+</Playground>
+
+Sau hai câu `ALTER TABLE`, cột `referred_by` mang tên mới `referrer_id`, và bảng `products` mang tên mới `items`. Bảng đầu là kết quả của phép tự nối (self join, bài 18) viết bằng tên cột mới, ra ba khách Hà Nội có người giới thiệu: Dương Hải Yến và Đặng Gia Linh do Nguyễn Thu Hà giới thiệu, Ngô Đức Thịnh do Đặng Gia Linh giới thiệu. Bảng sau đếm được 12 sản phẩm trong bảng `items`. Dữ liệu không thay đổi, chỉ có tên.
+
+Khóa ngoại (foreign key) đi theo tên mới: `order_items.product_id` giờ trỏ tới `items`, nên thêm chi tiết đơn với sản phẩm không tồn tại vẫn bị chặn. Nhưng mọi câu truy vấn (query) **đã viết sẵn** ở nơi khác, như báo cáo, trang web, ứng dụng, vẫn dùng tên cũ `products` và `referred_by`, và sẽ báo lỗi `no such table: products` từ giờ. Đổi tên trong database chỉ là một câu lệnh; đổi tên ở mọi nơi dùng nó mới là phần việc lớn.
+
+`RENAME COLUMN` có trên SQLite từ bản 3.25 (năm 2018), PostgreSQL và MySQL 8.
+
+## Xóa bảng: DROP TABLE
+
+`DROP TABLE tên` xóa hẳn một bảng: dữ liệu, cấu trúc, ràng buộc, tất cả. Đừng nhầm với `DELETE FROM tên` của bài 25, chỉ xóa hàng và giữ bảng lại:
+
+<Playground>
+```sql
+DELETE FROM order_items;
+
+SELECT COUNT(*) AS so_hang
+FROM order_items;
+```
+</Playground>
+
+Kết quả là `0`: sau `DELETE`, bảng `order_items` vẫn còn, đủ cột và ràng buộc, chỉ là trống. Thêm hàng mới vào được ngay.
+
+<Playground expect="error">
+```sql
+DROP TABLE order_items;
+
+SELECT COUNT(*) AS so_hang
+FROM order_items;
+```
+</Playground>
+
+Lần này câu `SELECT` báo lỗi `no such table: order_items`: sau `DROP TABLE`, không còn bảng nào để đếm. Muốn dùng lại thì phải `CREATE TABLE` lại từ đầu. (Khi một câu lệnh báo lỗi, ô thực hành chỉ hiện thông báo lỗi, không hiện kết quả của các câu chạy trước nó.)
+
+| | `DELETE FROM bảng` | `DROP TABLE bảng` |
+|---|---|---|
+| Xóa gì | các hàng (tất cả, hoặc theo `WHERE`) | cả bảng |
+| Bảng còn không | còn, với đủ cột và ràng buộc | không |
+| Lọc được bằng `WHERE` | có | không |
+
+### Xóa bảng đang bị trỏ tới
+
+Thử xóa bảng `customers`, bảng đang được `orders` trỏ tới:
+
+<Playground expect="error">
+```sql
+DROP TABLE customers;
+```
+</Playground>
+
+SQLite báo `FOREIGN KEY constraint failed`: bảng `orders` còn đơn trỏ tới khách trong `customers`. Khi kiểm tra khóa ngoại đang bật, SQLite xóa bảng bằng cách xóa hết hàng trước, nên gặp đúng lỗi của bài 25. Hệ quả: SQLite chỉ chặn khi **còn hàng** trỏ tới; bảng con đã trống thì bảng cha xóa được. Và khi kiểm tra khóa ngoại bị tắt (mặc định của SQLite, bài 27), `DROP TABLE customers` chạy luôn, để lại 20 đơn mồ côi.
+
+PostgreSQL và MySQL chặn ngay từ cấu trúc, kể cả khi bảng con không còn hàng nào. PostgreSQL báo `cannot drop table customers because other objects depend on it`; MySQL cũng từ chối, với thông báo khác. Cách an toàn trên mọi database: xóa bảng con trước (`order_items`, rồi `orders`), bảng cha sau.
+
+PostgreSQL có `DROP TABLE customers CASCADE`, xóa luôn **các khóa ngoại** đang trỏ tới bảng (bảng `orders` vẫn còn, chỉ mất ràng buộc). SQLite không có cách viết này.
+
+### IF EXISTS: chạy lại không lỗi
+
+Bài 26 nói bấm Chạy lần thứ hai ở ô có `CREATE TABLE` sẽ báo `table … already exists`. Cách người ta viết những đoạn SQL cần chạy lại nhiều lần: xóa bảng cũ nếu có, rồi tạo lại.
+
+<Playground>
+```sql
+DROP TABLE IF EXISTS suppliers;
+
+CREATE TABLE suppliers (
+  id   INTEGER PRIMARY KEY,
+  name TEXT NOT NULL
+);
+
+INSERT INTO suppliers (id, name)
+VALUES (1, 'Xưởng rang Cầu Đất'),
+       (2, 'Kōno Coffee Tools');
+
+SELECT id, name
+FROM suppliers;
+```
+</Playground>
+
+Ô này chạy bao nhiêu lần cũng ra cùng hai nhà cung cấp, không lỗi. Lần đầu, chưa có bảng `suppliers`, và `IF EXISTS` khiến `DROP TABLE` lặng lẽ bỏ qua thay vì báo `no such table`. Những lần sau, bảng cũ bị xóa rồi tạo lại.
+
+Cách viết này tiện khi học và khi dựng dữ liệu thử, nhưng nguy hiểm với bảng chứa dữ liệu thật: `DROP TABLE IF EXISTS` không hỏi lại, và dữ liệu không lấy lại được, trừ khi có bản sao lưu. Bài 30 sẽ giới thiệu transaction (giao dịch), cách để hủy được cả `DROP TABLE` trên SQLite và PostgreSQL.
+
+## Đổi kiểu và thêm ràng buộc
+
+PostgreSQL và MySQL sửa được gần như mọi thứ của một cột có sẵn: đổi kiểu dữ liệu, thêm hay bỏ `NOT NULL`, thêm `CHECK`. Ví dụ trên PostgreSQL (không chạy trong ô thực hành):
+
+```sql
+-- PostgreSQL
+ALTER TABLE customers
+ALTER COLUMN phone TYPE VARCHAR(15);
+
+ALTER TABLE products
+ADD CHECK (price < 10000000);
+```
+
+SQLite thì không: ngoài thêm cột, đổi tên và xóa cột, nó không sửa được cột có sẵn. Cách làm trên SQLite là **dựng lại bảng**: tạo bảng mới với cấu trúc đúng, chép dữ liệu sang bằng `INSERT … SELECT` (bài 24), xóa bảng cũ, rồi đổi tên bảng mới. Ví dụ bảng mã giảm giá thiếu ràng buộc:
+
+<Playground>
+```sql
+-- Bảng cũ: không có ràng buộc nào
+CREATE TABLE coupons (
+  code    TEXT,
+  percent INTEGER
+);
+
+INSERT INTO coupons (code, percent)
+VALUES ('HE2025', 10),
+       ('BLACKFRIDAY', 25);
+
+-- Bước 1: bảng mới với cấu trúc đúng
+CREATE TABLE coupons_new (
+  code    TEXT NOT NULL PRIMARY KEY,
+  percent INTEGER NOT NULL CHECK (percent BETWEEN 1 AND 50)
+);
+
+-- Bước 2: chép dữ liệu sang
+INSERT INTO coupons_new (code, percent)
+SELECT code, percent
+FROM coupons;
+
+-- Bước 3: xóa bảng cũ, đổi tên bảng mới
+DROP TABLE coupons;
+
+ALTER TABLE coupons_new
+RENAME TO coupons;
+
+SELECT code, percent
+FROM coupons
+ORDER BY code;
+```
+</Playground>
+
+Bảng `coupons` cuối cùng có đủ hai mã, `BLACKFRIDAY` 25 và `HE2025` 10, nhưng giờ có khóa chính và `CHECK`. Nếu dữ liệu cũ vi phạm ràng buộc mới (ví dụ một mã giảm 60%), bước 2 báo lỗi và không chép hàng nào: bạn phải sửa dữ liệu cũ trước, hoặc lọc nó bằng `WHERE` trong câu `SELECT`.
+
+Với bảng đang bị trỏ tới (như `products`), dựng lại phức tạp hơn vì khóa ngoại; tài liệu của SQLite có quy trình đầy đủ cho trường hợp đó.
+
+Xóa một cột thì SQLite có sẵn (từ bản 3.35, năm 2021): `ALTER TABLE customers DROP COLUMN phone;`. Nó không xóa được cột có `UNIQUE` hay khóa chính, ví dụ `email` (báo `cannot drop UNIQUE column`).
+
+## Bên trong database: đổi cấu trúc bảng lớn
+
+Bảng của cửa hàng chỉ có vài chục hàng, nên mọi câu `ALTER TABLE` ở trên xong ngay. Với bảng hàng chục triệu hàng thì khác, và cái khác nằm ở chỗ câu lệnh có phải **viết lại toàn bộ bảng** hay không:
+
+- **Chỉ sửa mô tả bảng**, rất nhanh, không phụ thuộc số hàng: đổi tên cột, đổi tên bảng, và trên SQLite, thêm cột (trừ khi cột mới có `CHECK`: SQLite đọc lại mọi hàng cũ để kiểm). SQLite lưu cấu trúc mỗi bảng dưới dạng chính câu `CREATE TABLE`; thêm cột chỉ là sửa câu đó, còn hàng cũ thiếu cột thì khi đọc ra được điền giá trị mặc định. PostgreSQL (từ bản 11) cũng thêm cột có `DEFAULT` cố định theo cách này.
+- **Đọc hoặc viết lại cả bảng**, tỉ lệ với số hàng: đổi kiểu dữ liệu trên PostgreSQL (mỗi giá trị phải đổi sang kiểu mới), xóa cột trên SQLite, dựng lại bảng như ở trên. Thêm `CHECK` hay `NOT NULL` vào cột có sẵn thì phải đọc lại mọi hàng để kiểm tra.
+
+Trong lúc câu lệnh chạy, database thường **khóa bảng** (lock, khác với khóa chính hay khóa ngoại): các câu lệnh khác muốn đọc hoặc ghi bảng đó phải chờ. Với bảng đơn hàng của một trang bán hàng lớn, viết lại cả bảng có thể làm trang đứng hàng chục phút. Vì vậy, đổi cấu trúc bảng lớn cần được tính trước: chạy thử trên bản sao, chọn giờ vắng khách, sao lưu trước, và chia thành nhiều bước nhỏ khi có thể. Lộ trình PostgreSQL và MySQL sẽ nói kỹ về khóa (lock).
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="DROP nhầm bảng">
+`DROP TABLE` không hỏi lại và không có thùng rác. Trước khi xóa, đọc lại tên bảng; với dữ liệu thật, sao lưu trước. Nếu chỉ muốn làm trống bảng, dùng `DELETE FROM`, không phải `DROP TABLE`.
+</Callout>
+
+<Callout type="warn" title="Đổi tên làm hỏng câu truy vấn cũ">
+Sau `RENAME COLUMN referred_by TO referrer_id`, mọi câu SQL còn viết `referred_by` đều báo `no such column`. Trước khi đổi tên, tìm mọi nơi dùng tên cũ: báo cáo, mã nguồn ứng dụng. (Các view, bài 32, thì khác: SQLite tự sửa định nghĩa view theo tên mới, view trên PostgreSQL vẫn chạy được; MySQL thì không.)
+</Callout>
+
+<Callout type="warn" title="Thêm cột NOT NULL mà không có DEFAULT">
+`ALTER TABLE customers ADD COLUMN tier TEXT NOT NULL;` báo lỗi trên SQLite và PostgreSQL vì các hàng cũ không có giá trị. Thêm `DEFAULT`, hoặc thêm cột cho phép NULL, `UPDATE` điền đủ, rồi mới thêm ràng buộc (trên PostgreSQL/MySQL) hay dựng lại bảng (trên SQLite).
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| `ADD COLUMN` | có (không nhận `UNIQUE`, `PRIMARY KEY`) | có | có |
+| `RENAME COLUMN` | có (từ 3.25) | có | có (từ 8.0) |
+| `RENAME TO` (đổi tên bảng) | có | có | có |
+| `DROP COLUMN` | có (từ 3.35, không với cột `UNIQUE`/khóa chính) | có | có |
+| Đổi kiểu, thêm ràng buộc cho cột có sẵn | không, phải dựng lại bảng | `ALTER COLUMN … TYPE`, `ADD CHECK`… | `MODIFY COLUMN`, `ADD CHECK`… |
+| `DROP TABLE` bảng đang bị trỏ tới | lỗi khóa ngoại nếu còn hàng trỏ tới (khi đã bật kiểm tra); không lỗi nếu tắt kiểm tra | lỗi, kể cả khi bảng con trống; hoặc `CASCADE` để bỏ các khóa ngoại | lỗi, kể cả khi bảng con trống |
+| `DROP TABLE IF EXISTS` | có | có | có |
+
+## Tóm tắt
+
+- `ALTER TABLE bảng ADD COLUMN cột kiểu …` thêm cột vào bảng đang có dữ liệu; hàng cũ nhận giá trị mặc định (NULL nếu không có `DEFAULT`). Trên SQLite và PostgreSQL, cột `NOT NULL` mới cần `DEFAULT`.
+- `ALTER TABLE bảng RENAME COLUMN cũ TO mới` đổi tên cột; `ALTER TABLE bảng RENAME TO tên_mới` đổi tên bảng. Khóa ngoại đi theo tên mới, nhưng câu truy vấn viết sẵn ở nơi khác thì không.
+- `DROP TABLE bảng` xóa cả bảng; `DELETE FROM bảng` chỉ xóa hàng. `DROP TABLE IF EXISTS` không báo lỗi khi bảng chưa có. Xóa bảng con trước, bảng cha sau: PostgreSQL/MySQL chặn xóa bảng đang bị khóa ngoại trỏ tới, SQLite chặn khi còn hàng trỏ tới (nếu đã bật kiểm tra khóa ngoại).
+- SQLite không đổi được kiểu hay thêm ràng buộc cho cột có sẵn: dựng lại bảng bằng `CREATE TABLE` mới, `INSERT … SELECT`, `DROP TABLE`, `RENAME TO`.
+- Thay đổi phải viết lại cả bảng thì chậm theo số hàng và thường khóa bảng; trên bảng lớn cần lên kế hoạch.
+
+## Bài tập
+
+<Exercise hint="ADD COLUMN rồi hai câu UPDATE, mỗi câu có WHERE theo mã sản phẩm. Sản phẩm chưa có thời hạn bảo hành thì cột mới là NULL (bài 7).">
+Cửa hàng bắt đầu bảo hành cho đồ điện và đồ giữ nhiệt. Thêm vào bảng `products` cột `warranty_months` (số nguyên, số tháng bảo hành), rồi điền: Máy xay cà phê tay 24 tháng, Bình giữ nhiệt 500ml 12 tháng (tự tra mã của hai sản phẩm). Cuối cùng lấy **mọi sản phẩm đã có thời hạn bảo hành**, gồm 3 cột theo thứ tự: mã, tên, số tháng bảo hành; sắp theo mã.
+
+```sql
+ALTER TABLE products
+ADD COLUMN warranty_months INTEGER;
+
+UPDATE products
+SET warranty_months = 24
+WHERE id = 10;
+
+UPDATE products
+SET warranty_months = 12
+WHERE id = 5;
+
+SELECT id,
+       name,
+       warranty_months
+FROM products
+WHERE warranty_months IS NOT NULL
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Thông báo lỗi nói rõ: cột NOT NULL mới cần giá trị cho các hàng cũ." starter={"ALTER TABLE orders\nADD COLUMN channel TEXT NOT NULL;\n\nSELECT channel,\n       COUNT(*) AS so_don\nFROM orders\nGROUP BY channel;"}>
+Cửa hàng muốn ghi đơn đến từ kênh nào (`web`, `zalo`…). Mọi đơn cũ đều đến từ trang web. Câu lệnh dưới đây báo lỗi; sửa phần `ALTER TABLE` (giữ `NOT NULL`) để mọi đơn cũ có kênh `web`. Kết quả gồm 2 cột: kênh, số đơn (tính mọi trạng thái).
+
+```sql
+ALTER TABLE orders
+ADD COLUMN channel TEXT NOT NULL DEFAULT 'web';
+
+SELECT channel,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY channel;
+```
+</Exercise>
+
+<Exercise hint="RENAME COLUMN trước (trình chấm chỉ so dữ liệu, không kiểm việc đổi tên). Rồi nối customers với chính nó (bài 18) bằng tên cột mới, gom nhóm theo người giới thiệu và đếm.">
+Cột `referred_by` khó đoán nghĩa với người mới. Đổi tên nó thành `referrer_id`. Sau đó, dùng tên cột mới, với mỗi khách **đã giới thiệu ít nhất một người**, lấy 2 cột theo thứ tự: tên người giới thiệu, số người họ đã giới thiệu; sắp theo số người giảm dần, rồi theo tên.
+
+```sql
+ALTER TABLE customers
+RENAME COLUMN referred_by TO referrer_id;
+
+SELECT r.name AS nguoi_gioi_thieu,
+       COUNT(*) AS so_nguoi
+FROM customers AS c
+INNER JOIN customers AS r
+  ON r.id = c.referrer_id
+GROUP BY r.id, r.name
+ORDER BY so_nguoi DESC, r.name;
+```
+</Exercise>
+
+<Exercise hint="DROP TABLE IF EXISTS, CREATE TABLE, rồi INSERT … SELECT với JOIN, GROUP BY và HAVING. Đếm đơn bằng COUNT(*) trên orders đã lọc trạng thái. Ô có sẵn một bảng vip_customers cũ, nên thiếu bước xóa bảng cũ thì CREATE TABLE sẽ báo lỗi." starter={"-- Bảng cũ từ lần dựng trước (giữ nguyên phần này)\nCREATE TABLE vip_customers (\n  customer_id      INTEGER PRIMARY KEY,\n  name             TEXT NOT NULL,\n  delivered_orders INTEGER NOT NULL\n);\n\nINSERT INTO vip_customers (customer_id, name, delivered_orders)\nVALUES (9, 'Ngô Đức Thịnh', 5);\n\n-- Viết đoạn dựng lại của bạn ở đây\n"}>
+Ô bài tập có sẵn bảng `vip_customers` cũ từ lần dựng trước (số liệu đã lỗi thời). Giữ nguyên phần đó, rồi viết một đoạn SQL **chạy lại được nhiều lần** để dựng lại bảng khách thân thiết `vip_customers`: xóa bảng cũ nếu có, tạo bảng gồm 3 cột `customer_id` (số nguyên, khóa chính), `name` (chữ, bắt buộc), `delivered_orders` (số nguyên, bắt buộc), rồi đổ vào những khách có **từ 2 đơn đã giao trở lên** cùng số đơn đã giao của họ. Cuối cùng lấy 3 cột theo thứ tự: mã khách, tên, số đơn đã giao; sắp theo mã khách.
+
+```sql
+CREATE TABLE vip_customers (
+  customer_id      INTEGER PRIMARY KEY,
+  name             TEXT NOT NULL,
+  delivered_orders INTEGER NOT NULL
+);
+
+INSERT INTO vip_customers (customer_id, name, delivered_orders)
+VALUES (9, 'Ngô Đức Thịnh', 5);
+
+DROP TABLE IF EXISTS vip_customers;
+
+CREATE TABLE vip_customers (
+  customer_id      INTEGER PRIMARY KEY,
+  name             TEXT NOT NULL,
+  delivered_orders INTEGER NOT NULL
+);
+
+INSERT INTO vip_customers (customer_id, name, delivered_orders)
+SELECT c.id,
+       c.name,
+       COUNT(*)
+FROM customers AS c
+INNER JOIN orders AS o
+  ON o.customer_id = c.id
+WHERE o.status = 'đã giao'
+GROUP BY c.id, c.name
+HAVING COUNT(*) >= 2;
+
+SELECT customer_id,
+       name,
+       delivered_orders
+FROM vip_customers
+ORDER BY customer_id;
+```
+</Exercise>
+
+<Exercise hint="Dựng lại bảng: CREATE TABLE reviews_new với CHECK, INSERT … SELECT chỉ những hàng hợp lệ (WHERE), DROP TABLE reviews, rồi RENAME TO. Trình chấm chỉ so dữ liệu: dựng xong, hãy tự thử thêm một đánh giá 7 sao để thấy CHECK chặn nó, rồi xóa câu đó trước khi chấm." starter={"CREATE TABLE reviews (\n  id         INTEGER,\n  product_id INTEGER,\n  stars      INTEGER\n);\n\nINSERT INTO reviews (id, product_id, stars)\nVALUES (1, 2, 5),\n       (2, 7, 0),\n       (3, 7, 4),\n       (4, 10, 7),\n       (5, 6, 3);\n\n-- Dựng lại bảng reviews ở đây\n"}>
+Ô bài tập đã có sẵn bảng `reviews` (đánh giá sản phẩm) không có ràng buộc, nên lọt vào một đánh giá 0 sao và một đánh giá 7 sao. Giữ nguyên phần tạo bảng cũ, rồi dựng lại bảng `reviews` với `id` là khóa chính, `product_id` bắt buộc và trỏ tới `products`, `stars` bắt buộc và chỉ nhận từ 1 tới 5; chỉ chép sang những đánh giá hợp lệ. Dựng xong, thêm một đánh giá mới **không ghi mã**: Bánh pía sầu riêng (sản phẩm 8) được 4 sao. Cuối cùng lấy 3 cột theo thứ tự: mã đánh giá, mã sản phẩm, số sao; sắp theo mã đánh giá.
+
+```sql
+CREATE TABLE reviews (
+  id         INTEGER,
+  product_id INTEGER,
+  stars      INTEGER
+);
+
+INSERT INTO reviews (id, product_id, stars)
+VALUES (1, 2, 5),
+       (2, 7, 0),
+       (3, 7, 4),
+       (4, 10, 7),
+       (5, 6, 3);
+
+CREATE TABLE reviews_new (
+  id         INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products (id),
+  stars      INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5)
+);
+
+INSERT INTO reviews_new (id, product_id, stars)
+SELECT id,
+       product_id,
+       stars
+FROM reviews
+WHERE stars BETWEEN 1 AND 5;
+
+DROP TABLE reviews;
+
+ALTER TABLE reviews_new
+RENAME TO reviews;
+
+INSERT INTO reviews (product_id, stars)
+VALUES (8, 4);
+
+SELECT id,
+       product_id,
+       stars
+FROM reviews
+ORDER BY id;
+```
+</Exercise>
+
+Đến đây bạn đã tự tạo, sửa, xóa được bảng. Nhưng chia dữ liệu thành những bảng nào thì hợp lý? Bài tiếp theo bắt đầu từ một bảng tính phẳng chứa mọi thứ, và từng bước tách nó thành các bảng gọn gàng bằng **chuẩn hóa** (normalization).

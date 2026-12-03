@@ -2,9 +2,9 @@
 
 > File này do `npm run validate` tự sinh từ `syllabus.json`. Đừng sửa tay.
 
-**Bài cần làm tiếp theo:** `basics/26-create-table` (Tạo bảng và kiểu dữ liệu), trạng thái: Chưa viết
+**Bài cần làm tiếp theo:** `postgres/01-gioi-thieu` (Làm quen PostgreSQL), trạng thái: Bản nháp cũ, cần viết lại
 
-## SQL từ con số 0: 25/33 bài xong
+## SQL từ con số 0: 33/33 bài xong
 
 | # | Module | Bài | Trạng thái |
 |---|---|---|---|
@@ -33,14 +33,14 @@
 | 23 | Truy vấn nâng cao | Window function nhập môn | Xong |
 | 24 | Thay đổi dữ liệu | Thêm dữ liệu với INSERT | Xong |
 | 25 | Thay đổi dữ liệu | Sửa và xóa với UPDATE, DELETE | Xong |
-| 26 | Thiết kế bảng | Tạo bảng và kiểu dữ liệu | Chưa viết |
-| 27 | Thiết kế bảng | Ràng buộc dữ liệu | Chưa viết |
-| 28 | Thiết kế bảng | Thay đổi và xóa bảng | Chưa viết |
-| 29 | Thiết kế bảng | Chuẩn hóa dữ liệu | Chưa viết |
-| 30 | Vận hành | Transaction | Chưa viết |
-| 31 | Vận hành | Index và tốc độ truy vấn | Chưa viết |
-| 32 | Vận hành | View | Chưa viết |
-| 33 | Tổng kết | Dự án: báo cáo bán hàng | Chưa viết |
+| 26 | Thiết kế bảng | Tạo bảng và kiểu dữ liệu | Xong |
+| 27 | Thiết kế bảng | Ràng buộc dữ liệu | Xong |
+| 28 | Thiết kế bảng | Thay đổi và xóa bảng | Xong |
+| 29 | Thiết kế bảng | Chuẩn hóa dữ liệu | Xong |
+| 30 | Vận hành | Transaction | Xong |
+| 31 | Vận hành | Index và tốc độ truy vấn | Xong |
+| 32 | Vận hành | View | Xong |
+| 33 | Tổng kết | Dự án: báo cáo bán hàng | Xong |
 
 ## PostgreSQL chuyên sâu: 0/25 bài xong
 

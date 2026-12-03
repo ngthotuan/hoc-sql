@@ -1848,6 +1848,551 @@
       "hash": "e177ba19d34e"
     }
   ],
+  "basics/26-create-table#286b7fe593e1": [
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 2,
+      "hash": "09c93f3d4967"
+    }
+  ],
+  "basics/26-create-table#4df1414ce84a": [
+    {
+      "columns": [
+        "id",
+        "purchased_on",
+        "quantity",
+        "kieu_quantity",
+        "is_paid",
+        "kieu_is_paid",
+        "note"
+      ],
+      "rows": 2,
+      "hash": "5119afdb9af0"
+    }
+  ],
+  "basics/26-create-table#7a8e6f6c0ff4": [
+    {
+      "columns": [
+        "trip_id",
+        "delivered_at"
+      ],
+      "rows": 1,
+      "hash": "53b324c7dfb4"
+    },
+    {
+      "columns": [
+        "trip_id",
+        "delivered_at"
+      ],
+      "rows": 3,
+      "hash": "f373cbdefc0f"
+    }
+  ],
+  "basics/26-create-table#8bc59dfb83c3": [
+    {
+      "columns": [
+        "tong_real",
+        "tong_xu",
+        "tong_decimal",
+        "bang_87_80"
+      ],
+      "rows": 1,
+      "hash": "2a1390872a51"
+    }
+  ],
+  "basics/26-create-table#96e94eb5b5c5": [
+    {
+      "columns": [
+        "id",
+        "purchased_on"
+      ],
+      "rows": 3,
+      "hash": "f3b4634dfbdc"
+    },
+    {
+      "columns": [
+        "id",
+        "purchased_on"
+      ],
+      "rows": 0,
+      "hash": "97d170e1550e"
+    }
+  ],
+  "basics/26-create-table#e1b8c4d2a14b": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "purchased_on",
+        "tien_nhap",
+        "is_paid"
+      ],
+      "rows": 3,
+      "hash": "7d8fd401c930"
+    }
+  ],
+  "basics/27-rang-buoc#876b8f5cdc36": [
+    {
+      "columns": [
+        "purchase_id",
+        "product_id",
+        "quantity"
+      ],
+      "rows": 1,
+      "hash": "68bcc06bbea9"
+    }
+  ],
+  "basics/27-rang-buoc#c46b37ce70fa": [
+    {
+      "columns": [
+        "id",
+        "customer_id"
+      ],
+      "rows": 1,
+      "hash": "af21ac2fca20"
+    }
+  ],
+  "basics/27-rang-buoc#dfb37d370578": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "email",
+        "country"
+      ],
+      "rows": 3,
+      "hash": "d9293af5bdb6"
+    }
+  ],
+  "basics/27-rang-buoc#f446d45fcb22": [
+    {
+      "columns": [
+        "code",
+        "percent"
+      ],
+      "rows": 2,
+      "hash": "1512a8bd365c"
+    }
+  ],
+  "basics/28-alter-drop#1de16b338a4d": [
+    {
+      "columns": [
+        "code",
+        "percent"
+      ],
+      "rows": 2,
+      "hash": "238466a0e452"
+    }
+  ],
+  "basics/28-alter-drop#5656d1f6ffc8": [
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 2,
+      "hash": "09c93f3d4967"
+    }
+  ],
+  "basics/28-alter-drop#7bd92791da65": [
+    {
+      "columns": [
+        "so_hang"
+      ],
+      "rows": 1,
+      "hash": "668fcb3ee6f2"
+    }
+  ],
+  "basics/28-alter-drop#af25c003f767": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "price",
+        "cost"
+      ],
+      "rows": 3,
+      "hash": "7b262e1b5dd0"
+    }
+  ],
+  "basics/28-alter-drop#cab2b97c125a": [
+    {
+      "columns": [
+        "tier",
+        "so_khach"
+      ],
+      "rows": 2,
+      "hash": "24d914e47dfa"
+    }
+  ],
+  "basics/28-alter-drop#d988be76801d": [
+    {
+      "columns": [
+        "ten_khach",
+        "nguoi_gioi_thieu"
+      ],
+      "rows": 3,
+      "hash": "937cf45b4187"
+    },
+    {
+      "columns": [
+        "so_san_pham"
+      ],
+      "rows": 1,
+      "hash": "91ef02100e01"
+    }
+  ],
+  "basics/29-chuan-hoa#16e871af6660": [
+    {
+      "columns": [
+        "id",
+        "total",
+        "tinh_lai"
+      ],
+      "rows": 2,
+      "hash": "e7249c06d7c2"
+    }
+  ],
+  "basics/29-chuan-hoa#1ee3b1fd622e": [
+    {
+      "columns": [
+        "order_no",
+        "customer_id",
+        "name",
+        "phone"
+      ],
+      "rows": 7,
+      "hash": "558d13b0310f"
+    }
+  ],
+  "basics/29-chuan-hoa#487ff30f12eb": [
+    {
+      "columns": [
+        "order_no",
+        "customer",
+        "items"
+      ],
+      "rows": 3,
+      "hash": "dd6e73b5cc8c"
+    }
+  ],
+  "basics/29-chuan-hoa#73c88f921983": [
+    {
+      "columns": [
+        "customer",
+        "phone",
+        "so_hang"
+      ],
+      "rows": 6,
+      "hash": "9ce78dabfa4d"
+    }
+  ],
+  "basics/29-chuan-hoa#c3cf744f7878": [
+    {
+      "columns": [
+        "customer",
+        "city"
+      ],
+      "rows": 4,
+      "hash": "a40e02dd655f"
+    }
+  ],
+  "basics/29-chuan-hoa#d729b0511ecf": [
+    {
+      "columns": [
+        "order_no",
+        "ordered_on",
+        "customer",
+        "phone"
+      ],
+      "rows": 7,
+      "hash": "ba9c99700cde"
+    }
+  ],
+  "basics/29-chuan-hoa#df8159f560da": [
+    {
+      "columns": [
+        "product",
+        "so_luong"
+      ],
+      "rows": 9,
+      "hash": "754181db2ba6"
+    }
+  ],
+  "basics/30-transaction#369e08a32978": [
+    {
+      "columns": [
+        "trong_transaction"
+      ],
+      "rows": 1,
+      "hash": "668fcb3ee6f2"
+    },
+    {
+      "columns": [
+        "sau_rollback"
+      ],
+      "rows": 1,
+      "hash": "927b145d2601"
+    }
+  ],
+  "basics/30-transaction#443d35b6e9bc": [
+    {
+      "columns": [
+        "so_hang"
+      ],
+      "rows": 1,
+      "hash": "927b145d2601"
+    }
+  ],
+  "basics/30-transaction#4bd25f5e19ad": [
+    {
+      "columns": [
+        "id",
+        "quantity",
+        "name",
+        "stock"
+      ],
+      "rows": 1,
+      "hash": "0ece2c97726b"
+    }
+  ],
+  "basics/31-index#049824282103": [
+    {
+      "columns": [
+        "page_count"
+      ],
+      "rows": 1,
+      "hash": "59d9595ae0c7"
+    },
+    {
+      "columns": [
+        "page_count"
+      ],
+      "rows": 1,
+      "hash": "f56179e1f83f"
+    },
+    {
+      "columns": [
+        "page_count"
+      ],
+      "rows": 1,
+      "hash": "1cc867491808"
+    }
+  ],
+  "basics/31-index#23b8fc7cf682": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "98d59a01d830"
+    },
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "be5aca9ef5b1"
+    }
+  ],
+  "basics/31-index#56022a539356": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 2,
+      "hash": "15af37cb4eb1"
+    },
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 2,
+      "hash": "5d10126d1f42"
+    },
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 3,
+      "hash": "cff997a8c0fc"
+    }
+  ],
+  "basics/31-index#94bf295a7914": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "2607033babf9"
+    },
+    {
+      "columns": [
+        "so_don"
+      ],
+      "rows": 1,
+      "hash": "1483f06827d0"
+    }
+  ],
+  "basics/31-index#a2ec355c4cb8": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "8bd514cbd495"
+    },
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "9e236ad59c0a"
+    },
+    {
+      "columns": [
+        "so_don"
+      ],
+      "rows": 1,
+      "hash": "b6e4f21e11fb"
+    }
+  ],
+  "basics/31-index#e9a473a3c6c7": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "6363dc99a68d"
+    },
+    {
+      "columns": [
+        "id",
+        "ordered_on",
+        "status",
+        "total"
+      ],
+      "rows": 10,
+      "hash": "f0931705eecc"
+    }
+  ],
+  "basics/32-view#2696147c6c5c": [
+    {
+      "columns": [
+        "order_id",
+        "customer_id",
+        "total"
+      ],
+      "rows": 3,
+      "hash": "f52a12334e5f"
+    }
+  ],
+  "basics/32-view#7c7d0addb122": [
+    {
+      "columns": [
+        "order_id",
+        "total"
+      ],
+      "rows": 1,
+      "hash": "57c879e3817e"
+    },
+    {
+      "columns": [
+        "order_id",
+        "total"
+      ],
+      "rows": 1,
+      "hash": "474c1ce02663"
+    }
+  ],
+  "basics/32-view#ae21db32088e": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 4,
+      "hash": "857777813fd2"
+    }
+  ],
+  "basics/32-view#be918fccefd1": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "city"
+      ],
+      "rows": 4,
+      "hash": "16fdf42ef44c"
+    }
+  ],
+  "basics/32-view#fc7d190a3245": [
+    {
+      "columns": [
+        "name",
+        "so_don",
+        "doanh_thu"
+      ],
+      "rows": 3,
+      "hash": "481a0a8c8975"
+    }
+  ],
+  "basics/33-du-an-bao-cao#b57375143b53": [
+    {
+      "columns": [
+        "doanh_thu"
+      ],
+      "rows": 1,
+      "hash": "181925a60e06"
+    },
+    {
+      "columns": [
+        "so_don",
+        "doanh_thu"
+      ],
+      "rows": 1,
+      "hash": "0b5874ff25b9"
+    },
+    {
+      "columns": [
+        "doanh_thu"
+      ],
+      "rows": 1,
+      "hash": "181925a60e06"
+    }
+  ],
   "mysql/01-gioi-thieu#fa1c148de93c": [
     {
       "columns": [

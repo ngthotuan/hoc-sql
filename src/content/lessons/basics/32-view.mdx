@@ -1,0 +1,356 @@
+---
+title: View
+description: Lưu một câu truy vấn thành view với CREATE VIEW và truy vấn nó như một bảng, hiểu vì sao view không lưu dữ liệu, và dùng view để đơn giản hóa báo cáo và giới hạn những gì người khác được xem.
+order: 32
+---
+
+Tổng tiền của một đơn không nằm sẵn ở cột (column) nào: phải nối `orders` với `order_items` rồi `SUM(quantity * unit_price)`. Từ bài 16 tới giờ, bạn đã viết đoạn JOIN và GROUP BY đó nhiều lần, cho báo cáo doanh thu, cho khách mua nhiều nhất, cho đơn lớn nhất. Bài 29 thử lưu sẵn tổng tiền vào bảng (table) `orders` và thấy nó bị lệch ngay khi chi tiết đơn thay đổi.
+
+Bài này giới thiệu **view**: một câu truy vấn (query) được đặt tên và lưu trong database, để dùng lại như một bảng. Bạn viết đoạn JOIN một lần, đặt tên cho nó, và từ đó chỉ cần `SELECT … FROM tên_view`.
+
+## CREATE VIEW: đặt tên cho một câu truy vấn
+
+<Playground>
+```sql
+CREATE VIEW order_totals AS
+SELECT o.id AS order_id,
+       o.customer_id,
+       o.ordered_on,
+       o.status,
+       SUM(oi.quantity * oi.unit_price) AS total
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+GROUP BY o.id, o.customer_id, o.ordered_on, o.status;
+
+SELECT order_id,
+       customer_id,
+       total
+FROM order_totals
+WHERE status = 'đã giao'
+ORDER BY total DESC
+LIMIT 3;
+```
+</Playground>
+
+`CREATE VIEW order_totals AS` rồi tới một câu `SELECT` bình thường: database lưu câu `SELECT` đó dưới tên `order_totals`. Các cột của view lấy theo tên cột hoặc bí danh (alias) trong câu `SELECT`: `order_id`, `customer_id`, `ordered_on`, `status`, `total`. Vì vậy mỗi cột tính toán trong view cần một bí danh rõ ràng như `total`. Quy ước của khóa học: cột của view là tên lâu dài nên đặt như cột bảng (tiếng Anh, `snake_case`); bí danh trong câu báo cáo thì tiếng Việt không dấu.
+
+Câu thứ hai dùng `order_totals` y như một bảng: lọc bằng `WHERE`, sắp bằng `ORDER BY`, giới hạn bằng `LIMIT`. Kết quả (result set) là ba đơn đã giao lớn nhất: đơn 14 của khách 3 (615000 đồng), đơn 5 của khách 4 (475000), đơn 7 của khách 6 (449000). Người viết câu này không cần biết tổng tiền được tính bằng JOIN và GROUP BY ra sao.
+
+View giống CTE (common table expression) của bài 22 ở chỗ cả hai đặt tên cho một câu truy vấn. Khác nhau ở chỗ CTE chỉ sống trong một câu lệnh (statement), còn view được lưu trong database: mọi câu truy vấn sau đó, của bạn hay của người khác, đều dùng được.
+
+## View không lưu dữ liệu
+
+View chỉ lưu **câu truy vấn**, không lưu kết quả. Mỗi lần bạn đọc view, database chạy lại câu truy vấn trên các hàng (row) hiện tại của các bảng gốc. Đây là khác biệt lớn nhất so với cột `total` lưu sẵn ở bài 29:
+
+<Playground>
+```sql
+CREATE VIEW order_totals AS
+SELECT o.id AS order_id,
+       o.customer_id,
+       o.ordered_on,
+       o.status,
+       SUM(oi.quantity * oi.unit_price) AS total
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+GROUP BY o.id, o.customer_id, o.ordered_on, o.status;
+
+SELECT order_id, total
+FROM order_totals
+WHERE order_id = 1;
+
+-- Đơn 1 ghi nhầm số lượng Robusta: thực tế là 3 gói
+UPDATE order_items
+SET quantity = 3
+WHERE order_id = 1
+  AND product_id = 2;
+
+SELECT order_id, total
+FROM order_totals
+WHERE order_id = 1;
+```
+</Playground>
+
+Mỗi ô thực hành có database riêng (bài 24), nên ô này và các ô sau tạo lại view `order_totals` từ đầu. Bảng đầu: đơn 1 có tổng 265000. Sau câu `UPDATE` trên `order_items`, bảng sau ra 375000, đúng ngay mà không cần sửa gì ở view. Ở bài 29, cột `orders.total` vẫn kẹt ở 265000 cho tới khi có người nhớ cập nhật nó. View không bao giờ lệch với dữ liệu gốc, vì nó không có bản sao nào để lệch.
+
+Cái giá là view tính lại mỗi lần đọc. Với các bảng nhỏ như của cửa hàng, việc đó không đáng kể; với bảng lớn, đọc view nhanh như tự viết đầy đủ câu truy vấn đó (database thay view bằng câu gốc, xem phần "Bên trong database"), và index (chỉ mục) của bài 31 vẫn giúp được như thường.
+
+## Dùng view để đơn giản hóa báo cáo
+
+Trong câu `SELECT`, view dùng được ở mọi chỗ một bảng dùng được, kể cả trong JOIN. Báo cáo "khách nào mang lại nhiều doanh thu nhất" trở nên ngắn gọn:
+
+<Playground>
+```sql
+CREATE VIEW order_totals AS
+SELECT o.id AS order_id,
+       o.customer_id,
+       o.ordered_on,
+       o.status,
+       SUM(oi.quantity * oi.unit_price) AS total
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+GROUP BY o.id, o.customer_id, o.ordered_on, o.status;
+
+SELECT c.name,
+       COUNT(*) AS so_don,
+       SUM(t.total) AS doanh_thu
+FROM customers AS c
+INNER JOIN order_totals AS t
+  ON t.customer_id = c.id
+WHERE t.status = 'đã giao'
+GROUP BY c.id, c.name
+ORDER BY doanh_thu DESC
+LIMIT 3;
+```
+</Playground>
+
+Ba khách mang lại nhiều doanh thu nhất từ các đơn đã giao: Nguyễn Thu Hà (3 đơn, 960000 đồng), Đặng Gia Linh (2 đơn, 869000), Trần Minh Khoa (2 đơn, 633000). Câu truy vấn chỉ còn một JOIN giữa `customers` và view, thay vì nối ba bảng và phải nhớ đếm đơn bằng `COUNT(DISTINCT …)` cho khỏi bị nhân hàng. Định nghĩa "tổng tiền của một đơn" nằm ở đúng một chỗ: nếu sau này cửa hàng thêm phí giao hàng vào tổng tiền, chỉ cần sửa view, mọi báo cáo dùng nó tự đúng theo. View cũng dùng được trong định nghĩa của view khác, ví dụ `CREATE VIEW big_orders AS SELECT order_id, total FROM order_totals WHERE total > 400000;`.
+
+## Dùng view để giới hạn những gì người khác được xem
+
+Bộ phận giao hàng cần tên và thành phố của khách, nhưng không cần (và không nên thấy) email, số điện thoại, ai giới thiệu ai. Một view chỉ chứa những cột được phép:
+
+<Playground>
+```sql
+CREATE VIEW customer_directory AS
+SELECT id,
+       name,
+       city
+FROM customers;
+
+SELECT id,
+       name,
+       city
+FROM customer_directory
+WHERE city = 'Hà Nội'
+ORDER BY id;
+```
+</Playground>
+
+Kết quả có 4 khách ở Hà Nội (1, 6, 9, 12), chỉ với mã, tên, thành phố. Không có cách nào lấy `email` hay `phone` qua `customer_directory`: những cột đó không nằm trong view.
+
+Trên PostgreSQL và MySQL, nơi mỗi người dùng đăng nhập bằng tài khoản riêng, người quản trị có thể cấp quyền đọc view `customer_directory` cho tài khoản của bộ phận giao hàng mà **không** cấp quyền đọc bảng `customers`. Họ thấy đúng ba cột trong view, không hơn. Lộ trình PostgreSQL sẽ dạy phân quyền. SQLite không có tài khoản người dùng (ai mở được file database là đọc được mọi thứ), nên ở đây view chỉ giúp đơn giản hóa, không bảo vệ được dữ liệu.
+
+## View không phải bảng thật
+
+View đọc được như bảng, nhưng trên SQLite thì không ghi được (trừ khi dùng trigger, ngoài phạm vi bài này):
+
+<Playground expect="error">
+```sql
+CREATE VIEW customer_directory AS
+SELECT id,
+       name,
+       city
+FROM customers;
+
+INSERT INTO customer_directory (id, name, city)
+VALUES (13, 'Mai Văn Phúc', 'Huế');
+```
+</Playground>
+
+SQLite báo `cannot modify customer_directory because it is a view`. Muốn thêm khách, ghi vào bảng gốc `customers`; view sẽ thấy khách mới ngay lần đọc sau. PostgreSQL cho ghi (`INSERT`, `UPDATE`, `DELETE`) qua view đơn giản: đọc từ một bảng, không gom nhóm, không `DISTINCT`, không `LIMIT`, không phép tập hợp (và vài điều kiện khác, lộ trình PostgreSQL sẽ nói), và chuyển thay đổi xuống bảng gốc. MySQL dễ dãi hơn: cho `INSERT`/`UPDATE` qua cả view có JOIN nếu câu lệnh chỉ đụng tới cột của một bảng (không cho `DELETE`). View có GROUP BY như `order_totals` thì cả hai đều không cho ghi.
+
+Muốn bỏ một view, dùng `DROP VIEW tên;`. Câu này chỉ xóa định nghĩa của view, dữ liệu trong các bảng gốc không bị đụng tới. SQLite không có lệnh sửa view: muốn đổi định nghĩa thì `DROP VIEW` rồi `CREATE VIEW` lại; PostgreSQL và MySQL có `CREATE OR REPLACE VIEW`. Bấm Chạy lần hai ở một ô đã tạo view sẽ báo `view … already exists`; bấm Khôi phục như với bảng ở bài 26.
+
+## Bên trong database: view được thay bằng câu truy vấn gốc
+
+Khi gặp tên view trong một câu truy vấn, database thay tên đó bằng câu `SELECT` đã lưu, rồi lập kế hoạch thực thi (execution plan) cho cả câu như thể bạn tự viết đoạn JOIN. `EXPLAIN QUERY PLAN` (bài 31) cho thấy điều đó:
+
+<Playground>
+```sql
+CREATE VIEW order_totals AS
+SELECT o.id AS order_id,
+       o.customer_id,
+       o.ordered_on,
+       o.status,
+       SUM(oi.quantity * oi.unit_price) AS total
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+GROUP BY o.id, o.customer_id, o.ordered_on, o.status;
+
+EXPLAIN QUERY PLAN
+SELECT order_id, total
+FROM order_totals
+WHERE order_id = 1;
+```
+</Playground>
+
+Kế hoạch không có bảng nào tên `order_totals` được đọc từ đĩa. Thay vào đó là các bước trên bảng gốc, dùng khóa chính (primary key) và index: `SEARCH o USING INTEGER PRIMARY KEY (rowid=?)` (tìm đơn 1 trong `orders` bằng khóa chính) và `SEARCH oi USING INDEX sqlite_autoindex_order_items_1 (order_id=?)` (tìm các món của đơn 1 bằng index của khóa chính `order_items`, bài 27). Điều kiện (condition) `order_id = 1` viết bên ngoài view đã được database đẩy vào bên trong, nên nó chỉ tính tổng cho đúng một đơn, không tính cho cả 20 đơn rồi mới lọc. Hàng `CO-ROUTINE order_totals` cho biết phần việc của view được chạy như một bước con, đưa từng hàng kết quả lên cho câu bên ngoài. Hàng cuối `SCAN order_totals` là câu bên ngoài đọc lần lượt các hàng do bước con vừa tạo ra (ở đây chỉ một hàng của đơn 1), không phải đọc một bảng trên đĩa như `SCAN` ở bài 31.
+
+Vì view chỉ là câu truy vấn được lưu, nó phụ thuộc vào các bảng gốc. PostgreSQL ghi nhận sự phụ thuộc này: `DROP TABLE order_items` bị từ chối (`cannot drop table order_items because other objects depend on it`) khi còn view dùng nó. SQLite thì cho xóa, và view chỉ báo lỗi lúc được đọc: `no such table: main.order_items`.
+
+PostgreSQL còn có **materialized view**: view lưu sẵn kết quả, đọc nhanh như bảng nhưng phải làm mới bằng tay, tức là quay lại đúng bài toán phi chuẩn hóa của bài 29. Lộ trình PostgreSQL sẽ nói về nó.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Quên bí danh cho cột tính toán">
+Trên SQLite, cột `SUM(oi.quantity * oi.unit_price)` không có `AS total` sẽ mang tên chính là biểu thức (expression) đó, và câu truy vấn dùng view phải viết lại nguyên biểu thức trong nháy kép. PostgreSQL đặt tên chung là `sum`, và báo lỗi nếu hai cột trong view trùng tên. Đặt bí danh cho mọi cột tính toán trong view.
+</Callout>
+
+<Callout type="warn" title="Xóa bảng mà view đang dùng">
+Trên SQLite và MySQL, **view không ngăn** việc xóa bảng gốc: nếu không có khóa ngoại (foreign key) nào chặn (bài 28), bảng bị xóa và view hỏng, chỉ lộ ra khi có người đọc nó. Trước khi xóa bảng, kiểm tra xem view nào đang dùng nó (trên SQLite, danh sách view nằm trong bảng hệ thống `sqlite_master`: `SELECT name, sql FROM sqlite_master WHERE type = 'view';`). Còn đổi tên bảng thì SQLite và PostgreSQL tự cập nhật view theo tên mới; MySQL thì không.
+</Callout>
+
+<Callout type="warn" title="Xếp view chồng view quá nhiều tầng">
+View dùng được trong view khác, nhưng mỗi tầng giấu đi một câu truy vấn. Năm tầng view lồng nhau làm câu truy vấn cuối cùng rất khó đọc và khó tối ưu: bạn tưởng mình viết câu đơn giản, nhưng database đang chạy một câu khổng lồ. Giữ view ở một, hai tầng, và dùng `EXPLAIN QUERY PLAN` khi thấy chậm.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| `CREATE VIEW tên AS SELECT …` | có | có | có |
+| Ghi (`INSERT`/`UPDATE`/`DELETE`) qua view | không (trừ khi dùng trigger) | qua view đọc một bảng, không gom nhóm | qua view không gom nhóm; view có JOIN chỉ cho `INSERT`/`UPDATE` vào một bảng |
+| Xóa bảng mà view đang dùng | view không chặn (khóa ngoại vẫn có thể chặn); view hỏng khi đọc | bị chặn | view không chặn (khóa ngoại vẫn có thể chặn); view hỏng khi đọc |
+| Phân quyền theo view | không có tài khoản người dùng | có | có |
+| View lưu sẵn kết quả | không | `MATERIALIZED VIEW` | không |
+
+## Tóm tắt
+
+- `CREATE VIEW tên AS SELECT …` lưu một câu truy vấn dưới một cái tên; sau đó dùng tên đó như một bảng trong `SELECT`, `WHERE`, `JOIN`. Mỗi cột tính toán cần bí danh.
+- View không lưu dữ liệu: mỗi lần đọc, database chạy lại câu truy vấn trên dữ liệu hiện tại, nên view không bao giờ lệch với bảng gốc (khác với giá trị lưu sẵn ở bài 29).
+- View giúp đặt một định nghĩa (như tổng tiền của đơn) ở đúng một chỗ, và giúp giới hạn cột người khác được xem (trên database có tài khoản người dùng).
+- Trên SQLite, view chỉ đọc được; ghi vào bảng gốc. `DROP VIEW` chỉ xóa định nghĩa. Database thay view bằng câu truy vấn gốc khi lập kế hoạch thực thi.
+
+## Bài tập
+
+<Exercise hint="CREATE VIEW với câu SELECT lọc trạng thái, rồi một câu SELECT trên view có GROUP BY.">
+Tạo view `delivered_orders` gồm các đơn **đã giao**, với 4 cột: `id`, `customer_id`, `ordered_on`, `shipped_on`. Rồi dùng view đó (không đọc `orders` trực tiếp) để đếm số đơn đã giao của những khách có ít nhất một đơn đã giao (mỗi khách một hàng), gồm 2 cột theo thứ tự: mã khách, số đơn; sắp theo số đơn giảm dần, rồi theo mã khách.
+
+```sql
+CREATE VIEW delivered_orders AS
+SELECT id,
+       customer_id,
+       ordered_on,
+       shipped_on
+FROM orders
+WHERE status = 'đã giao';
+
+SELECT customer_id,
+       COUNT(*) AS so_don
+FROM delivered_orders
+GROUP BY customer_id
+ORDER BY so_don DESC, customer_id;
+```
+</Exercise>
+
+<Exercise hint="View cần JOIN order_items, orders, products và GROUP BY theo sản phẩm; nhớ đặt bí danh cho cột tính toán. Câu thứ hai gom nhóm trên view theo danh mục.">
+Tạo view `product_sales` cho biết mỗi sản phẩm **đã bán được** bao nhiêu trong các đơn **không bị hủy** (tính mọi trạng thái trừ `đã hủy`), gồm 4 cột: `product_id`, `name`, `category`, `revenue` (tổng `quantity * unit_price`). Rồi dùng view để tính doanh thu của mỗi danh mục, gồm 2 cột theo thứ tự: danh mục, doanh thu; sắp theo doanh thu giảm dần.
+
+```sql
+CREATE VIEW product_sales AS
+SELECT p.id AS product_id,
+       p.name,
+       p.category,
+       SUM(oi.quantity * oi.unit_price) AS revenue
+FROM order_items AS oi
+INNER JOIN orders AS o
+  ON o.id = oi.order_id
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.status <> 'đã hủy'
+GROUP BY p.id, p.name, p.category;
+
+SELECT category,
+       SUM(revenue) AS doanh_thu
+FROM product_sales
+GROUP BY category
+ORDER BY doanh_thu DESC;
+```
+</Exercise>
+
+<Exercise hint="Đọc thông báo lỗi: SQLite có cho ghi vào view không? Ghi vào đâu thì view tự thấy hàng mới?" starter={"CREATE VIEW new_customers AS\nSELECT id,\n       name,\n       city,\n       joined_on\nFROM customers\nWHERE joined_on >= '2025-01-01';\n\nINSERT INTO new_customers (id, name, city, joined_on)\nVALUES (13, 'Mai Văn Phúc', 'Huế', '2025-11-21');\n\nSELECT id,\n       name,\n       city,\n       joined_on\nFROM new_customers\nWHERE city = 'Huế'\nORDER BY id;"}>
+View `new_customers` liệt kê khách tham gia từ năm 2025. Đoạn lệnh dưới đây báo lỗi khi thêm khách mới Mai Văn Phúc (mã 13, ở Huế, tham gia ngày 2025-11-21, chưa có email, số điện thoại, người giới thiệu). Sửa câu `INSERT` (giữ nguyên view và câu `SELECT` cuối) để khách được thêm và hiện ra trong view. Kết quả gồm 4 cột theo thứ tự: mã, tên, thành phố, ngày tham gia của các khách mới ở Huế; sắp theo mã.
+
+```sql
+CREATE VIEW new_customers AS
+SELECT id,
+       name,
+       city,
+       joined_on
+FROM customers
+WHERE joined_on >= '2025-01-01';
+
+INSERT INTO customers (id, name, city, joined_on)
+VALUES (13, 'Mai Văn Phúc', 'Huế', '2025-11-21');
+
+SELECT id,
+       name,
+       city,
+       joined_on
+FROM new_customers
+WHERE city = 'Huế'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Tạo order_totals như trong bài, rồi tạo city_revenue dựa trên order_totals nối với customers (view dùng view). Câu cuối lọc trên city_revenue.">
+Tạo view `order_totals` như trong bài. Dựa trên nó, tạo view thứ hai `city_revenue` gồm 3 cột: `city`, `order_count` (số đơn **đã giao** của khách ở thành phố đó), `revenue` (tổng tiền các đơn đã giao đó), mỗi thành phố có đơn đã giao một hàng. Rồi dùng `city_revenue` để lấy những thành phố có doanh thu **từ 500000 đồng trở lên**, gồm 3 cột theo thứ tự: thành phố, số đơn, doanh thu; sắp theo doanh thu giảm dần.
+
+```sql
+CREATE VIEW order_totals AS
+SELECT o.id AS order_id,
+       o.customer_id,
+       o.ordered_on,
+       o.status,
+       SUM(oi.quantity * oi.unit_price) AS total
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+GROUP BY o.id, o.customer_id, o.ordered_on, o.status;
+
+CREATE VIEW city_revenue AS
+SELECT c.city,
+       COUNT(*) AS order_count,
+       SUM(t.total) AS revenue
+FROM order_totals AS t
+INNER JOIN customers AS c
+  ON c.id = t.customer_id
+WHERE t.status = 'đã giao'
+GROUP BY c.city;
+
+SELECT city,
+       order_count,
+       revenue
+FROM city_revenue
+WHERE revenue >= 500000
+ORDER BY revenue DESC;
+```
+</Exercise>
+
+<Exercise hint="View low_stock lọc stock < 20. Sau hai câu UPDATE, cần một cách biết một sản phẩm có nằm trong view hay không (bài 17 hoặc bài 20).">
+Tạo view `low_stock` gồm các sản phẩm **sắp hết hàng** (tồn kho dưới 20), với 3 cột: `id`, `name`, `stock`. Sau đó có hai thay đổi trong kho: bán hết 45 hộp Trà ô long 200g (sản phẩm 6, tồn kho về 0) và nhập thêm 30 cái Máy xay cà phê tay (sản phẩm 10, cộng 30 vào tồn kho). Viết hai câu `UPDATE` đó. Rồi với **mọi sản phẩm**, lấy 3 cột theo thứ tự: mã, tồn kho, và cột tình trạng ghi `'sắp hết'` nếu sản phẩm nằm trong view `low_stock`, ngược lại ghi `'đủ hàng'`; sắp theo mã.
+
+```sql
+CREATE VIEW low_stock AS
+SELECT id,
+       name,
+       stock
+FROM products
+WHERE stock < 20;
+
+UPDATE products
+SET stock = 0
+WHERE id = 6;
+
+UPDATE products
+SET stock = stock + 30
+WHERE id = 10;
+
+SELECT p.id,
+       p.stock,
+       CASE
+         WHEN l.id IS NULL THEN 'đủ hàng'
+         ELSE 'sắp hết'
+       END AS tinh_trang
+FROM products AS p
+LEFT JOIN low_stock AS l
+  ON l.id = p.id
+ORDER BY p.id;
+```
+</Exercise>
+
+Bạn đã đi hết các công cụ của chương: đọc, lọc, nối, gom nhóm, thay đổi dữ liệu, thiết kế bảng, transaction (giao dịch), index, view. Bài cuối cùng là một dự án: tự trả lời những câu hỏi kinh doanh thật của cửa hàng bằng tất cả những gì đã học.

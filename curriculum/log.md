@@ -14,6 +14,24 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-03: basics/26–33 (thiết kế bảng, vận hành, dự án): hết chương 1
+- Đã làm: 26 CREATE TABLE và kiểu dữ liệu (PASS vòng 5), 27 ràng buộc (PASS vòng 4), 28 ALTER/DROP (PASS vòng 4), 29 chuẩn hóa (PASS vòng 2), 30 transaction (PASS vòng 2), 31 index (PASS vòng 2), 32 view (PASS vòng 4), 33 dự án báo cáo (PASS vòng 2, kind "project").
+- Vượt quy tắc 3 vòng ở 26, 27, 28: mỗi vòng chỉ còn 1–2 lỗi cụ thể (khẳng định đúng với SQLite nhưng sai với MySQL/PostgreSQL, bài tập không lộ giá trị người học nhập), sửa dứt điểm nên tiếp tục. Reviewer nhiều lần bị ngắt do hết hạn mức hoặc máy ngủ; tiếp tục bằng SendMessage, có lần phải mở agent mới.
+- Dataset mới:
+  - `sales-sheet` (bài 29): sổ bán hàng phẳng `sheet_raw` (vi phạm 1NF) và `sales_sheet` (13 hàng, số điện thoại của Hà bị gõ đảo ở đơn 3).
+  - `shop-big` (bài 31, chỉ SQLite): 200000 đơn sinh bằng công thức. Vòng 1 bắt lỗi công thức: `(i*37) % 1036` chỉ ra 28 ngày (1036 = 28 × 37), và `i % 20` làm mỗi khách chỉ có một trạng thái. Đã đổi thành `(i*31) % 1036` và `(i + i/20000) % 20`.
+- syllabus: bài 26 introduces thêm VARCHAR, BOOLEAN, TYPEOF, STRICT (bỏ VARCHAR/BOOLEAN khỏi postgres/02, ghi notes); bài 33 kind "project".
+- Quyết định nội dung:
+  - SQLite: kiểu khai báo là gợi ý (affinity), DECIMAL vẫn là số thực, STRICT chỉ chặn sai kiểu; REAL của PostgreSQL là 4 byte; TEXT của MySQL tối đa 64 KB.
+  - Ràng buộc: khóa chính không phải INTEGER PRIMARY KEY nhận NULL trên SQLite; khóa ngoại trỏ tới khóa chính hoặc UNIQUE; SET NULL cần cột cho NULL; mỗi khóa ngoại có ON DELETE riêng (xóa chị Hà vẫn bị orders chặn).
+  - DROP TABLE bảng cha: PostgreSQL/MySQL chặn theo cấu trúc, SQLite chặn khi còn hàng con (nếu bật FK). Đổi tên bảng: SQLite/PostgreSQL tự sửa view, MySQL không.
+  - Transaction: SQLite/MySQL câu vi phạm ràng buộc chỉ hủy chính nó, transaction vẫn mở; PostgreSQL đưa transaction vào trạng thái hỏng. Rollback journal (SQLite) khác WAL + nhiều phiên bản (PostgreSQL).
+  - Index: SQLite LIKE không dùng index thường; trong index nhiều cột, cột so sánh bằng trước cột khoảng; bài 31 trả lời các lời hẹn của bài 13, 16, 17, 18, 20 (kế hoạch JOIN, GROUP BY, EXISTS, AUTOMATIC INDEX).
+- Cảnh báo cố ý giữ: bài 30, bài tập ROLLBACK nhầm: "điều kiện thừa" ở câu UPDATE bị ROLLBACK (WHERE của nó không ảnh hưởng kết quả, đúng ý bài).
+- style-guide mục 8 thêm: ô expect="error" chỉ hiện lỗi; bài tập tạo bảng nên liệt kê mọi hàng kèm cột CASE thay vì lọc; trình chấm không kiểm cấu trúc bảng; dữ liệu ví dụ không mâu thuẫn với shop; khẳng định kiểu dữ liệu và khóa ngoại theo từng engine; tên hàm viết hoa.
+- Bài 1: thêm component `TableAnatomy` (bấm để tô bảng/hàng/cột/database trên dữ liệu thật).
+- Cần lưu ý cho bài sau: lộ trình basics xong. Tiếp theo là viết lại postgres/01, mysql/01 (status rewrite) rồi các bài PostgreSQL. postgres/02 đã có notes về những gì basics/26 dạy.
+
 ## 2026-11-26: basics/21–25 (UNION, CTE, window function, INSERT, UPDATE/DELETE)
 - Đã làm: 21 phép tập hợp (PASS vòng 4), 22 CTE (PASS vòng 3), 23 window function (PASS vòng 4), 24 INSERT (PASS vòng 3), 25 UPDATE/DELETE (PASS vòng 6: các vòng lần lượt bắt ví dụ ghi đè shipped_on, bài tập chấm đúng cả lời giải quên WHERE/xóa thừa, tình huống nhập kho phi logic). Bài 21, 23 vượt quy tắc 3 vòng: MAJOR còn lại là đề có điều kiện thừa (21) và cấu trúc bài (23), sửa dứt điểm nên tiếp tục.
 - Một số reviewer bị ngắt do hết hạn mức (rate limit); tiếp tục bằng SendMessage tới chính agent đó, không phải chạy lại từ đầu.

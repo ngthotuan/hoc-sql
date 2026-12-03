@@ -1,0 +1,474 @@
+---
+title: Tạo bảng và kiểu dữ liệu
+description: Tạo bảng mới với CREATE TABLE, chọn kiểu dữ liệu phù hợp cho từng cột (số nguyên, số thập phân, chuỗi, ngày, đúng/sai), biết SQLite dễ dãi với kiểu dữ liệu ra sao, và lưu tiền đúng cách.
+order: 26
+---
+
+Cửa hàng bắt đầu nhập hàng trực tiếp từ nhà cung cấp: cà phê từ một xưởng rang ở Lâm Đồng, dụng cụ pha chế từ một hãng Nhật. Chủ cửa hàng muốn ghi lại mỗi lần nhập: nhập của ai, sản phẩm nào, ngày nào, bao nhiêu cái, giá nhập bao nhiêu, đã trả tiền chưa. Bốn bảng (table) có sẵn không có chỗ cho những thông tin này. Cần bảng mới.
+
+Từ bài 1 tới bài 25, bạn luôn làm việc với bảng có sẵn. Bài này cho bạn tự tạo bảng bằng `CREATE TABLE`, và chọn **kiểu dữ liệu** (data type) cho từng cột (column). Bài cũng trả lời ba lời hẹn từ trước: SQLite dễ dãi với kiểu dữ liệu tới mức nào (bài 1), vì sao tiền nên lưu bằng số nguyên hoặc `DECIMAL` (bài 10), và cột có cả ngày lẫn giờ khác cột chỉ có ngày ra sao (bài 6).
+
+## CREATE TABLE: tạo bảng đầu tiên
+
+<Playground>
+```sql
+CREATE TABLE suppliers (
+  id      INTEGER,
+  name    TEXT,
+  country TEXT
+);
+
+INSERT INTO suppliers (id, name, country)
+VALUES (1, 'Xưởng rang Cầu Đất', 'Việt Nam'),
+       (2, 'Kōno Coffee Tools', 'Nhật Bản');
+
+SELECT id, name
+FROM suppliers;
+```
+</Playground>
+
+Ô này có ba câu lệnh (statement). Câu `CREATE TABLE` tạo bảng `suppliers` (nhà cung cấp) còn trống; câu `INSERT` (bài 24) thêm hai hàng (row); câu `SELECT` đọc lại. Kết quả (result set) có hai nhà cung cấp: mã 1 là Xưởng rang Cầu Đất, mã 2 là Kōno Coffee Tools. Bảng mới dùng được ngay như mọi bảng khác.
+
+Đọc câu `CREATE TABLE`:
+
+- `CREATE TABLE suppliers`: tạo bảng tên `suppliers`. Tên bảng theo cùng quy ước với các bảng có sẵn: tiếng Anh, chữ thường, `snake_case`.
+- Trong cặp ngoặc tròn là danh sách cột, cách nhau bằng dấu phẩy. Mỗi cột gồm **tên cột** rồi tới **kiểu dữ liệu**: `id INTEGER` nghĩa là cột `id` chứa số nguyên, `name TEXT` nghĩa là cột `name` chứa chữ.
+- Cột cuối (`country TEXT`) **không** có dấu phẩy phía sau.
+
+Về trình bày: mỗi cột một dòng, thụt vào 2 dấu cách, kiểu dữ liệu canh thẳng một cột cho dễ đọc. Thứ tự cột trong `CREATE TABLE` là thứ tự cột của bảng: `SELECT *` trả cột theo đúng thứ tự này, và `INSERT` không ghi danh sách cột cũng điền theo thứ tự này (bài 24).
+
+Bảng `suppliers` vừa tạo còn thiếu nhiều thứ so với bảng `customers`: chưa có khóa chính (primary key), cột nào cũng được để NULL, hai nhà cung cấp có thể trùng mã. Đó là các **ràng buộc** (constraint), chủ đề của bài 27. Bài này chỉ tập trung vào kiểu dữ liệu.
+
+## Các kiểu dữ liệu thường dùng
+
+Kiểu dữ liệu cho database biết một cột chứa loại giá trị gì. Bài 10 đã gặp `INTEGER`, `TEXT`, `REAL` như kiểu đích của `CAST`; ở đây chúng là kiểu của cột. Bảng dưới là những kiểu bạn sẽ dùng nhiều nhất:
+
+| Kiểu | Chứa gì | Ví dụ trong cửa hàng |
+|---|---|---|
+| `INTEGER` | số nguyên | mã, số lượng, tồn kho, giá tính bằng đồng |
+| `REAL` | số thực (số có phần thập phân, lưu gần đúng) | cân nặng, nhiệt độ, tọa độ |
+| `DECIMAL(p, s)` | số thập phân **chính xác**: tổng cộng `p` chữ số, trong đó `s` chữ số ở phần thập phân (sau dấu chấm, như 64.90) | tiền có phần lẻ, như giá bằng đô la |
+| `TEXT` | chuỗi chữ, không cần khai báo độ dài tối đa | tên, ghi chú |
+| `VARCHAR(n)` | chuỗi chữ dài tối đa `n` ký tự | số điện thoại, mã giảm giá |
+| `DATE` | một ngày trên lịch, không có giờ | ngày đặt, ngày nhập hàng |
+| `BOOLEAN` | đúng hoặc sai (`TRUE` / `FALSE`) | đã thanh toán chưa, còn bán không |
+
+Dùng `VARCHAR(n)` khi giá trị có giới hạn độ dài tự nhiên và bạn muốn database chặn chuỗi quá dài (PostgreSQL/MySQL làm được); không có giới hạn tự nhiên thì dùng `TEXT`.
+
+Bảng `purchases` (phiếu nhập hàng) dưới đây dùng gần hết các kiểu đó. Mỗi ô thực hành có database riêng, nên các ô sau trong bài tự tạo lại bảng `purchases` từ đầu.
+
+<Playground>
+```sql
+CREATE TABLE purchases (
+  id           INTEGER,
+  supplier_id  INTEGER,
+  product_id   INTEGER,
+  purchased_on DATE,
+  quantity     INTEGER,
+  unit_cost    INTEGER,      -- giá nhập mỗi cái, đơn vị đồng
+  is_paid      BOOLEAN,      -- đã trả tiền cho nhà cung cấp chưa
+  note         VARCHAR(50)
+);
+
+INSERT INTO purchases (id, supplier_id, product_id, purchased_on, quantity, unit_cost, is_paid, note)
+VALUES (1, 1, 2, '2025-11-03', 40, 78000, TRUE, 'Robusta rang mộc'),
+       (2, 2, 10, '2025-11-10', 5, 310000, FALSE, NULL),
+       (3, 1, 11, '2025-11-17', 30, 92000, FALSE, 'Giao thiếu 2 bao');
+
+SELECT pu.id,
+       p.name,
+       pu.purchased_on,
+       pu.quantity * pu.unit_cost AS tien_nhap,
+       pu.is_paid
+FROM purchases AS pu
+INNER JOIN products AS p
+  ON p.id = pu.product_id
+ORDER BY pu.id;
+```
+</Playground>
+
+Ba phiếu nhập: 40 gói Robusta (3120000 đồng), 5 máy xay cà phê tay (1550000 đồng), 30 gói Culi (2760000 đồng). Bảng mới nối được với bảng `products` có sẵn qua `product_id`, y như `order_items` (bài 16). Vài điều đáng chú ý:
+
+- `unit_cost` là `INTEGER`: tiền Việt không có phần lẻ, nên lưu bằng số nguyên đồng là đủ và chính xác. Đây cũng là cách bảng `products` lưu `price`.
+- `purchased_on` là `DATE`, ghi theo dạng `YYYY-MM-DD` như mọi cột ngày trong dataset (dữ liệu mẫu).
+- Cột `is_paid` hiện ra **1** và **0**, không phải `TRUE`/`FALSE`. SQLite không có kiểu đúng/sai riêng: `TRUE` được lưu thành số 1, `FALSE` thành 0. PostgreSQL có kiểu `BOOLEAN` thật và hiện `true`/`false`.
+- Đặt tên cột đúng/sai dạng `is_…` (`is_paid`, `is_active`) giúp người đọc đoán ngay giá trị chỉ có hai khả năng.
+
+## SQLite dễ dãi với kiểu dữ liệu
+
+Bài 1 nói PostgreSQL và MySQL từ chối khi bạn đưa chữ vào cột số, còn SQLite thì không. Ô dưới đây cố tình thêm một phiếu nhập sai ở bốn cột: ngày 30 tháng 2 (không tồn tại), số lượng ghi bằng chữ, `is_paid` ghi "rồi", và ghi chú dài hơn 10 ký tự cho phép. Hàm `TYPEOF(…)`, hàm riêng của SQLite, cho biết giá trị **thật sự được lưu** thuộc loại nào.
+
+<Playground>
+```sql
+CREATE TABLE purchases (
+  id           INTEGER,
+  purchased_on DATE,
+  quantity     INTEGER,
+  is_paid      BOOLEAN,
+  note         VARCHAR(10)
+);
+
+INSERT INTO purchases (id, purchased_on, quantity, is_paid, note)
+VALUES (1, '2025-11-03', 40, TRUE, 'Đủ hàng'),
+       (2, '2025-02-30', 'bốn mươi', 'rồi', 'Nhà cung cấp giao thiếu hai bao, hẹn tuần sau');
+
+SELECT id,
+       purchased_on,
+       quantity,
+       TYPEOF(quantity) AS kieu_quantity,
+       is_paid,
+       TYPEOF(is_paid) AS kieu_is_paid,
+       note
+FROM purchases;
+```
+</Playground>
+
+Cả hai hàng đều được thêm, không lỗi nào. Phiếu mã 1 đúng như mong đợi: `quantity` là `integer`, `is_paid` là 1 (`integer`). Phiếu mã 2 thì:
+
+- `purchased_on` là `2025-02-30`, một ngày không có thật.
+- `quantity` là chữ `bốn mươi`, và `TYPEOF` báo `text`: cột khai báo `INTEGER` đang chứa chữ.
+- `is_paid` là chữ `rồi` (`text`), không phải 1 hay 0.
+- `note` dài 45 ký tự dù cột khai báo `VARCHAR(10)`. SQLite không kiểm độ dài.
+
+Với SQLite, kiểu khai báo của cột chỉ là **gợi ý**: SQLite cố đổi giá trị sang kiểu đó (chữ `'40'` thành số 40), đổi không được thì lưu nguyên như đã nhận. PostgreSQL coi kiểu khai báo là **luật**. Cùng câu `INSERT` phiếu mã 2 trên PostgreSQL bị từ chối ngay ở giá trị sai đầu tiên; sửa từng chỗ một thì lần lượt gặp các lỗi sau (ví dụ chạy trên PostgreSQL, không chạy trong ô thực hành):
+
+```sql
+-- PostgreSQL, sửa dần từng giá trị sai của hàng 2:
+-- LỖI: date/time field value out of range: "2025-02-30"
+-- LỖI: invalid input syntax for type integer: "bốn mươi"
+-- LỖI: invalid input syntax for type boolean: "rồi"
+-- LỖI: value too long for type character varying(10)
+```
+
+Mỗi thông báo nói rõ giá trị nào không đổi được sang kiểu nào. MySQL (ở chế độ chặt chẽ, mặc định từ bản 5.7) cũng từ chối những giá trị này. Database từ chối dữ liệu sai **ngay lúc ghi** thì lỗi lộ ra sớm; database nhận hết thì lỗi chỉ lộ ra về sau, khi một báo cáo cộng `quantity` ra kết quả sai.
+
+### Bảng STRICT của SQLite
+
+Từ bản 3.37 (năm 2021), SQLite cho phép bảng kiểm kiểu chặt chẽ: thêm chữ `STRICT` sau dấu ngoặc đóng.
+
+<Playground expect="error">
+```sql
+CREATE TABLE purchases (
+  id       INTEGER,
+  quantity INTEGER
+) STRICT;
+
+INSERT INTO purchases (id, quantity)
+VALUES (2, 'bốn mươi');
+```
+</Playground>
+
+Lần này SQLite báo lỗi `cannot store TEXT value in INTEGER column purchases.quantity`. Đổi lại, bảng `STRICT` chỉ nhận vài kiểu cơ bản như `INTEGER`, `REAL`, `TEXT`: khai báo `DATE`, `DECIMAL`, `BOOLEAN` hay `VARCHAR(10)` sẽ bị báo `unknown datatype`. Vì vậy `STRICT` chỉ chặn sai **kiểu** (chữ vào cột số); nó không kiểm được ngày có thật không hay chuỗi dài bao nhiêu. Các bảng trong khóa học không dùng `STRICT`, để cùng một câu `CREATE TABLE` chạy được trên cả SQLite lẫn PostgreSQL.
+
+## Lưu tiền: số nguyên hoặc DECIMAL, không dùng số thực
+
+Hãng Nhật báo giá bằng đô la Mỹ, có phần lẻ đến xu: bình rót 64.90, phễu lọc 18.70, giấy lọc 4.20. Ô dưới đây lưu cùng ba giá đó theo ba cách: số thực (`REAL`), số nguyên tính bằng xu (`INTEGER`, 64.90 đô là 6490 xu), và `DECIMAL(10, 2)`.
+
+<Playground>
+```sql
+CREATE TABLE price_quotes (
+  item       TEXT,
+  price_usd  REAL,
+  price_cent INTEGER,
+  price_dec  DECIMAL(10, 2)
+);
+
+INSERT INTO price_quotes (item, price_usd, price_cent, price_dec)
+VALUES ('Bình rót', 64.90, 6490, 64.90),
+       ('Phễu lọc', 18.70, 1870, 18.70),
+       ('Giấy lọc', 4.20, 420, 4.20);
+
+SELECT SUM(price_usd) AS tong_real,
+       SUM(price_cent) AS tong_xu,
+       SUM(price_dec) AS tong_decimal,
+       SUM(price_usd) = 87.80 AS bang_87_80
+FROM price_quotes;
+```
+</Playground>
+
+Tổng đúng là 87.80 đô. Nhưng:
+
+- `tong_real` ra `87.80000000000001`. Như bài 10 đã thấy, số thực được lưu gần đúng, và sai số nhỏ cộng dồn lại. Phép so sánh `= 87.80` vì thế ra **0** (sai): một điều kiện (condition) kiểu `HAVING SUM(…) = 87.80` (bài 14) sẽ bỏ sót báo giá này.
+- `tong_xu` ra `8780`, chính xác tuyệt đối. Số nguyên không có sai số; khi cần hiển thị thì chia cho 100.
+- `tong_decimal` **cũng** ra `87.80000000000001`. Trên SQLite, `DECIMAL` chỉ là một cái tên: giá trị vẫn được lưu bằng số thực.
+
+Trên PostgreSQL thì khác. `DECIMAL(10, 2)` là kiểu số chính xác thật: tổng ra `87.80`, và nếu so tổng `DECIMAL` này với `87.80` thì ra đúng. Cột `bang_87_80` của ô trên so tổng `REAL`, nên trên PostgreSQL vẫn ra `false` (ví dụ chạy trên PostgreSQL):
+
+```sql
+-- PostgreSQL, cùng các câu lệnh trên:
+--  tong_real | tong_xu | tong_decimal | bang_87_80
+-- -----------+---------+--------------+------------
+--  87.8      | 8780    | 87.80        | false
+```
+
+Cột `REAL` hiện `87.8` trông có vẻ đúng, nhưng phép so sánh vẫn ra `false`: trên PostgreSQL, `REAL` là số thực 4 byte, còn kém chính xác hơn `REAL` của SQLite, và riêng 64.90 đã được lưu thành 64.9000015258789….
+
+`DECIMAL(10, 2)` đọc là: tối đa 10 chữ số, trong đó 2 chữ số ở phần thập phân, tức là lớn nhất 99999999.99. PostgreSQL làm tròn giá trị có nhiều chữ số lẻ hơn (64.905 thành 64.91) và báo lỗi `numeric field overflow` khi phần nguyên quá dài.
+
+Quy tắc của khóa học:
+
+- Tiền **luôn** lưu bằng số nguyên theo đơn vị nhỏ nhất (đồng, xu), hoặc bằng `DECIMAL` trên PostgreSQL/MySQL. **Không** dùng `REAL`.
+- Trên SQLite, chỉ có số nguyên là chính xác. Vì thế mọi cột tiền trong dataset `shop` (`price`, `unit_price`) đều là `INTEGER` tính bằng đồng.
+- `REAL` dành cho số đo, nơi sai số rất nhỏ không quan trọng: cân nặng, nhiệt độ.
+
+## Ngày và giờ
+
+Kiểu `DATE` chứa một ngày. Trên PostgreSQL và MySQL, đó là một kiểu thật: database kiểm tra ngày có tồn tại không, và hiểu `'2025-2-5'` là ngày 5 tháng 2. SQLite không có kiểu ngày riêng (bài 4): ngày được lưu như **chữ**, và so sánh, sắp xếp như chữ. Ghi sai định dạng là hỏng ngay:
+
+<Playground>
+```sql
+CREATE TABLE purchases (
+  id           INTEGER,
+  purchased_on DATE
+);
+
+INSERT INTO purchases (id, purchased_on)
+VALUES (1, '2025-10-01'),
+       (2, '2025-2-5'),
+       (3, '2025-09-15');
+
+SELECT id, purchased_on
+FROM purchases
+ORDER BY purchased_on;
+
+SELECT id, purchased_on
+FROM purchases
+WHERE purchased_on >= '2025-02-01'
+  AND purchased_on < '2025-03-01';
+```
+</Playground>
+
+Bảng đầu xếp phiếu 2 (`2025-2-5`, ngày 5 tháng 2) **cuối cùng**, sau cả tháng 10. Lý do: so như chữ, ký tự thứ sáu của `2025-2-5` là `2`, lớn hơn `0` và `1` của `2025-09-15` và `2025-10-01`. Bảng thứ hai rỗng: phiếu 2 nhập trong tháng 2 nhưng không lọt vào khoảng tháng 2, vì `'2025-2-5'` lớn hơn `'2025-03-01'` khi so như chữ. Trên SQLite, luôn ghi ngày đủ dạng `YYYY-MM-DD`, có số 0 ở đầu tháng và ngày.
+
+### Cột có cả ngày lẫn giờ
+
+Bài 6 đã hẹn chuyện này. `DATE` chỉ chứa ngày. Khi cần cả giờ (ví dụ giờ giao hàng), PostgreSQL có kiểu `TIMESTAMP`, MySQL có `DATETIME`; lộ trình PostgreSQL và MySQL sẽ dạy kỹ. SQLite không có kiểu ngày giờ riêng mà lưu như chữ. Ô dưới đây khai báo cột là `TEXT` để nói thẳng điều đó (khai báo `DATE` như các cột ngày khác cũng được, SQLite vẫn giữ nguyên nó là chữ; phần "Bên trong database" ở cuối bài giải thích vì sao). SQLite lưu đúng chuỗi bạn nhập, nên hãy ghi theo một dạng thống nhất như `YYYY-MM-DD HH:MM` (hoặc có giây, `HH:MM:SS`):
+
+<Playground>
+```sql
+CREATE TABLE deliveries (
+  trip_id      INTEGER,   -- mã chuyến giao
+  delivered_at TEXT       -- ngày và giờ giao, dạng YYYY-MM-DD HH:MM
+);
+
+INSERT INTO deliveries (trip_id, delivered_at)
+VALUES (1, '2025-06-29 09:15'),
+       (2, '2025-06-30 08:00'),
+       (3, '2025-06-30 16:40'),
+       (4, '2025-07-01 08:00');
+
+SELECT trip_id, delivered_at
+FROM deliveries
+WHERE delivered_at BETWEEN '2025-06-01' AND '2025-06-30';
+
+SELECT trip_id, delivered_at
+FROM deliveries
+WHERE delivered_at >= '2025-06-01'
+  AND delivered_at < '2025-07-01';
+```
+</Playground>
+
+Bảng `deliveries` ghi các chuyến giao hàng (dữ liệu ví dụ, không thuộc dataset của cửa hàng). Ba chuyến 1, 2, 3 giao trong tháng 6. Bảng đầu chỉ có **một** chuyến (chuyến 1): `BETWEEN … AND '2025-06-30'` bỏ sót cả hai chuyến giao **trong** ngày 30, vì khi so như chữ, `'2025-06-30 08:00'` dài hơn nên lớn hơn `'2025-06-30'`. Bảng thứ hai có đủ ba chuyến. Cách viết "từ mốc A, tới trước mốc B" của bài 5 đúng với cả cột chỉ có ngày lẫn cột có giờ, nên hãy dùng nó mỗi khi lọc theo khoảng thời gian.
+
+Với cột kiểu `TIMESTAMP`, PostgreSQL bỏ sót theo cách khác: nó hiểu `'2025-06-30'` là 0 giờ ngày 30, nên mọi giờ sau 0 giờ của ngày 30 đều nằm ngoài khoảng. Kết quả giống nhau, lý do khác nhau, và cách sửa giống nhau.
+
+Một bẫy nữa trên PostgreSQL: đưa `'2025-06-30 16:40'` vào cột `DATE` **không** báo lỗi; PostgreSQL lặng lẽ bỏ phần giờ và chỉ lưu `2025-06-30`. Cột cần giờ thì phải khai báo kiểu có giờ ngay từ đầu.
+
+## Bên trong database: kiểu dữ liệu được lưu thế nào
+
+PostgreSQL và MySQL quyết định cách lưu từng cột theo kiểu khai báo. Ví dụ trên PostgreSQL, `INTEGER` chiếm đúng 4 byte, `DATE` cũng 4 byte (số ngày tính từ một mốc), còn `DECIMAL` lưu từng nhóm chữ số để không mất độ chính xác. Khi bạn `INSERT`, database đổi giá trị sang kiểu của cột **trước khi ghi**; đổi không được thì báo lỗi và hủy cả câu lệnh (MySQL: ở chế độ chặt chẽ). Nhờ vậy, mọi giá trị trong một cột chắc chắn cùng một kiểu.
+
+SQLite làm ngược lại: kiểu thuộc về **từng giá trị**, không thuộc về cột. Mỗi giá trị được lưu theo một trong năm loại: `integer`, `real`, `text`, `blob` (dữ liệu nhị phân như ảnh) và `null`; đó là những gì `TYPEOF` trả về. Kiểu khai báo của cột chỉ quyết định SQLite **ưu tiên** đổi giá trị sang loại nào, dựa vào chữ có trong tên kiểu:
+
+| Tên kiểu chứa | SQLite ưu tiên | Ví dụ |
+|---|---|---|
+| `INT` | số nguyên | `INTEGER` |
+| `CHAR`, `TEXT` | chữ | `TEXT`, `VARCHAR(50)` |
+| `REAL`, `FLOA`, `DOUB` | số thực | `REAL` |
+| không chứa các chữ trên | số nếu đổi được, không thì giữ nguyên | `DECIMAL(10, 2)`, `DATE`, `BOOLEAN` |
+
+(Ngoại lệ: cột không ghi kiểu, hoặc kiểu chứa chữ `BLOB`, thì giữ nguyên mọi giá trị, không đổi gì.)
+
+Bảng này giải thích mọi điều lạ ở các ô phía trên. `DECIMAL(10, 2)` rơi vào hàng cuối của bảng: `64.90` đổi được thành số thực nên được lưu bằng số thực, mất độ chính xác. `DATE` cũng ở hàng cuối: `'2025-11-03'` không phải số nên giữ nguyên là chữ. `VARCHAR(10)` chứa `CHAR` nên ưu tiên chữ, còn con số 10 bị bỏ qua.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Chạy lại CREATE TABLE">
+Bấm Chạy lần thứ hai ở một ô đã tạo bảng sẽ báo `table purchases already exists`: bảng đã có từ lần chạy trước. Database không tự ghi đè bảng cũ. Trong ô thực hành, bấm Khôi phục trước khi chạy lại (Khôi phục đưa cả câu lệnh về bản gốc, nên chép phần bạn đã sửa ra trước). Bài 28 sẽ dạy cách xóa bảng.
+</Callout>
+
+<Callout type="warn" title="Dấu phẩy thừa hoặc thiếu trong danh sách cột">
+Dấu phẩy sau cột cuối (`country TEXT,` rồi đến `)`) làm SQLite báo `near ")": syntax error`. Thiếu dấu phẩy giữa hai cột còn khó thấy hơn: trên SQLite, `name TEXT country TEXT` **không** báo lỗi mà tạo một cột `name` có kiểu tên là `TEXT country TEXT`, và bảng chỉ còn hai cột. (Với kiểu có ngoặc như `VARCHAR(50)`, thiếu dấu phẩy lại báo lỗi ở tên cột kế tiếp: `name VARCHAR(50) country TEXT` cho `near "country": syntax error`.) Mỗi cột một dòng, dấu phẩy ở cuối dòng, giúp bạn nhìn ra cả hai lỗi.
+</Callout>
+
+<Callout type="warn" title="Tin rằng kiểu dữ liệu đã bảo vệ dữ liệu">
+Trên SQLite, khai báo `INTEGER`, `DATE` hay `VARCHAR(10)` **không** ngăn được chữ, ngày không có thật hay chuỗi quá dài. Bảng `STRICT` chặn được chữ vào cột số; độ dài chuỗi thì cần ràng buộc `CHECK` (bài 27); còn ngày không có thật thì SQLite không tự phát hiện, phải kiểm ở ứng dụng hoặc dùng PostgreSQL/MySQL. Và đừng chọn `DECIMAL` trên SQLite với hy vọng tiền được tính chính xác: hãy dùng số nguyên.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| Chữ vào cột `INTEGER` | nhận, lưu thành chữ | lỗi | lỗi (chế độ chặt chẽ) |
+| `VARCHAR(n)` kiểm độ dài | không | có | có (chế độ chặt chẽ) |
+| `DECIMAL` chính xác | không, lưu số thực | có | có |
+| `TEXT` dài tối đa | rất lớn (mặc định 1 tỷ byte) | khoảng 1 GB | khoảng 64 KB (dài hơn dùng `MEDIUMTEXT`, `LONGTEXT`) |
+| `REAL` | số thực 8 byte | số thực 4 byte, kém chính xác hơn (8 byte là `DOUBLE PRECISION`) | số thực 8 byte |
+| `DATE` | chữ dạng `YYYY-MM-DD`, không kiểm ngày | kiểu ngày thật | kiểu ngày thật |
+| Kiểu có cả ngày lẫn giờ | chữ, ghi thống nhất dạng `YYYY-MM-DD HH:MM:SS` | `TIMESTAMP` | `DATETIME` |
+| `BOOLEAN` | số 1 / 0 | kiểu thật, hiện `true` / `false` | số 1 / 0 (`TINYINT(1)`) |
+| Bảng kiểm kiểu chặt chẽ | thêm `STRICT` | luôn luôn | có (chế độ chặt chẽ, mặc định từ 5.7) |
+| Xem kiểu thật của một giá trị | `TYPEOF(…)` | `pg_typeof(…)` | không có hàm tương ứng |
+
+## Tóm tắt
+
+- `CREATE TABLE tên (cột kiểu, cột kiểu, …)` tạo bảng mới; cột cuối không có dấu phẩy. Bảng mới dùng ngay với `INSERT`, `SELECT`, `JOIN` như bảng có sẵn.
+- Kiểu thường dùng: `INTEGER`, `REAL`, `DECIMAL(p, s)`, `TEXT`, `VARCHAR(n)`, `DATE`, `BOOLEAN`.
+- SQLite coi kiểu khai báo là gợi ý: nhận chữ vào cột số, ngày không có thật, chuỗi quá dài; `TYPEOF` cho biết giá trị thật sự được lưu là loại gì. PostgreSQL và MySQL từ chối ngay khi ghi. SQLite có bảng `STRICT` để kiểm chặt.
+- Tiền lưu bằng số nguyên theo đơn vị nhỏ nhất, hoặc `DECIMAL` trên PostgreSQL/MySQL; không dùng `REAL`. Trên SQLite, `DECIMAL` vẫn là số thực.
+- Trên SQLite, ngày ghi đủ dạng `YYYY-MM-DD`. Lọc theo khoảng thời gian bằng `>= mốc_đầu AND < mốc_sau`, đúng cả với cột có giờ.
+
+## Bài tập
+
+<Exercise hint="Ba cột: mã và tên như bảng suppliers, phí là số nguyên đồng. TYPEOF(fee) cho biết bạn đã chọn kiểu đúng chưa.">
+Cửa hàng làm việc với các đơn vị giao hàng. Tạo bảng `shippers` gồm 3 cột: `id` (số nguyên), `name` (chữ), `fee` (phí giao mỗi đơn, đơn vị đồng). Thêm hai đơn vị: mã 1 là "Giao Nhanh Phố" phí 25000, mã 2 là "Xe Ôm Công Nghệ" phí 18000. Cuối cùng lấy 4 cột theo thứ tự: mã, tên, phí, và `TYPEOF(fee)`; sắp theo mã.
+
+```sql
+CREATE TABLE shippers (
+  id   INTEGER,
+  name TEXT,
+  fee  INTEGER
+);
+
+INSERT INTO shippers (id, name, fee)
+VALUES (1, 'Giao Nhanh Phố', 25000),
+       (2, 'Xe Ôm Công Nghệ', 18000);
+
+SELECT id,
+       name,
+       fee,
+       TYPEOF(fee) AS kieu_fee
+FROM shippers
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Đọc từng dòng trong ngoặc: dòng nào thiếu dấu phẩy ở cuối, dòng nào thừa?" starter={"CREATE TABLE coupons (\n  code       VARCHAR(20)\n  percent    INTEGER,\n  expires_on DATE,\n);\n\nINSERT INTO coupons (code, percent, expires_on)\nVALUES ('TET2026', 15, '2026-02-28');\n\nSELECT code,\n       percent,\n       expires_on\nFROM coupons;"}>
+Câu lệnh tạo bảng mã giảm giá `coupons` dưới đây báo lỗi. Sửa phần `CREATE TABLE` để bảng có đúng 3 cột `code`, `percent`, `expires_on`; giữ nguyên phần còn lại. Kết quả gồm 3 cột theo thứ tự: mã, phần trăm giảm, ngày hết hạn.
+
+```sql
+CREATE TABLE coupons (
+  code       VARCHAR(20),
+  percent    INTEGER,
+  expires_on DATE
+);
+
+INSERT INTO coupons (code, percent, expires_on)
+VALUES ('TET2026', 15, '2026-02-28');
+
+SELECT code,
+       percent,
+       expires_on
+FROM coupons;
+```
+</Exercise>
+
+<Exercise hint="Lưu giá bằng xu (số nguyên): 12.50 đô là 1250 xu. Tổng của cả bảng trên mỗi hàng là SUM(…) OVER () (bài 23); chỉ chia 100.0 ở bước hiển thị.">
+Hãng Nhật gửi báo giá ba món, tính bằng đô la Mỹ: ấm rót cổ ngỗng 32.40, cân điện tử 21.15, bộ lọc giấy 4.35. Tạo bảng `usd_quotes` gồm 2 cột: `item` (chữ) và `price_cent` (giá tính bằng **xu**, số nguyên). Thêm ba món, rồi lấy cả ba món, gồm 5 cột theo thứ tự: tên món, giá tính bằng xu, `TYPEOF` của giá, tổng giá cả ba món tính bằng xu, và tổng đó tính bằng đô la (tổng xu chia 100.0); sắp theo giá giảm dần.
+
+```sql
+CREATE TABLE usd_quotes (
+  item       TEXT,
+  price_cent INTEGER
+);
+
+INSERT INTO usd_quotes (item, price_cent)
+VALUES ('Ấm rót cổ ngỗng', 3240),
+       ('Cân điện tử', 2115),
+       ('Bộ lọc giấy', 435);
+
+SELECT item,
+       price_cent,
+       TYPEOF(price_cent) AS kieu,
+       SUM(price_cent) OVER () AS tong_xu,
+       SUM(price_cent) OVER () / 100.0 AS tong_usd
+FROM usd_quotes
+ORDER BY price_cent DESC;
+```
+</Exercise>
+
+<Exercise hint="BOOLEAN cho cột đúng/sai, DATE cho hai cột ngày. Cột cuối dùng CASE (bài 11), với ba điều kiện nối bằng AND.">
+Tạo bảng `promotions` (chương trình khuyến mãi) gồm 5 cột: `code` (chữ, tối đa 20 ký tự), `percent` (số nguyên), `starts_on` và `ends_on` (ngày), `is_active` (đúng/sai). Thêm 5 chương trình:
+
+- `HE2025`: giảm 10%, từ 2025-06-01 đến 2025-08-31, đang bật.
+- `THU2025`: giảm 12%, từ 2025-09-01 đến 2025-11-30, đang bật.
+- `SINHNHAT`: giảm 20%, từ 2025-11-15 đến 2025-11-25, đã tắt.
+- `BLACKFRIDAY`: giảm 25%, từ 2025-11-20 đến 2025-11-30, đang bật.
+- `TET2026`: giảm 15%, từ 2026-01-20 đến 2026-02-10, đang bật.
+
+Rồi lấy cả 5 chương trình, gồm 6 cột theo thứ tự: mã, phần trăm giảm, ngày bắt đầu, ngày kết thúc, `is_active`, và cột `con_hieu_luc` ghi `'có'` nếu chương trình **đang bật và còn hiệu lực vào ngày 2025-11-20** (tính cả ngày bắt đầu và ngày kết thúc), ngược lại ghi `'không'`; sắp theo mã.
+
+```sql
+CREATE TABLE promotions (
+  code      VARCHAR(20),
+  percent   INTEGER,
+  starts_on DATE,
+  ends_on   DATE,
+  is_active BOOLEAN
+);
+
+INSERT INTO promotions (code, percent, starts_on, ends_on, is_active)
+VALUES ('HE2025', 10, '2025-06-01', '2025-08-31', TRUE),
+       ('THU2025', 12, '2025-09-01', '2025-11-30', TRUE),
+       ('SINHNHAT', 20, '2025-11-15', '2025-11-25', FALSE),
+       ('BLACKFRIDAY', 25, '2025-11-20', '2025-11-30', TRUE),
+       ('TET2026', 15, '2026-01-20', '2026-02-10', TRUE);
+
+SELECT code,
+       percent,
+       starts_on,
+       ends_on,
+       is_active,
+       CASE
+         WHEN is_active = TRUE
+          AND starts_on <= '2025-11-20'
+          AND ends_on >= '2025-11-20' THEN 'có'
+         ELSE 'không'
+       END AS con_hieu_luc
+FROM promotions
+ORDER BY code;
+```
+</Exercise>
+
+<Exercise hint="Tạo bảng trước, rồi dùng INSERT … SELECT (bài 24) với JOIN và GROUP BY. Chỉ tính các đơn đã giao.">
+Cửa hàng muốn lưu một bảng tổng kết doanh thu theo danh mục. Tạo bảng `category_revenue` gồm 3 cột: `category` (chữ), `revenue` (doanh thu, đồng, số nguyên), `report_on` (ngày lập báo cáo). Đổ vào bảng doanh thu của từng danh mục, chỉ tính **các đơn đã giao** (doanh thu là tổng `quantity * unit_price`), với ngày lập báo cáo là 2025-11-30 cho mọi hàng. Cuối cùng lấy 4 cột theo thứ tự: danh mục, doanh thu, `TYPEOF` của doanh thu, ngày lập báo cáo; sắp theo doanh thu giảm dần.
+
+```sql
+CREATE TABLE category_revenue (
+  category  TEXT,
+  revenue   INTEGER,
+  report_on DATE
+);
+
+INSERT INTO category_revenue (category, revenue, report_on)
+SELECT p.category,
+       SUM(oi.quantity * oi.unit_price),
+       '2025-11-30'
+FROM order_items AS oi
+INNER JOIN orders AS o
+  ON o.id = oi.order_id
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.status = 'đã giao'
+GROUP BY p.category;
+
+SELECT category,
+       revenue,
+       TYPEOF(revenue) AS kieu,
+       report_on
+FROM category_revenue
+ORDER BY revenue DESC;
+```
+</Exercise>
+
+Bảng `suppliers` và `purchases` của bài này vẫn cho hai nhà cung cấp trùng mã, cho tên để NULL, cho giá nhập âm. Bài tiếp theo dùng **ràng buộc** để database tự chặn những dữ liệu sai đó.

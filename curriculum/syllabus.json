@@ -507,10 +507,15 @@
       "introduces": [
         "CREATE TABLE",
         "DATE",
-        "DECIMAL"
+        "DECIMAL",
+        "VARCHAR",
+        "BOOLEAN",
+        "TYPEOF",
+        "STRICT"
       ],
-      "status": "planned",
-      "notes": "INTEGER/TEXT/REAL đã được giới thiệu ở bài 10 như kiểu đích của CAST; bài này dạy chúng như kiểu của cột."
+      "status": "done",
+      "notes": "INTEGER/TEXT/REAL đã được giới thiệu ở bài 10 như kiểu đích của CAST; bài này dạy chúng như kiểu của cột.",
+      "recap": "Người học tạo bảng bằng CREATE TABLE tên (cột kiểu, …) (cột cuối không có dấu phẩy; chạy lại báo already exists) và chọn kiểu: INTEGER, REAL, DECIMAL(p, s), TEXT, VARCHAR(n), DATE, BOOLEAN (SQLite lưu TRUE/FALSE thành 1/0). Biết SQLite coi kiểu khai báo là gợi ý (type affinity): nhận chữ vào cột số, ngày 2025-02-30, chuỗi dài hơn VARCHAR(n); TYPEOF(…) cho biết kiểu thật của giá trị; bảng STRICT chỉ chặn sai kiểu; PostgreSQL/MySQL từ chối khi ghi. Tiền lưu bằng số nguyên theo đơn vị nhỏ nhất (đồng, xu) hoặc DECIMAL trên PostgreSQL/MySQL, không dùng REAL (87.80000000000001; DECIMAL trên SQLite vẫn là số thực; REAL của PostgreSQL chỉ 4 byte). Ngày trên SQLite là chữ, phải ghi đủ YYYY-MM-DD; cột có giờ (TIMESTAMP/DATETIME, SQLite lưu chữ) lọc bằng >= A AND < B vì BETWEEN … AND ngày cuối bỏ sót giờ trong ngày cuối."
     },
     {
       "id": "basics/27-rang-buoc",
@@ -531,8 +536,9 @@
         "REFERENCES",
         "CASCADE"
       ],
-      "status": "planned",
-      "notes": "Ràng buộc NOT NULL được dạy ở đây nhưng không theo dõi như từ khóa riêng (trùng chữ với IS NOT NULL của bài 7). Bài 15 đã hẹn: (1) SQLite mặc định không kiểm tra khóa ngoại, cần PRAGMA foreign_keys = ON (ô thực hành đã bật sẵn trong sqlite.worker.ts); (2) SQLite cho phép NULL trong khóa chính không phải INTEGER PRIMARY KEY nếu không khai báo NOT NULL (lỗi cũ giữ để tương thích)."
+      "status": "done",
+      "notes": "Ràng buộc NOT NULL được dạy ở đây nhưng không theo dõi như từ khóa riêng (trùng chữ với IS NOT NULL của bài 7). Bài 15 đã hẹn: (1) SQLite mặc định không kiểm tra khóa ngoại, cần PRAGMA foreign_keys = ON (ô thực hành đã bật sẵn trong sqlite.worker.ts); (2) SQLite cho phép NULL trong khóa chính không phải INTEGER PRIMARY KEY nếu không khai báo NOT NULL (lỗi cũ giữ để tương thích).",
+      "recap": "Người học khai báo ràng buộc trong CREATE TABLE: NOT NULL; DEFAULT (chỉ dùng khi INSERT bỏ qua cột, NULL ghi rõ vẫn là NULL); PRIMARY KEY (không trùng, không NULL, một khóa mỗi bảng, khóa ghép PRIMARY KEY (a, b) là mục riêng sau các cột); UNIQUE (cho nhiều NULL); CHECK (điều kiện cột hoặc nhiều cột; cho qua khi điều kiện ra NULL; CHECK TYPEOF/LENGTH vá chỗ dễ dãi của SQLite); khóa ngoại bằng REFERENCES bảng (cột) hoặc FOREIGN KEY (cột) REFERENCES …, trỏ tới khóa chính hoặc cột UNIQUE, bảng cha tạo trước. Biết ON DELETE: mặc định chặn, CASCADE xóa theo, SET NULL (cột phải cho NULL); mỗi khóa ngoại có hành vi riêng. Bẫy SQLite: mặc định không kiểm khóa ngoại (PRAGMA foreign_keys = ON, ô thực hành đã bật), khóa chính không phải INTEGER PRIMARY KEY nhận NULL nếu thiếu NOT NULL, INTEGER PRIMARY KEY tự cấp mã. PK/UNIQUE có index tự động, cột khóa ngoại thì không (trừ MySQL)."
     },
     {
       "id": "basics/28-alter-drop",
@@ -551,7 +557,8 @@
         "DROP TABLE",
         "IF EXISTS"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học sửa cấu trúc bảng đang có dữ liệu bằng ALTER TABLE: ADD COLUMN (hàng cũ nhận mặc định, NULL nếu không có DEFAULT; cột NOT NULL mới cần DEFAULT trên SQLite/PostgreSQL; SQLite không thêm được cột UNIQUE/PRIMARY KEY), RENAME COLUMN cũ TO mới và RENAME TO tên_mới (khóa ngoại đi theo, câu truy vấn viết sẵn thì hỏng), DROP COLUMN (SQLite 3.35+, không với cột UNIQUE/khóa chính). Phân biệt DROP TABLE (xóa cả bảng) với DELETE (xóa hàng); DROP TABLE IF EXISTS để chạy lại được; bảng cha bị khóa ngoại trỏ tới: PostgreSQL/MySQL chặn theo cấu trúc, SQLite chặn khi còn hàng con (nếu bật kiểm tra). SQLite không đổi kiểu/thêm ràng buộc cho cột có sẵn: dựng lại bảng (CREATE mới, INSERT … SELECT, DROP, RENAME TO). Biết thao tác chỉ sửa mô tả bảng thì nhanh, còn đọc/viết lại cả bảng thì chậm theo số hàng và khóa bảng (lock), cần lên kế hoạch trên bảng lớn."
     },
     {
       "id": "basics/29-chuan-hoa",
@@ -564,7 +571,8 @@
         "Biết khi nào phi chuẩn hóa có chủ đích là hợp lý"
       ],
       "introduces": [],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học nhận ra ba rắc rối của dữ liệu trùng lặp (khi sửa: bản chép lệch nhau; khi xóa: mất thông tin không định xóa; khi thêm: không có chỗ ghi) qua dataset sales-sheet (sổ bán hàng phẳng). Biết 1NF (mỗi ô một giá trị, có khóa), 2NF (cột không thuộc khóa cần toàn bộ khóa), 3NF (không phụ thuộc bắc cầu qua cột thường), và tách bảng bằng câu hỏi \"cần biết gì để xác định cột này\", chuyển dữ liệu bằng INSERT … SELECT DISTINCT (khóa chính lộ ra dữ liệu lệch), ghép mã mới bằng JOIN theo tên; dùng mã tự cấp làm khóa, không dùng tên. Kết quả chính là cấu trúc shop. unit_price (giá lúc bán) không phải trùng lặp; phi chuẩn hóa có chủ đích (lưu sẵn orders.total) chỉ hợp lý khi đo được lợi ích và có cách giữ khớp, nếu không sẽ lệch."
     },
     {
       "id": "basics/30-transaction",
@@ -582,7 +590,8 @@
         "ROLLBACK",
         "TRANSACTION"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học biết mỗi câu lệnh tự là một transaction (tự chốt, autocommit) nên lỗi ở câu sau để lại dữ liệu nửa vời (đơn 21 có món nhưng kho không bị trừ), và gom nhiều câu bằng BEGIN [TRANSACTION] … COMMIT (chốt) hoặc ROLLBACK (hủy mọi thay đổi từ BEGIN, kể cả DROP TABLE trên SQLite/PostgreSQL; MySQL tự chốt trước lệnh đổi cấu trúc). Nắm bẫy: trên SQLite/MySQL câu vi phạm ràng buộc chỉ hủy chính nó, transaction vẫn mở (phải tự ROLLBACK; BEGIN lần nữa báo cannot start a transaction within a transaction), PostgreSQL đưa transaction vào trạng thái hỏng và COMMIT thành hủy. Hiểu ACID qua ví dụ đặt hàng (cô lập học sâu ở lộ trình PostgreSQL/MySQL); COMMIT chờ ghi chắc xuống đĩa (rollback journal của SQLite, WAL + nhiều phiên bản của PostgreSQL) nên gom nhiều INSERT vào một transaction nhanh hơn; giữ transaction ngắn, quên COMMIT thì mất thay đổi khi đóng kết nối."
     },
     {
       "id": "basics/31-index",
@@ -600,8 +609,9 @@
         "EXPLAIN",
         "QUERY PLAN"
       ],
-      "status": "planned",
-      "notes": "Cần dataset lớn hơn (vài chục nghìn hàng sinh bằng truy vấn đệ quy hoặc script) để thấy khác biệt."
+      "status": "done",
+      "notes": "Cần dataset lớn hơn (vài chục nghìn hàng sinh bằng truy vấn đệ quy hoặc script) để thấy khác biệt.",
+      "recap": "Người học hiểu index (chỉ mục) là bản sao có sắp xếp của vài cột (như phần tra cứu cuối sách, cây B-tree), tạo bằng CREATE INDEX tên ON bảng (cột, …) (quy ước idx_bảng_cột), database tự quyết định dùng. Đọc EXPLAIN QUERY PLAN: SCAN (đọc hết) và SEARCH … USING INDEX (tìm thẳng), COVERING INDEX, cùng kế hoạch của JOIN (tra khóa chính), GROUP BY (USE TEMP B-TREE), EXISTS (AUTOMATIC INDEX tạm). Index không được dùng khi bọc cột trong hàm (viết lại thành khoảng >= A AND < B), với LIKE trên SQLite, hoặc thiếu cột đầu của index nhiều cột (cột so sánh bằng trước, cột khoảng sau). Cái giá: tốn chỗ (PRAGMA page_count: +80% với hai index trên shop-big) và ghi chậm; tạo cho cột lọc ít hàng, cột khóa ngoại/JOIN, cột ORDER BY/GROUP BY; khóa chính và UNIQUE đã có sẵn. Dataset shop-big (200000 đơn, chỉ SQLite)."
     },
     {
       "id": "basics/32-view",
@@ -617,7 +627,8 @@
         "CREATE VIEW",
         "VIEW"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học lưu một câu truy vấn thành view bằng CREATE VIEW tên AS SELECT … (mỗi cột tính toán cần bí danh; cột view đặt tiếng Anh snake_case) và dùng nó như bảng trong SELECT, WHERE, JOIN, kể cả trong định nghĩa view khác. Hiểu view không lưu dữ liệu: mỗi lần đọc chạy lại câu gốc nên không bao giờ lệch (khác orders.total lưu sẵn ở bài 29); database thay view bằng câu gốc và đẩy điều kiện vào trong (EXPLAIN QUERY PLAN: CO-ROUTINE). Dùng view để đặt một định nghĩa ở một chỗ và giới hạn cột được xem (phân quyền thật cần PostgreSQL/MySQL). Biết SQLite không ghi được qua view (ghi vào bảng gốc), PostgreSQL/MySQL cho ghi qua view đơn giản; DROP VIEW chỉ xóa định nghĩa, sửa view trên SQLite là DROP rồi CREATE lại; PostgreSQL chặn xóa bảng view đang dùng, SQLite/MySQL thì không (view hỏng khi đọc); materialized view ở lộ trình PostgreSQL."
     },
     {
       "id": "basics/33-du-an-bao-cao",
@@ -630,7 +641,9 @@
         "Tự kiểm tra kết quả bằng cách đối chiếu nhiều cách viết"
       ],
       "introduces": [],
-      "status": "planned"
+      "status": "done",
+      "kind": "project",
+      "recap": "Người học tự làm báo cáo bán hàng 10 câu trên shop: đọc kỹ câu hỏi (trạng thái đơn, mốc thời gian, có gồm hàng không có cặp), xác định bảng/cột (tiền từ unit_price), viết từng bước bằng CTE, kết hợp JOIN, GROUP BY, STRFTIME, window function (lũy kế, tỷ trọng OVER (), RANK theo PARTITION BY), NOT EXISTS, truy vấn con trên CTE, LEFT JOIN CTE + COALESCE. Biết tự kiểm tra bằng cách tính một con số qua nhiều đường (4437000 từ 12 đơn đã giao) và đối chiếu tổng con với tổng chung; nhận ra bẫy COUNT(*) sau JOIN, dùng products.price thay giá lúc bán, điều kiện ở ON của bảng thứ ba."
     },
     {
       "id": "postgres/01-gioi-thieu",
@@ -661,15 +674,14 @@
       ],
       "introduces": [
         "NUMERIC",
-        "VARCHAR",
-        "BOOLEAN",
         "TIMESTAMP",
         "TIMESTAMPTZ",
         "INTERVAL",
         "BIGINT",
         "::"
       ],
-      "status": "planned"
+      "status": "planned",
+      "notes": "VARCHAR(n), BOOLEAN, DECIMAL, DATE đã giới thiệu ở basics/26 (SQLite không kiểm độ dài VARCHAR, BOOLEAN là 1/0, DECIMAL vẫn lưu số thực; PostgreSQL kiểm chặt). Bài này đi sâu: NUMERIC, TIMESTAMP/TIMESTAMPTZ, INTERVAL, BIGINT, ép kiểu ::."
     },
     {
       "id": "postgres/03-identity-uuid",

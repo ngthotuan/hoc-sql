@@ -142,3 +142,10 @@ Các lỗi dưới đây đã bị reviewer bắt ở những bài trước. Ki�
 - **Hàm tổng hợp được tính ở bước gộp** (GROUP BY, hoặc cả bảng là một nhóm), sau WHERE và trước HAVING; `SELECT` chỉ chọn cột và đặt bí danh. Đừng viết "SELECT tính hàm tổng hợp": mâu thuẫn với việc HAVING (chạy trước SELECT) dùng được hàm tổng hợp.
 - **Đề bài tập phải tính tới mọi trạng thái trong dữ liệu.** "Cửa hàng nhận bao nhiêu đơn" mơ hồ khi có đơn đã hủy; ghi rõ "tính mọi trạng thái" hoặc lọc trạng thái cụ thể.
 - **SQLite có cấu hình riêng trong ô thực hành** (`PRAGMA foreign_keys = ON` trong `sqlite.worker.ts`). Khi mô tả hành vi mà cấu hình này ảnh hưởng, nói rõ SQLite mặc định làm gì.
+- **Ô `expect="error"` chỉ hiện thông báo lỗi**, không hiện bảng kết quả của các câu chạy trước câu lỗi. Đừng viết "câu SELECT đầu ra 0" cho một ô có lỗi ở cuối; tách thành hai ô (một ô thường, một ô lỗi).
+- **Bài tập tạo bảng rồi lọc**: SELECT cuối phải lộ mọi giá trị đã nhập. Thay vì lọc bớt hàng, liệt kê mọi hàng kèm một cột `CASE` ghi kết quả của điều kiện; cột kiểu dữ liệu có thể kiểm bằng `TYPEOF(…)`.
+- **Trình chấm chỉ so dữ liệu, không kiểm cấu trúc bảng** (ràng buộc, tên cột). Với bài tập về ràng buộc, chọn tình huống mà thiếu ràng buộc thì ra kết quả khác hoặc báo lỗi (`ON DELETE CASCADE`, `SET NULL`, `DEFAULT`); phần còn lại, gợi ý người học tự kiểm (thêm một hàng vi phạm, rồi xóa câu đó trước khi chấm).
+- **Dữ liệu ví dụ tự tạo không được mâu thuẫn với `shop`**: đừng gán ngày giao bịa cho mã đơn thật. Dùng mã riêng và nói rõ là dữ liệu ví dụ.
+- **Khẳng định về kiểu dữ liệu phải đúng với từng engine**: `REAL` của PostgreSQL là 4 byte (kém `REAL` 8 byte của SQLite); `TEXT` của MySQL tối đa 64 KB; `STRICT` của SQLite chỉ chặn sai kiểu, không kiểm ngày hay độ dài.
+- **Hành vi khóa ngoại khác nhau theo engine**: PostgreSQL/MySQL chặn `DROP TABLE` bảng cha theo cấu trúc; SQLite (khi bật kiểm tra) chỉ chặn khi còn hàng trỏ tới, và mặc định không chặn gì. MySQL tự tạo index cho cột khóa ngoại, SQLite/PostgreSQL thì không.
+- **Tên hàm viết hoa** trong khối SQL (`TYPEOF`, `LENGTH`), như mọi từ khóa.

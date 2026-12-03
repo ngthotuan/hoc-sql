@@ -47,3 +47,30 @@ joined_on
 | Ngày | Khách đăng ký 2024-02-11 → 2025-10-02; đơn 2025-03-02 → 2025-11-16 | So sánh ngày, hàm ngày |
 
 Cập nhật bảng trên khi một bài phát hiện thêm tình huống hữu ích.
+
+## `sales-sheet`: sổ bán hàng phẳng (trước khi dùng database)
+
+Dùng cho: `basics/29-chuan-hoa`. Chép lại các đơn 1, 2, 3, 5, 6, 7, 8 của `shop` theo cách ghi sổ cũ.
+
+- `sheet_raw` (7 hàng): mỗi đơn một hàng, các món gom vào một ô chữ `items` (`Cà phê phin nhôm x1, Cà phê Robusta 500g x2`). Vi phạm 1NF.
+- `sales_sheet` (13 hàng): mỗi món của mỗi đơn một hàng; ngày đặt, tên khách, số điện thoại, thành phố, danh mục chép lại trên từng hàng. Khóa tự nhiên (`order_no`, `product`).
+
+| Tình huống | Dữ liệu |
+|---|---|
+| Rắc rối khi sửa | Nguyễn Thu Hà: đơn 1 ghi `0912345678`, đơn 3 ghi `0912345687` (gõ đảo hai số cuối) |
+| Rắc rối khi xóa | Võ Thanh Tâm (Cần Thơ) chỉ có đơn 8 (1 món) |
+| Phụ thuộc một phần khóa | `category` theo `product`; `ordered_on`, `customer`… theo `order_no` |
+| Số liệu | 5 khách, 7 đơn, 9 sản phẩm; Bánh đậu xanh 7 hộp, Robusta 6 gói; doanh thu Cà phê 1145000, Bánh 535000, Dụng cụ 527000, Trà 140000 |
+
+## `shop-big`: bảng đơn hàng lớn (chỉ SQLite)
+
+Dùng cho: `basics/31-index`. Một bảng `orders_big (id, customer_id, ordered_on, status, total)` gồm 200000 đơn sinh bằng công thức (không ngẫu nhiên), dùng `date()` và `||` của SQLite nên **không chạy trên PostgreSQL**. Không có khóa ngoại tới `shop`.
+
+| Tình huống | Dữ liệu |
+|---|---|
+| Khách | 20000 khách (`customer_id` 1–20000), mỗi khách đúng 10 đơn; trạng thái thay đổi giữa các đơn của cùng một khách |
+| Ngày | 1036 ngày khác nhau, 2023-01-01 → 2025-11-01; tháng 3/2024 có 5985 đơn; năm 2024 có 70657 đơn |
+| Trạng thái | 85% `đã giao`, 5% mỗi loại `đã hủy`, `chờ xác nhận`, `đang giao` |
+| Khách 4242 | 10 đơn từ 2023-03-19 tới 2025-10-18, có đơn đã hủy (36639), đang giao (76639), chờ xác nhận (56639) |
+| Kích thước | 1798 trang (4096 byte); index `customer_id` +532 trang, index `ordered_on` +928 trang |
+| `total` | 50000–999000, bước 1000; `total = 931000` có 210 đơn |

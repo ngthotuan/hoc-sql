@@ -1,0 +1,334 @@
+---
+title: Index và tốc độ truy vấn
+description: Hiểu index như phần tra cứu ở cuối cuốn sách, tạo index với CREATE INDEX, dùng EXPLAIN QUERY PLAN để xem database có dùng nó không (cả với JOIN, GROUP BY, EXISTS), và biết cái giá của index.
+order: 31
+---
+
+Bảng (table) `orders` của cửa hàng chỉ có 20 đơn. Database đọc hết 20 hàng (row) để tìm đơn của một khách thì chẳng tốn gì. Nhưng một cửa hàng chạy vài năm có thể có hàng trăm nghìn, rồi hàng triệu đơn. Lúc đó, câu truy vấn (query) "lấy các đơn của khách 4242" mà phải đọc hết từng đơn sẽ chậm dần theo số đơn.
+
+Bài này giới thiệu **index** (chỉ mục): một cấu trúc phụ giúp database tìm hàng cần thiết mà không phải đọc cả bảng. Phần lớn ô thực hành dùng dataset (dữ liệu mẫu) `shop-big`, có một bảng `orders_big` gồm **200000 đơn** của 20000 khách (mỗi khách đúng 10 đơn), đặt từ 2023-01-01 tới 2025-11-01, 85% đã giao. Dataset này được sinh ra mỗi khi ô khởi động, nên lần bấm Chạy đầu tiên sẽ lâu hơn một chút.
+
+## Index giống phần tra cứu ở cuối cuốn sách
+
+Muốn tìm mọi trang nói về "khóa ngoại" trong một cuốn sách 500 trang, bạn có hai cách: lật từng trang từ đầu tới cuối, hoặc mở phần tra cứu ở cuối sách, nơi các thuật ngữ được xếp theo thứ tự chữ cái, mỗi thuật ngữ kèm số trang. Tìm "khóa ngoại" trong danh sách đã sắp xếp rất nhanh, rồi lật thẳng tới các trang đó. (Tên tiếng Anh của phần tra cứu này chính là index.)
+
+Database cũng vậy:
+
+- Không có index, database phải **đọc cả bảng** (full table scan): xét từng hàng một, giữ hàng thỏa `WHERE`.
+- Có index trên cột (column) `customer_id`, database có sẵn một danh sách **đã sắp xếp** theo `customer_id`, mỗi mục kèm "địa chỉ" của hàng tương ứng. Nó tìm số 4242 trong danh sách đó, rồi đi thẳng tới đúng 10 hàng cần lấy.
+
+Như phần tra cứu, index là một bản sao **có sắp xếp** của một vài cột, tách riêng khỏi dữ liệu chính.
+
+## EXPLAIN QUERY PLAN: database định làm gì
+
+Trước khi chạy một câu truy vấn, database lập **kế hoạch thực thi** (execution plan): đọc bảng nào trước, có dùng index không. `EXPLAIN QUERY PLAN` đặt trước câu truy vấn cho bạn xem kế hoạch đó, thay vì chạy câu truy vấn. Đây là một câu lệnh (statement) như mọi câu khác:
+
+<Playground dataset="shop-big">
+```sql
+EXPLAIN QUERY PLAN
+SELECT id, ordered_on
+FROM orders_big
+WHERE customer_id = 4242;
+
+SELECT COUNT(*) AS so_don
+FROM orders_big
+WHERE customer_id = 4242;
+```
+</Playground>
+
+Bảng đầu là kế hoạch, có một hàng; cột quan trọng là `detail`: `SCAN orders_big`. **SCAN** nghĩa là đọc cả bảng, từ hàng đầu tới hàng cuối. Ba cột còn lại (`id`, `parent`, `notused`) là các con số nội bộ của SQLite, thay đổi theo cách viết câu lệnh; khi đọc kế hoạch, bạn chỉ cần nhìn `detail`.
+
+Bảng sau chạy thật câu truy vấn: khách 4242 có 10 đơn. Bảng `orders_big` chưa có index nào trên `customer_id`, nên để tìm 10 đơn đó, database phải xét đủ 200000 hàng. Ghi nhớ thời gian chạy hiện cạnh kết quả; phần sau sẽ so sánh.
+
+## CREATE INDEX: tạo index
+
+<Playground dataset="shop-big">
+```sql
+CREATE INDEX idx_orders_big_customer_id
+ON orders_big (customer_id);
+
+EXPLAIN QUERY PLAN
+SELECT id, ordered_on
+FROM orders_big
+WHERE customer_id = 4242;
+
+SELECT id,
+       ordered_on,
+       status,
+       total
+FROM orders_big
+WHERE customer_id = 4242
+ORDER BY ordered_on;
+```
+</Playground>
+
+`CREATE INDEX tên ON bảng (cột)` tạo index trên cột `customer_id`. Tên index do bạn đặt; quy ước thường gặp là `idx_<bảng>_<cột>`, để nhìn tên là biết index thuộc bảng nào, trên cột nào.
+
+Bảng đầu là kế hoạch mới: `SEARCH orders_big USING INDEX idx_orders_big_customer_id (customer_id=?)`. **SEARCH** nghĩa là tìm thẳng tới các hàng cần thiết, nhờ index vừa tạo; `(customer_id=?)` cho biết index được dùng cho điều kiện (condition) nào. Bảng sau là kết quả (result set) thật: 10 đơn của khách 4242, đơn sớm nhất ngày 2023-03-19, muộn nhất ngày 2025-10-18, có cả đơn đã hủy và đơn đang giao.
+
+Thời gian hiện cạnh kết quả là thời gian của **cả ô**, gồm cả câu `CREATE INDEX`. Câu đó tốn thời gian hơn hẳn: nó phải đọc cả bảng một lần và sắp xếp 200000 giá trị. Tạo index là trả trước một lần, để mọi lần tìm sau đều nhanh.
+
+<Callout type="try">
+Sau khi chạy ô trên một lần (không bấm Khôi phục), xóa câu `CREATE INDEX` và câu `EXPLAIN QUERY PLAN`, chỉ để lại câu `SELECT` cuối, rồi chạy lại. Index vẫn còn trong database của ô, nên lần này thời gian chỉ là của câu `SELECT`: thường hiện `<1 ms`, trong khi câu đếm ở ô trước mất vài ms, vì database chỉ đọc vài chục mục thay vì 200000 hàng. (Bấm Chạy lại nguyên ô thì báo `index idx_orders_big_customer_id already exists`; gặp lỗi đó thì bấm Khôi phục.)
+</Callout>
+
+Index được database **tự dùng**: bạn không phải sửa câu truy vấn để "gọi" index. Database tự quyết định có dùng hay không, và `EXPLAIN QUERY PLAN` là cách để biết nó quyết định gì.
+
+## Khi nào index không được dùng
+
+Có index không có nghĩa là mọi câu truy vấn trên cột đó đều nhanh. Index là danh sách sắp xếp theo **giá trị gốc của cột**; database chỉ dùng được nó khi điều kiện so sánh trực tiếp với giá trị đó.
+
+<Playground dataset="shop-big">
+```sql
+CREATE INDEX idx_orders_big_ordered_on
+ON orders_big (ordered_on);
+
+-- Cách 1: bọc cột trong hàm
+EXPLAIN QUERY PLAN
+SELECT COUNT(*) AS so_don
+FROM orders_big
+WHERE STRFTIME('%Y-%m', ordered_on) = '2024-03';
+
+-- Cách 2: so sánh trực tiếp với một khoảng
+EXPLAIN QUERY PLAN
+SELECT COUNT(*) AS so_don
+FROM orders_big
+WHERE ordered_on >= '2024-03-01'
+  AND ordered_on < '2024-04-01';
+
+SELECT COUNT(*) AS so_don
+FROM orders_big
+WHERE ordered_on >= '2024-03-01'
+  AND ordered_on < '2024-04-01';
+```
+</Playground>
+
+Hai cách đều đếm các đơn tháng 3 năm 2024 (bài 10 đã dạy `STRFTIME`), và đều ra 5985 đơn. Nhưng kế hoạch khác nhau:
+
+- Cách 1: `SCAN orders_big USING COVERING INDEX idx_orders_big_ordered_on`. Vẫn là **SCAN**: database đọc hết 200000 mục của index, tính `STRFTIME` cho từng mục rồi so sánh. Index được sắp theo `ordered_on`, không theo `STRFTIME('%Y-%m', ordered_on)`, nên không nhảy thẳng tới tháng 3 được. Chữ **COVERING INDEX** nghĩa là index chứa đủ mọi cột câu truy vấn cần (ở đây chỉ cần `ordered_on` để đếm), nên database đọc index, nhỏ hơn bảng, mà không cần đọc bảng chính chút nào.
+- Cách 2: `SEARCH … (ordered_on>? AND ordered_on<?)`. Database nhảy tới mục `2024-03-01` trong danh sách đã sắp xếp, đọc lần lượt tới trước `2024-04-01` thì dừng.
+
+Quy tắc: **đừng bọc cột có index trong hàm** ở `WHERE`. Viết lại điều kiện thành so sánh trực tiếp với cột, thường là một khoảng `>= A AND < B` như bài 5 và bài 26 đã dạy.
+
+`LIKE` cũng cần cẩn thận. Trên SQLite, `LIKE` mặc định không phân biệt hoa thường (bài 6), trong khi index thường sắp theo đúng từng ký tự, nên `name LIKE 'Cà%'` không dùng được index thường trên `name`; `LIKE '%Robusta%'` (ký tự đại diện ở đầu) thì không database nào dùng index được, vì không biết chuỗi bắt đầu bằng gì. PostgreSQL dùng được index cho `LIKE 'Cà%'` nếu index được tạo riêng cho việc này (lộ trình PostgreSQL sẽ nói kỹ).
+
+### Index nhiều cột
+
+Index có thể gồm nhiều cột: `CREATE INDEX … ON orders_big (customer_id, status)` sắp theo `customer_id` trước, rồi trong cùng một khách mới sắp theo `status`, như danh bạ sắp theo họ rồi mới theo tên.
+
+<Playground dataset="shop-big">
+```sql
+CREATE INDEX idx_orders_big_customer_status
+ON orders_big (customer_id, status);
+
+EXPLAIN QUERY PLAN
+SELECT id
+FROM orders_big
+WHERE customer_id = 4242
+  AND status = 'đã giao';
+
+EXPLAIN QUERY PLAN
+SELECT id
+FROM orders_big
+WHERE status = 'đã hủy';
+```
+</Playground>
+
+Câu đầu lọc cả hai cột theo đúng thứ tự của index: `SEARCH … (customer_id=? AND status=?)`, tìm thẳng tới đúng nhóm "khách 4242, đã giao". Câu sau chỉ lọc `status`: kế hoạch là `SCAN orders_big USING COVERING INDEX idx_orders_big_customer_status`, đọc hết. Trong danh bạ sắp theo họ rồi tên, tìm mọi người tên "Hà" mà không biết họ thì vẫn phải lật hết. Index nhiều cột chỉ giúp được khi điều kiện có **cột đầu tiên** của index.
+
+Còn một quy tắc nữa về thứ tự: database tìm được theo các cột của index lần lượt từ trái sang, **cho tới cột đầu tiên so sánh theo khoảng** (`>`, `<`, `BETWEEN`); các cột sau cột đó không còn dùng để tìm được. Vì vậy, cột so sánh bằng (`=`) đặt trước, cột so sánh khoảng đặt sau.
+
+## Đọc kế hoạch của JOIN, GROUP BY và EXISTS
+
+Các bài 13, 16, 17, 18 và 20 đã hẹn cho bạn xem database thật sự thực hiện phép nối, gom nhóm và `EXISTS` ra sao. Ô dưới đây dùng dataset `shop` của cửa hàng:
+
+<Playground>
+```sql
+EXPLAIN QUERY PLAN
+SELECT c.name, o.id
+FROM orders AS o
+INNER JOIN customers AS c
+  ON c.id = o.customer_id
+WHERE o.status = 'đã hủy';
+
+EXPLAIN QUERY PLAN
+SELECT city,
+       COUNT(*) AS so_khach
+FROM customers
+GROUP BY city;
+
+EXPLAIN QUERY PLAN
+SELECT c.name
+FROM customers AS c
+WHERE EXISTS (
+  SELECT 1
+  FROM orders AS o
+  WHERE o.customer_id = c.id
+    AND o.status = 'đã hủy'
+);
+```
+</Playground>
+
+Ba kế hoạch:
+
+- **JOIN**: `SCAN o` rồi `SEARCH c USING INTEGER PRIMARY KEY (rowid=?)`. SQLite đọc lần lượt từng đơn, và với mỗi đơn, tra thẳng khóa chính (primary key) `customers.id` để lấy đúng một khách. Đây là cách "tra thẳng khóa chính" bài 16 đã kể; `LEFT JOIN` (bài 17) chạy giống hệt, chỉ thêm bước điền NULL khi tra không ra. Bài 18 nói database tự chọn thứ tự nối: ở đây nó chọn đọc `orders` trước, vì bên kia tra được bằng khóa chính.
+- **GROUP BY**: `SCAN customers` rồi `USE TEMP B-TREE FOR GROUP BY`. Không có index trên `city`, SQLite dựng tạm một cấu trúc sắp xếp theo `city` (cách "sắp xếp để những hàng cùng nhóm nằm cạnh nhau" của bài 13), rồi đếm từng nhóm. Nếu có index trên `city`, danh sách đã sắp sẵn, và bước dựng tạm này biến mất.
+- **EXISTS**: `SCAN c`, rồi `SEARCH o EXISTS USING AUTOMATIC PARTIAL COVERING INDEX (customer_id=? AND status=?)`. **AUTOMATIC INDEX** là index SQLite tự dựng **tạm thời** cho riêng câu truy vấn này, vì thấy rằng dựng nó rồi tra còn nhanh hơn chạy lại truy vấn con (subquery) cho từng khách (bài 20 đã nhắc tới index tạm này). Hàng `BLOOM FILTER` là một bộ lọc nhanh đi kèm, giúp loại sớm những khách chắc chắn không có đơn hủy. Index tạm bị bỏ đi khi câu truy vấn kết thúc; nếu một câu như vậy chạy thường xuyên, hãy tự tạo index thật.
+
+## Cái giá của index
+
+Index không miễn phí:
+
+<Playground dataset="shop-big">
+```sql
+PRAGMA page_count;
+
+CREATE INDEX idx_orders_big_customer_id
+ON orders_big (customer_id);
+
+PRAGMA page_count;
+
+CREATE INDEX idx_orders_big_ordered_on
+ON orders_big (ordered_on);
+
+PRAGMA page_count;
+```
+</Playground>
+
+`PRAGMA page_count` là một lệnh riêng của SQLite, cho biết database đang chiếm bao nhiêu trang (mỗi trang 4096 byte). Ban đầu là 1798 trang, khoảng 7 MB. Index trên `customer_id` thêm 532 trang (lên 2330), index trên `ordered_on` thêm 928 trang nữa (lên 3258, vì ngày lưu bằng chữ dài hơn số). Hai index làm database nặng thêm khoảng 80%.
+
+Cái giá thứ hai lớn hơn: **ghi chậm hơn**. Mỗi `INSERT` vào `orders_big` phải thêm mục vào mọi index của bảng, ở đúng vị trí trong danh sách sắp xếp. `UPDATE` cột có index phải chuyển mục trong index. `DELETE` phải xóa mục khỏi index. Bảng có 5 index thì mỗi lần thêm một đơn là 6 chỗ phải ghi.
+
+Vì vậy, không tạo index cho mọi cột. Tạo index cho những cột:
+
+- thường xuất hiện trong `WHERE` và lọc ra **ít** hàng (như `customer_id`: 10 trên 200000). Tác dụng phụ thuộc giá trị được lọc: index trên `status` giúp được câu lọc `'đã hủy'` (5% bảng), nhưng gần như vô ích với câu lọc `'đã giao'` (85% bảng), vì đằng nào cũng phải đọc gần hết bảng;
+- dùng để nối bảng (`JOIN … ON`), đặc biệt là cột khóa ngoại (foreign key) (bài 27: SQLite và PostgreSQL không tự tạo index cho khóa ngoại);
+- thường dùng trong `ORDER BY` hay `GROUP BY` trên bảng lớn.
+
+Khóa chính và cột `UNIQUE` thì đã có index sẵn (bài 27), không cần tạo thêm.
+
+## Bên trong database: cây B-tree
+
+Index trong SQLite, PostgreSQL và MySQL thường được tổ chức thành một **B-tree** (cây cân bằng): các giá trị được sắp xếp và chia thành nhiều tầng, như một cuốn danh bạ có trang "A–D, E–K, L–Z", mỗi trang con lại chia nhỏ hơn nữa, tới trang cuối chứa từng giá trị kèm địa chỉ hàng.
+
+- Tìm một giá trị chỉ cần đi từ gốc xuống lá, mỗi tầng một trang. Với 200000 mục, cây chỉ có khoảng 3 tầng; với 200 triệu mục, khoảng 4–5 tầng. Bảng lớn gấp nghìn lần mà số bước tìm chỉ thêm một hai bước.
+- Vì các giá trị nằm theo thứ tự, tìm một khoảng (`>= A AND < B`) là tìm điểm đầu rồi đọc liên tiếp cho tới điểm cuối.
+- Khi thêm giá trị, cây phải chèn vào đúng chỗ, đôi khi tách một trang đầy làm hai. Đó là phần việc làm `INSERT` chậm đi.
+
+Trong SQLite, chính bảng cũng là một B-tree sắp theo `rowid` (với `INTEGER PRIMARY KEY` thì đó chính là cột khóa chính). Index trên `customer_id` là một B-tree khác, mỗi mục gồm `customer_id` và `rowid` của hàng. Tra index xong, SQLite dùng `rowid` để lấy cả hàng từ bảng chính; nếu index đã đủ cột cần thiết thì bỏ qua bước này (COVERING INDEX).
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Bọc cột trong hàm">
+`WHERE STRFTIME('%Y', ordered_on) = '2024'`, `WHERE LOWER(email) = '…'`, `WHERE total / 1000 = 931`: database không dùng được index trên cột đó, vì index sắp theo giá trị gốc. Đưa phép biến đổi sang vế bên kia, thành một khoảng trên chính cột: `ordered_on >= '2024-01-01' AND ordered_on < '2025-01-01'`, `total >= 931000 AND total < 932000`. Với phép chia số nguyên, kiểm tra lại hai đầu khoảng bằng một giá trị biên.
+</Callout>
+
+<Callout type="warn" title="Tạo index cho mọi cột">
+Mỗi index làm database nặng thêm và làm mọi lần ghi chậm thêm. Chỉ tạo index khi có câu truy vấn thật sự cần, và kiểm bằng `EXPLAIN QUERY PLAN` rằng nó được dùng. Index không bao giờ được dùng thì chỉ có hại.
+</Callout>
+
+<Callout type="warn" title="Sai thứ tự cột trong index nhiều cột">
+Index `(customer_id, status)` không giúp câu chỉ lọc `status`, và index `(ordered_on, customer_id)` chỉ dùng được phần `ordered_on` khi `ordered_on` so sánh theo khoảng. Đặt cột so sánh bằng, hay được lọc riêng lẻ, ở đầu; cột so sánh khoảng ở sau.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| Tạo index | `CREATE INDEX tên ON bảng (cột)` | như SQLite | như SQLite |
+| Xem kế hoạch | `EXPLAIN QUERY PLAN câu_truy_vấn` | `EXPLAIN câu_truy_vấn` | `EXPLAIN câu_truy_vấn` |
+| Chạy thật và đo thời gian từng bước | không có | `EXPLAIN ANALYZE` | `EXPLAIN ANALYZE` |
+| Đọc cả bảng hiện là | `SCAN` | `Seq Scan` | `type: ALL` |
+| `LIKE 'abc%'` dùng index thường | không (LIKE không phân biệt hoa thường) | được, nếu tạo index phù hợp | được |
+| Tự tạo index cho khóa ngoại | không | không | có (InnoDB) |
+| Loại index | B-tree | B-tree và nhiều loại khác (GIN, GiST, BRIN…) | B-tree, full-text… |
+
+Trong SQLite, chữ `EXPLAIN` đứng một mình (không có `QUERY PLAN`) cho ra danh sách lệnh máy ảo bên trong, rất dài và khó đọc; luôn dùng `EXPLAIN QUERY PLAN`. Lộ trình PostgreSQL và MySQL sẽ dạy đọc `EXPLAIN` của từng database.
+
+## Tóm tắt
+
+- Index là bản sao có sắp xếp của một vài cột, giúp database tìm thẳng tới hàng cần thiết thay vì đọc cả bảng, như phần tra cứu ở cuối cuốn sách.
+- `CREATE INDEX tên ON bảng (cột, …)` tạo index; database tự quyết định có dùng nó không. `EXPLAIN QUERY PLAN` cho xem kế hoạch: `SCAN` là đọc hết, `SEARCH … USING INDEX` là dùng index để tìm thẳng; với JOIN, GROUP BY, EXISTS, kế hoạch cho thấy cả tra khóa chính, cấu trúc sắp xếp tạm và index tạm (AUTOMATIC INDEX).
+- Index không được dùng khi cột bị bọc trong hàm, khi `LIKE` bắt đầu bằng `%` (và trên SQLite, với `LIKE` nói chung), hoặc khi điều kiện thiếu cột đầu tiên của index nhiều cột. Trong index nhiều cột, cột so sánh bằng đặt trước cột so sánh khoảng.
+- Index tốn chỗ và làm `INSERT`, `UPDATE`, `DELETE` chậm hơn. Tạo cho cột lọc ra ít hàng, cột dùng để nối bảng (khóa ngoại), cột sắp xếp hay gom nhóm thường xuyên; khóa chính và `UNIQUE` đã có sẵn.
+
+## Bài tập
+
+<Exercise dataset="shop-big" hint="Tạo index với đúng tên đề cho, rồi đặt EXPLAIN QUERY PLAN trước câu SELECT. Kết quả chấm là bảng kế hoạch, nên tên index phải khớp.">
+Bộ phận chăm sóc khách hàng hay tìm đơn theo **tổng tiền** (khách gọi điện nói "đơn của tôi 931000 đồng"). Tạo index tên `idx_orders_big_total` trên cột `total` của `orders_big`, rồi xem kế hoạch thực thi của câu lấy mã đơn và ngày đặt của các đơn có tổng đúng bằng 931000.
+
+```sql
+CREATE INDEX idx_orders_big_total
+ON orders_big (total);
+
+EXPLAIN QUERY PLAN
+SELECT id, ordered_on
+FROM orders_big
+WHERE total = 931000;
+```
+</Exercise>
+
+<Exercise dataset="shop-big" hint="Điều kiện đang bọc ordered_on trong STRFTIME. Viết lại thành một khoảng ngày cho cả năm 2024." starter={"CREATE INDEX idx_orders_big_ordered_on\nON orders_big (ordered_on);\n\nEXPLAIN QUERY PLAN\nSELECT COUNT(*) AS so_don\nFROM orders_big\nWHERE STRFTIME('%Y', ordered_on) = '2024';"}>
+Câu dưới đây đếm số đơn năm 2024, nhưng kế hoạch là `SCAN` dù đã có index trên `ordered_on`. Sửa điều kiện (giữ nguyên ý nghĩa, giữ `EXPLAIN QUERY PLAN`) để database dùng index tìm thẳng tới năm 2024.
+
+```sql
+CREATE INDEX idx_orders_big_ordered_on
+ON orders_big (ordered_on);
+
+EXPLAIN QUERY PLAN
+SELECT COUNT(*) AS so_don
+FROM orders_big
+WHERE ordered_on >= '2024-01-01'
+  AND ordered_on < '2025-01-01';
+```
+</Exercise>
+
+<Exercise dataset="shop-big" hint="Xem lại quy tắc thứ tự cột trong index nhiều cột: cột nào so sánh bằng, cột nào so sánh theo khoảng?">
+Trang "lịch sử mua hàng" lấy đơn của một khách trong một khoảng ngày: `WHERE customer_id = … AND ordered_on >= … AND ordered_on < …`. Tạo **một** index tên `idx_orders_big_customer_date` gồm hai cột, sao cho câu truy vấn dùng index cho **cả hai** điều kiện. Rồi chạy `EXPLAIN QUERY PLAN` cho câu lấy mã đơn và ngày đặt của khách 4242 trong năm 2024.
+
+```sql
+CREATE INDEX idx_orders_big_customer_date
+ON orders_big (customer_id, ordered_on);
+
+EXPLAIN QUERY PLAN
+SELECT id, ordered_on
+FROM orders_big
+WHERE customer_id = 4242
+  AND ordered_on >= '2024-01-01'
+  AND ordered_on < '2025-01-01';
+```
+</Exercise>
+
+<Exercise dataset="shop-big" hint="Trình chấm chỉ so bảng kết quả; để tự kiểm index, chạy thử EXPLAIN QUERY PLAN cho câu SELECT (phải thấy SEARCH), rồi xóa câu đó trước khi chấm. Tạo index trên customer_id trước. Năm lấy bằng STRFTIME('%Y', ordered_on) trong SELECT và GROUP BY thì không sao: WHERE vẫn lọc trực tiếp trên customer_id.">
+Với khách 4242, tính theo từng năm: số đơn **đã giao** và tổng tiền các đơn đó. Tạo index phù hợp trước, rồi lấy 3 cột theo thứ tự: năm (dạng chữ `'2023'`…), số đơn, tổng tiền; sắp theo năm.
+
+```sql
+CREATE INDEX idx_orders_big_customer_id
+ON orders_big (customer_id);
+
+SELECT STRFTIME('%Y', ordered_on) AS nam,
+       COUNT(*) AS so_don,
+       SUM(total) AS tong_tien
+FROM orders_big
+WHERE customer_id = 4242
+  AND status = 'đã giao'
+GROUP BY STRFTIME('%Y', ordered_on)
+ORDER BY nam;
+```
+</Exercise>
+
+<Exercise hint="Chạy thử EXPLAIN QUERY PLAN trước để thấy SCAN. Khóa chính của order_items gồm những cột nào, theo thứ tự nào?">
+Trên dataset `shop` của cửa hàng, câu tìm mọi chi tiết đơn của một sản phẩm, `SELECT order_id, quantity FROM order_items WHERE product_id = 7`, đang phải đọc cả bảng, dù `order_items` đã có khóa chính. Tạo một index **một cột** tên `idx_order_items_product_id` để câu này tìm thẳng được, rồi chạy `EXPLAIN QUERY PLAN` cho đúng câu đó.
+
+```sql
+CREATE INDEX idx_order_items_product_id
+ON order_items (product_id);
+
+EXPLAIN QUERY PLAN
+SELECT order_id, quantity
+FROM order_items
+WHERE product_id = 7;
+```
+</Exercise>
+
+Index giúp đọc nhanh; nhưng có những câu truy vấn dài được dùng đi dùng lại ở nhiều báo cáo. Bài tiếp theo dạy lưu một câu truy vấn thành **view** để gọi lại như một bảng.

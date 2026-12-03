@@ -1,0 +1,316 @@
+---
+title: "Dự án: báo cáo bán hàng"
+description: Tự trả lời 10 câu hỏi kinh doanh thật của cửa hàng bằng JOIN, GROUP BY, CTE và window function, và tự kiểm tra kết quả bằng cách đối chiếu nhiều cách viết.
+order: 33
+---
+
+Cuối năm, chủ cửa hàng cần một bản báo cáo bán hàng: bán được bao nhiêu, tháng nào tốt, sản phẩm nào chạy, khách nào quan trọng, hàng nào nên giảm giá. Không ai đưa sẵn câu SQL; bạn chỉ có câu hỏi bằng lời và bốn bảng (table) của dataset (dữ liệu mẫu) `shop`. Bài 32 đã lưu tổng tiền mỗi đơn thành view; ở đây mỗi ô có database riêng, không có sẵn view đó, nên các câu tự tính lại bằng CTE.
+
+Bài này là dự án tổng kết của chương. Không có kiến thức mới: phần lớn bài là 10 câu hỏi, mỗi câu tự chấm như bài tập thường, xếp từ dễ tới khó. Trước khi bắt đầu, phần dưới đây nói cách làm một câu hỏi báo cáo, và cách tự kiểm tra con số của mình.
+
+## Cách làm một câu hỏi báo cáo
+
+Mỗi câu hỏi, đi theo bốn bước:
+
+1. **Đọc kỹ câu hỏi, tìm chữ quyết định kết quả.** "Doanh thu" tính đơn nào: chỉ đơn đã giao, hay mọi đơn trừ đơn đã hủy? Chia "theo tháng" là tháng đặt hay tháng giao? Đề bài trong dự án này luôn nói rõ; báo cáo thật thì bạn phải hỏi lại người yêu cầu.
+2. **Xác định bảng và cột (column) cần dùng.** Tiền nằm ở `order_items` (`quantity * unit_price`, giá lúc bán, không phải `products.price`); trạng thái nằm ở `orders`; tên và danh mục ở `products`, `customers`. Vẽ ra đường JOIN (bài 16 và 18).
+3. **Viết từng bước bằng CTE (common table expression)** (bài 22): bước đầu tính con số cho từng đơn hay từng khách, bước sau mới gom hoặc xếp hạng (xếp hạng và cộng dồn dùng window function (hàm cửa sổ), bài 23). Chạy thử từng CTE trước khi viết tiếp.
+4. **Tự kiểm tra** trước khi tin con số.
+
+## Tự kiểm tra bằng nhiều cách viết
+
+Một con số sai trong báo cáo trông giống hệt một con số đúng. Cách tốt nhất để bắt lỗi: tính cùng một điều bằng hai đường khác nhau, và đối chiếu.
+
+<Playground>
+```sql
+-- Cách 1: cộng thẳng mọi món của các đơn đã giao
+SELECT SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao';
+
+-- Cách 2: tính tổng từng đơn trước, rồi cộng các đơn
+WITH don AS (
+  SELECT o.id,
+         SUM(oi.quantity * oi.unit_price) AS tong
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY o.id
+)
+SELECT COUNT(*) AS so_don,
+       SUM(tong) AS doanh_thu
+FROM don;
+
+-- Cách 3: cộng doanh thu của từng danh mục
+WITH danh_muc AS (
+  SELECT p.category,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM order_items AS oi
+  INNER JOIN orders AS o
+    ON o.id = oi.order_id
+  INNER JOIN products AS p
+    ON p.id = oi.product_id
+  WHERE o.status = 'đã giao'
+  GROUP BY p.category
+)
+SELECT SUM(doanh_thu) AS doanh_thu
+FROM danh_muc;
+```
+</Playground>
+
+Ba câu, mỗi câu ra một hàng (row), cho cùng một con số: **4437000 đồng** doanh thu từ **12 đơn đã giao**. Ba cách đi qua những đường khác nhau (cộng thẳng, qua từng đơn, qua từng danh mục), nên nếu một cách có JOIN nhân bản hàng hay quên lọc trạng thái, con số sẽ lệch và bạn biết ngay có chỗ sai.
+
+Một số phép đối chiếu khác nên dùng trong dự án:
+
+- Doanh thu theo tháng, theo danh mục hay theo khách, cộng lại phải bằng tổng doanh thu.
+- Số hàng của kết quả (result set) có hợp lý không: 12 khách thì báo cáo "mỗi khách một hàng" không thể có 13 hàng (dấu hiệu JOIN nhân bản).
+- Chọn một hàng bất kỳ trong kết quả, tính tay từ dữ liệu gốc. Ví dụ đơn 1: 1 × 45000 + 2 × 110000 = 265000.
+- Viết lại bằng một kỹ thuật khác: `NOT EXISTS` thay cho `LEFT JOIN … IS NULL` (bài 20), CTE thay cho truy vấn con (subquery, bài 22). Hai cách phải ra cùng kết quả.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Dùng giá hiện tại thay cho giá lúc bán">
+Doanh thu tính bằng `order_items.unit_price`, không phải `products.price`. Robusta đã tăng giá từ 110000 lên 120000: dùng `products.price` sẽ làm doanh thu của đơn 1 và đơn 5 cao hơn thực tế.
+</Callout>
+
+<Callout type="warn" title="JOIN rồi đếm sai">
+Nối `orders` với `order_items` thì mỗi đơn xuất hiện nhiều lần (một lần cho mỗi món). `COUNT(*)` sau phép nối đếm số món, không phải số đơn; đếm đơn bằng `COUNT(DISTINCT o.id)`, hoặc tính từng đơn trong CTE trước.
+</Callout>
+
+<Callout type="warn" title="Điều kiện ở ON của bảng thứ ba không loại được hàng của bảng giữa">
+`products LEFT JOIN order_items … LEFT JOIN orders AS o ON o.id = oi.order_id AND o.status <> 'đã hủy'`: món của đơn hủy vẫn nằm trong kết quả (chỉ các cột của `orders` thành NULL), nên `SUM(oi.quantity)` vẫn cộng nó: viết như vậy, Bình giữ nhiệt ra 3 cái thay vì 1, Máy xay cà phê tay ra 2 thay vì 1. Muốn bỏ món của đơn hủy, tính số lượng trong một CTE có `WHERE o.status <> 'đã hủy'` trước, rồi mới `LEFT JOIN` CTE đó vào `products`.
+</Callout>
+
+<Callout type="warn" title="Quên những hàng không có cặp">
+"Mọi sản phẩm" hay "mọi khách" thì phải gồm cả sản phẩm chưa bán được và khách chưa có đơn: dùng `LEFT JOIN` và `COALESCE` (bài 17), không phải `INNER JOIN`.
+</Callout>
+
+## Tóm tắt
+
+- Báo cáo bắt đầu từ việc đọc kỹ câu hỏi: tính đơn ở trạng thái nào, theo mốc thời gian nào, có gồm những hàng không có cặp không.
+- Viết từng bước bằng CTE: tính cho từng đơn hay từng khách trước, gom hay xếp hạng sau.
+- Tiền tính từ giá lúc bán (`unit_price`); đếm đơn sau JOIN bằng `COUNT(DISTINCT …)`.
+- Tự kiểm tra bằng cách tính cùng một con số qua nhiều đường, và đối chiếu các tổng con với tổng chung.
+
+## Bài tập
+
+Mọi câu dưới đây dùng dataset `shop`. Trừ khi đề nói khác, **doanh thu** là tổng `quantity * unit_price` của các đơn **đã giao**.
+
+<Exercise hint="Tính tổng từng đơn đã giao trong một CTE, rồi dùng các hàm tổng hợp trên CTE đó.">
+**Câu 1. Tổng quan.** Lấy một hàng gồm 4 cột theo thứ tự: số đơn đã giao, tổng doanh thu, giá trị trung bình của một đơn đã giao, giá trị của đơn đã giao lớn nhất.
+
+```sql
+WITH don AS (
+  SELECT o.id,
+         SUM(oi.quantity * oi.unit_price) AS tong
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY o.id
+)
+SELECT COUNT(*) AS so_don,
+       SUM(tong) AS doanh_thu,
+       AVG(tong) AS trung_binh,
+       MAX(tong) AS lon_nhat
+FROM don;
+```
+</Exercise>
+
+<Exercise hint="Tháng của ngày đặt: STRFTIME('%Y-%m', ordered_on) (bài 10). Đếm đơn sau JOIN bằng COUNT(DISTINCT …).">
+**Câu 2. Doanh thu theo tháng.** Với mỗi tháng (theo **ngày đặt**, dạng `'2025-03'`), lấy 3 cột theo thứ tự: tháng, số đơn đã giao, doanh thu; chỉ lấy những tháng có ít nhất một đơn đã giao; sắp theo tháng.
+
+```sql
+SELECT STRFTIME('%Y-%m', o.ordered_on) AS thang,
+       COUNT(DISTINCT o.id) AS so_don,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao'
+GROUP BY STRFTIME('%Y-%m', o.ordered_on)
+ORDER BY thang;
+```
+</Exercise>
+
+<Exercise hint="Tính doanh thu từng tháng trong CTE như câu 2, rồi dùng window function tính tổng lũy kế theo tháng (bài 23).">
+**Câu 3. Doanh thu lũy kế.** Chủ cửa hàng muốn thấy doanh thu tích lũy qua các tháng. Với mỗi tháng (theo ngày đặt) có ít nhất một đơn đã giao, lấy 3 cột theo thứ tự: tháng, doanh thu của tháng, doanh thu cộng dồn từ tháng đầu tiên tới tháng đó; sắp theo tháng.
+
+```sql
+WITH theo_thang AS (
+  SELECT STRFTIME('%Y-%m', o.ordered_on) AS thang,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY STRFTIME('%Y-%m', o.ordered_on)
+)
+SELECT thang,
+       doanh_thu,
+       SUM(doanh_thu) OVER (ORDER BY thang) AS luy_ke
+FROM theo_thang
+ORDER BY thang;
+```
+</Exercise>
+
+<Exercise hint="Lọc status <> 'đã hủy' (tính cả đơn đang giao, chờ xác nhận), gom theo sản phẩm, sắp giảm dần; nhiều sản phẩm hòa nhau nên cần tiêu chí phụ.">
+**Câu 4. Sản phẩm bán chạy.** Tính số lượng đã bán của mỗi sản phẩm trong mọi đơn **không bị hủy** (gồm cả đơn đang giao và chờ xác nhận). Với mọi sản phẩm đã bán được ít nhất một cái, lấy 3 cột theo thứ tự: mã, tên, số lượng đã bán; sắp theo số lượng giảm dần, rồi theo mã.
+
+```sql
+SELECT p.id,
+       p.name,
+       SUM(oi.quantity) AS so_luong
+FROM order_items AS oi
+INNER JOIN orders AS o
+  ON o.id = oi.order_id
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.status <> 'đã hủy'
+GROUP BY p.id, p.name
+ORDER BY so_luong DESC, p.id;
+```
+</Exercise>
+
+<Exercise hint="Tổng của mọi danh mục lấy được bằng một window function không chia nhóm (bài 23); nhớ bẫy chia số nguyên (bài 3).">
+**Câu 5. Tỷ trọng danh mục.** Với mỗi danh mục, lấy 3 cột theo thứ tự: danh mục, doanh thu, tỷ lệ phần trăm doanh thu của danh mục trên tổng doanh thu (làm tròn 1 chữ số thập phân); sắp theo doanh thu giảm dần.
+
+```sql
+WITH danh_muc AS (
+  SELECT p.category,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM order_items AS oi
+  INNER JOIN orders AS o
+    ON o.id = oi.order_id
+  INNER JOIN products AS p
+    ON p.id = oi.product_id
+  WHERE o.status = 'đã giao'
+  GROUP BY p.category
+)
+SELECT category,
+       doanh_thu,
+       ROUND(100.0 * doanh_thu / SUM(doanh_thu) OVER (), 1) AS ty_le
+FROM danh_muc
+ORDER BY doanh_thu DESC;
+```
+</Exercise>
+
+<Exercise hint="NOT EXISTS với truy vấn con tìm đơn đã giao của khách (bài 20). Khách có đơn nhưng chưa có đơn nào đã giao cũng phải có mặt.">
+**Câu 6. Khách chưa mua thành công.** Bộ phận chăm sóc khách hàng muốn liên hệ những khách **chưa có đơn nào đã giao** (gồm cả khách chưa đặt đơn nào, và khách có đơn nhưng chưa đơn nào giao xong). Lấy 3 cột theo thứ tự: mã, tên, thành phố; sắp theo mã.
+
+```sql
+SELECT c.id,
+       c.name,
+       c.city
+FROM customers AS c
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM orders AS o
+  WHERE o.customer_id = c.id
+    AND o.status = 'đã giao'
+)
+ORDER BY c.id;
+```
+</Exercise>
+
+<Exercise hint="Tính doanh thu từng khách, xếp hạng khách trong từng thành phố (giữ cả trường hợp hòa), rồi lọc hạng 1 ở một bước sau (bài 23).">
+**Câu 7. Khách quan trọng nhất mỗi thành phố.** Với mỗi thành phố có khách đã mua thành công, tìm khách mang lại doanh thu cao nhất (nếu hòa thì lấy hết). Lấy 3 cột theo thứ tự: thành phố, tên khách, doanh thu; sắp theo thành phố, rồi theo tên khách.
+
+```sql
+WITH khach AS (
+  SELECT c.id,
+         c.name,
+         c.city,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM customers AS c
+  INNER JOIN orders AS o
+    ON o.customer_id = c.id
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY c.id, c.name, c.city
+),
+xep_hang AS (
+  SELECT city,
+         name,
+         doanh_thu,
+         RANK() OVER (PARTITION BY city ORDER BY doanh_thu DESC) AS hang
+  FROM khach
+)
+SELECT city,
+       name,
+       doanh_thu
+FROM xep_hang
+WHERE hang = 1
+ORDER BY city, name;
+```
+</Exercise>
+
+<Exercise hint="CTE tính tổng từng đơn đã giao; câu chính so với (SELECT AVG(tong) FROM CTE) và JOIN customers để lấy tên.">
+**Câu 8. Đơn lớn.** Tìm các đơn đã giao có tổng tiền **lớn hơn giá trị trung bình** của một đơn đã giao (con số ở câu 1). Lấy 3 cột theo thứ tự: mã đơn, tên khách, tổng tiền; sắp theo tổng tiền giảm dần.
+
+```sql
+WITH don AS (
+  SELECT o.id,
+         o.customer_id,
+         SUM(oi.quantity * oi.unit_price) AS tong
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY o.id, o.customer_id
+)
+SELECT d.id,
+       c.name,
+       d.tong
+FROM don AS d
+INNER JOIN customers AS c
+  ON c.id = d.customer_id
+WHERE d.tong > (SELECT AVG(tong) FROM don)
+ORDER BY d.tong DESC;
+```
+</Exercise>
+
+<Exercise hint="Tính số lượng đã bán của từng sản phẩm trong các đơn không hủy bằng một CTE (như câu 4), rồi products LEFT JOIN CTE đó và COALESCE(…, 0) cho sản phẩm chưa bán.">
+**Câu 9. Hàng bán chậm.** Cửa hàng muốn giảm giá những sản phẩm **còn hàng** (tồn kho lớn hơn 0) nhưng **bán được từ 2 cái trở xuống** trong các đơn không bị hủy, kể cả sản phẩm chưa bán được cái nào. Lấy 4 cột theo thứ tự: mã, tên, số lượng đã bán, tồn kho; sắp theo mã.
+
+```sql
+WITH da_ban AS (
+  SELECT oi.product_id,
+         SUM(oi.quantity) AS so_luong
+  FROM order_items AS oi
+  INNER JOIN orders AS o
+    ON o.id = oi.order_id
+  WHERE o.status <> 'đã hủy'
+  GROUP BY oi.product_id
+)
+SELECT p.id,
+       p.name,
+       COALESCE(d.so_luong, 0) AS da_ban,
+       p.stock
+FROM products AS p
+LEFT JOIN da_ban AS d
+  ON d.product_id = p.id
+WHERE p.stock > 0
+  AND COALESCE(d.so_luong, 0) <= 2
+ORDER BY p.id;
+```
+</Exercise>
+
+<Exercise hint="Doanh thu khớp với câu 1, còn số đơn thì không. Sau phép nối, mỗi hàng là gì: một đơn, hay một món?" starter={"SELECT COUNT(*) AS so_don,\n       SUM(oi.quantity * oi.unit_price) AS doanh_thu\nFROM orders AS o\nINNER JOIN order_items AS oi\n  ON oi.order_id = o.id\nWHERE o.status = 'đã giao';"}>
+**Câu 10. Tìm lỗi trong báo cáo.** Một đồng nghiệp viết câu dưới đây để lấy số đơn đã giao và tổng doanh thu, và ra 23 đơn, nhiều hơn con số bạn tính ở câu 1. Tìm lỗi và sửa để câu ra đúng một hàng gồm 2 cột theo thứ tự: số đơn đã giao, tổng doanh thu. Sau đó tự đối chiếu: tổng doanh thu phải bằng hàng cuối của cột lũy kế ở câu 3, và bằng tổng doanh thu các danh mục ở câu 5.
+
+```sql
+SELECT COUNT(DISTINCT o.id) AS so_don,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao';
+```
+</Exercise>
+
+Bạn đã đi hết chương **SQL từ con số 0**: đọc, lọc, sắp xếp, nối, gom nhóm, truy vấn con, CTE, window function, thay đổi dữ liệu, thiết kế bảng, transaction (giao dịch), index (chỉ mục) và view. Hai lộ trình tiếp theo, PostgreSQL và MySQL, đi sâu vào những gì riêng của từng database.

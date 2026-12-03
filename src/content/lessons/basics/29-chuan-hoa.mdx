@@ -1,0 +1,445 @@
+---
+title: Chuẩn hóa dữ liệu
+description: Nhận ra dữ liệu trùng lặp và các rắc rối nó gây ra khi sửa, thêm, xóa; đưa một bảng tính phẳng về dạng chuẩn 1NF, 2NF, 3NF từng bước; và biết khi nào cố ý lưu trùng là hợp lý.
+order: 29
+---
+
+Trước khi dùng database, chủ cửa hàng ghi sổ bán hàng trong một bảng tính: mỗi đơn một hàng (row), tên khách, số điện thoại, thành phố, các món đã mua. Cách ghi này quen thuộc và nhanh. Nhưng bạn đã làm việc với dataset (dữ liệu mẫu) `shop` qua 28 bài, nơi cùng thông tin đó được chia thành bốn bảng (table) `customers`, `orders`, `order_items`, `products`. Bài 15 đã nêu sơ lý do tách bảng. Bài này đi từng bước với quy tắc cụ thể: chia theo quy tắc nào, và vì sao?
+
+Bài này trả lời bằng cách đi ngược lại: bắt đầu từ sổ bán hàng phẳng của chủ cửa hàng, chỉ ra những rắc rối nó gây ra, rồi tách nó thành các bảng gọn gàng theo từng bước. Quá trình đó gọi là **chuẩn hóa** (normalization). Các ô thực hành dùng dataset `sales-sheet`: hai bảng `sheet_raw` và `sales_sheet` chép lại 7 đơn của cửa hàng (đơn 1 tới 8, trừ đơn 4 đã hủy) theo cách ghi sổ cũ.
+
+## Sổ bán hàng ban đầu: nhiều giá trị trong một ô
+
+<Playground dataset="sales-sheet">
+```sql
+SELECT order_no,
+       customer,
+       items
+FROM sheet_raw
+WHERE items LIKE '%Robusta%';
+```
+</Playground>
+
+Bảng `sheet_raw` ghi mỗi đơn một hàng, và mọi món của đơn gom vào cột (column) `items` dưới dạng chữ, như `Cà phê phin nhôm x1, Cà phê Robusta 500g x2`. Câu truy vấn (query) tìm được ba đơn có Robusta: đơn 1 của Nguyễn Thu Hà, đơn 5 của Phạm Quốc Huy, đơn 7 của Đặng Gia Linh.
+
+Tìm thì được, nhờ `LIKE`. Nhưng thử trả lời "đã bán bao nhiêu gói Robusta?": con số nằm lẫn trong chữ (`x2`, `x1`, `x3`), không cộng được bằng `SUM`. Tính tổng số Ly sứ đã bán, sửa số lượng một món, tìm món bán chạy nhất: việc nào cũng phải cắt chữ, và chỉ cần một người ghi `x 2` thay cho `x2` là hỏng.
+
+Lỗi ở đây là **một ô chứa nhiều giá trị**. Đây là điều đầu tiên chuẩn hóa sửa.
+
+## Dạng chuẩn 1 (1NF): mỗi ô một giá trị
+
+Một bảng ở **dạng chuẩn 1** (first normal form, viết tắt 1NF) khi:
+
+- mỗi ô chứa **một** giá trị, không phải một danh sách;
+- mỗi hàng xác định được bằng một khóa chính (primary key), có thể gồm nhiều cột.
+
+Bảng `sales_sheet` là sổ bán hàng sau khi chủ cửa hàng chuyển sang cách ghi mới: mỗi **món** của mỗi đơn một hàng. Cặp (`order_no`, `product`) xác định duy nhất mỗi hàng, vì một sản phẩm chỉ xuất hiện một lần trong một đơn, nên có thể làm khóa chính (sổ cũ chưa khai báo ràng buộc (constraint) này).
+
+<Playground dataset="sales-sheet">
+```sql
+SELECT product,
+       SUM(quantity) AS so_luong
+FROM sales_sheet
+GROUP BY product
+ORDER BY so_luong DESC, product;
+```
+</Playground>
+
+Giờ câu hỏi về số lượng trở thành một `GROUP BY` bình thường (bài 13). Bánh đậu xanh Hải Dương bán được 7 hộp, nhiều nhất; Robusta 6 gói (2 + 1 + 3 ở ba đơn); Ly sứ men lam 3 cái. Bảng có 13 hàng cho 7 đơn.
+
+Nhưng nhìn kỹ `sales_sheet` sẽ thấy cái giá phải trả: mọi thông tin của đơn (ngày đặt, tên khách, số điện thoại, thành phố) được **chép lại** trên từng món. Đơn 5 có ba món, nên "Phạm Quốc Huy, 0909876543, TP.HCM" được ghi ba lần. Đó là dữ liệu **trùng lặp** (duplicate).
+
+## Trùng lặp gây ra rắc rối gì
+
+Dữ liệu trùng lặp không chỉ tốn chỗ. Nó gây ra ba loại rắc rối: khi sửa, khi xóa và khi thêm.
+
+<Playground dataset="sales-sheet">
+```sql
+SELECT customer,
+       phone,
+       COUNT(*) AS so_hang
+FROM sales_sheet
+GROUP BY customer, phone
+ORDER BY customer;
+```
+</Playground>
+
+Kết quả (result set) có 6 hàng cho 5 khách: Nguyễn Thu Hà xuất hiện hai lần, với hai số điện thoại `0912345678` và `0912345687`. Ở đơn 3, người ghi sổ gõ đảo hai số cuối. Số nào mới đúng? Bảng không trả lời được. Đây là **rắc rối khi sửa** (update anomaly): một thông tin được chép ở nhiều nơi thì sớm muộn các bản chép sẽ lệch nhau. Kể cả khi Hà đổi số thật, người sửa phải nhớ sửa đủ mọi hàng của chị; sót một hàng là lệch.
+
+<Playground dataset="sales-sheet">
+```sql
+DELETE FROM sales_sheet
+WHERE order_no = 8;
+
+SELECT DISTINCT customer, city
+FROM sales_sheet;
+```
+</Playground>
+
+Giả sử khách hủy đơn 8 và chủ cửa hàng xóa nó khỏi sổ. Kết quả chỉ còn 4 khách: Võ Thanh Tâm ở Cần Thơ đã **biến mất**, vì đơn 8 là nơi duy nhất ghi tên anh. Xóa một đơn mà mất luôn một khách hàng: đó là **rắc rối khi xóa** (delete anomaly).
+
+Rắc rối thứ ba, **khi thêm** (insert anomaly), thì ngược lại: cửa hàng vừa nhập Trà shan tuyết nhưng chưa bán được gói nào. Ghi sản phẩm này vào đâu? Mỗi hàng của `sales_sheet` là một món trong một đơn; không có đơn thì không có chỗ ghi, trừ khi bịa ra một đơn giả. Khách mới đăng ký mà chưa mua gì cũng vậy.
+
+Cả ba rắc rối có chung một gốc: **một bảng đang ghi nhiều loại thông tin** (đơn, khách, sản phẩm, món trong đơn). Chuẩn hóa tách mỗi loại thông tin về một bảng riêng.
+
+## Dạng chuẩn 2 (2NF): phụ thuộc vào toàn bộ khóa
+
+Câu hỏi để tách: với mỗi cột, **cần biết gì** để xác định giá trị của nó?
+
+- `quantity`, `unit_price`: cần cả đơn **và** sản phẩm. Đơn 1 mua 2 gói Robusta, đơn 5 mua 1 gói.
+- `ordered_on`, `customer`, `phone`, `city`: chỉ cần **đơn**. Biết là đơn 5 thì biết ngay ngày đặt và khách, không cần biết món nào.
+- `category`: chỉ cần **sản phẩm**. Robusta luôn là `Cà phê`, ở đơn nào cũng vậy.
+
+Một bảng ở **dạng chuẩn 2** (2NF) khi đã ở 1NF, và mọi cột không thuộc khóa đều cần **toàn bộ** khóa chính để xác định, không chỉ một phần. `sales_sheet` vi phạm: khóa là (`order_no`, `product`), nhưng `ordered_on` chỉ cần `order_no`, `category` chỉ cần `product`. Cách sửa: đưa mỗi nhóm cột về bảng có khóa đúng bằng thứ nó cần.
+
+<Playground dataset="sales-sheet">
+```sql
+CREATE TABLE sheet_orders (
+  order_no   INTEGER PRIMARY KEY,
+  ordered_on DATE NOT NULL,
+  customer   TEXT NOT NULL,
+  phone      TEXT,
+  city       TEXT NOT NULL
+);
+
+CREATE TABLE sheet_products (
+  product  TEXT NOT NULL PRIMARY KEY,
+  category TEXT NOT NULL
+);
+
+CREATE TABLE sheet_lines (
+  order_no   INTEGER NOT NULL REFERENCES sheet_orders (order_no),
+  product    TEXT NOT NULL REFERENCES sheet_products (product),
+  quantity   INTEGER NOT NULL,
+  unit_price INTEGER NOT NULL,
+  PRIMARY KEY (order_no, product)
+);
+
+INSERT INTO sheet_orders (order_no, ordered_on, customer, phone, city)
+SELECT DISTINCT order_no,
+                ordered_on,
+                customer,
+                phone,
+                city
+FROM sales_sheet;
+
+INSERT INTO sheet_products (product, category)
+SELECT DISTINCT product, category
+FROM sales_sheet;
+
+INSERT INTO sheet_lines (order_no, product, quantity, unit_price)
+SELECT order_no,
+       product,
+       quantity,
+       unit_price
+FROM sales_sheet;
+
+SELECT order_no,
+       ordered_on,
+       customer,
+       phone
+FROM sheet_orders
+ORDER BY order_no;
+```
+</Playground>
+
+Ba bảng mới, mỗi bảng một loại thông tin: `sheet_orders` (7 hàng, mỗi đơn một hàng), `sheet_products` (9 hàng, mỗi sản phẩm một hàng), `sheet_lines` (13 hàng, mỗi món trong đơn một hàng). Dữ liệu được chép sang bằng `INSERT … SELECT DISTINCT` (bài 9, bài 24): `DISTINCT` gộp các bản chép trùng thành một. Nếu hai hàng của cùng một đơn ghi hai ngày khác nhau, `DISTINCT` sẽ ra hai hàng cho đơn đó và khóa chính `order_no` báo lỗi: database chỉ ra chỗ dữ liệu cũ đang lệch.
+
+Bảng `sheet_products` tạm dùng tên sản phẩm làm khóa vì sổ cũ chưa có mã; phần 3NF sẽ nói vì sao nên thay bằng `id`.
+
+Bảng kết quả liệt kê 7 đơn, mỗi đơn đúng một lần. Thông tin của đơn 5 giờ chỉ ghi một lần, dù đơn có ba món. Không mất gì: nối `sheet_lines` với hai bảng kia bằng `JOIN` sẽ dựng lại đúng 13 hàng của `sales_sheet`. Tách bảng không làm mất thông tin, chỉ bỏ đi phần chép lại.
+
+<Callout type="try">
+Thêm `SELECT COUNT(*) AS so_hang FROM sheet_lines;` và `SELECT product, category FROM sheet_products;` vào cuối ô để tự kiểm hai bảng còn lại: 13 hàng chi tiết, 9 sản phẩm.
+</Callout>
+
+## Dạng chuẩn 3 (3NF): không phụ thuộc bắc cầu
+
+`sheet_orders` vẫn còn trùng: Nguyễn Thu Hà có hai đơn (1 và 3), nên tên, số điện thoại, thành phố của chị vẫn ghi hai lần, và vẫn lệch số điện thoại như bảng kết quả ở trên cho thấy. Lý do: `phone` và `city` không thật sự thuộc về **đơn**. Chúng thuộc về **khách**. Biết đơn thì biết khách, biết khách thì biết số điện thoại: `phone` phụ thuộc vào khóa một cách **bắc cầu**, qua cột `customer`.
+
+Một bảng ở **dạng chuẩn 3** (3NF) khi đã ở 2NF, và mọi cột không thuộc khóa chỉ được xác định bởi khóa, không đi qua một cột thường nào khác (như `phone` đi qua `customer`). Cách sửa vẫn vậy: đưa thông tin của khách về bảng khách.
+
+Có thêm một vấn đề: lấy gì làm khóa cho bảng khách? Tên không được, vì hai khách có thể trùng tên. Số điện thoại cũng không, vì có khách không để lại số, và người ta đổi số. Vì vậy bảng khách dùng một mã do cửa hàng tự cấp, cột `id`, giống mọi bảng trong dataset `shop`.
+
+<Playground dataset="sales-sheet">
+```sql
+-- Sửa chỗ lệch trước: số đúng của chị Hà là 0912345678
+UPDATE sales_sheet
+SET phone = '0912345678'
+WHERE customer = 'Nguyễn Thu Hà';
+
+CREATE TABLE sheet_customers (
+  id    INTEGER PRIMARY KEY,
+  name  TEXT NOT NULL,
+  phone TEXT,
+  city  TEXT NOT NULL
+);
+
+INSERT INTO sheet_customers (name, phone, city)
+SELECT DISTINCT customer,
+                phone,
+                city
+FROM sales_sheet
+ORDER BY customer;
+
+CREATE TABLE sheet_orders (
+  order_no    INTEGER PRIMARY KEY,
+  ordered_on  DATE NOT NULL,
+  customer_id INTEGER NOT NULL REFERENCES sheet_customers (id)
+);
+
+-- Ghép đơn với mã khách mới, theo tên khách trong sổ cũ
+INSERT INTO sheet_orders (order_no, ordered_on, customer_id)
+SELECT DISTINCT s.order_no,
+                s.ordered_on,
+                c.id
+FROM sales_sheet AS s
+INNER JOIN sheet_customers AS c
+  ON c.name = s.customer;
+
+SELECT o.order_no,
+       o.customer_id,
+       c.name,
+       c.phone
+FROM sheet_orders AS o
+INNER JOIN sheet_customers AS c
+  ON c.id = o.customer_id
+ORDER BY o.order_no;
+```
+</Playground>
+
+Câu `UPDATE` sửa số gõ sai trước, để `DISTINCT` gộp được hai hàng của chị Hà thành một. Câu `INSERT` không ghi `id`, nên SQLite tự cấp mã 1, 2, 3… (bài 27), theo thứ tự tên mà `ORDER BY` đưa ra. `sheet_customers` có 5 khách, mỗi khách một hàng; Nguyễn Thu Hà nhận mã 1, và số điện thoại của chị chỉ còn một bản duy nhất. Bảng đơn mới `sheet_orders` chỉ giữ một cột `customer_id` trỏ tới `sheet_customers`, thay cho ba cột `customer`, `phone`, `city`. Để điền cột đó, câu `INSERT … SELECT` nối sổ cũ với bảng khách mới **theo tên**: đây là lần cuối cùng tên được dùng để ghép, vì sổ cũ không có gì khác. Bảng kết quả có 7 đơn; đơn 1 và đơn 3 cùng trỏ tới khách 1, cùng một số điện thoại.
+
+Đi hết ba bước, sổ bán hàng phẳng trở thành bốn bảng: khách, đơn, món trong đơn, sản phẩm. Đó chính là cấu trúc của dataset `shop` mà bạn dùng từ bài 1:
+
+<ShopDiagram />
+
+Bây giờ thử lại ba rắc rối. Hà đổi số điện thoại: sửa đúng một hàng trong `customers`. Xóa đơn 8 (cùng các món của nó trong `order_items`): Võ Thanh Tâm vẫn nằm trong `customers`. Nhập Trà shan tuyết chưa bán được: thêm một hàng vào `products` (sản phẩm 12 của `shop` đúng là như vậy).
+
+Một cách nhớ ba dạng chuẩn: mỗi cột không thuộc khóa phải phụ thuộc vào **khóa** (1NF: mỗi ô một giá trị và có khóa để xác định hàng), **toàn bộ khóa** (2NF), và **chỉ khóa mà thôi** (3NF). Còn những dạng chuẩn cao hơn (BCNF, 4NF…), nhưng với hầu hết thiết kế thường ngày, đạt 3NF là đủ.
+
+## Khi nào lưu trùng là hợp lý
+
+Chuẩn hóa không phải luật tuyệt đối. Có hai trường hợp người ta cố ý giữ dữ liệu "có vẻ trùng".
+
+**Trường hợp thứ nhất không thật sự là trùng.** Bài 1 đã chỉ ra: giá Robusta trong `products` là 120000 đồng, nhưng `order_items` của đơn 1 ghi `unit_price` 110000. Nhìn qua tưởng là chép giá từ `products` sang, tức là chỉ phụ thuộc vào `product_id`, một phần của khóa: vi phạm 2NF. Thật ra `unit_price` là **giá lúc bán**, một thông tin khác với giá hiện tại: nó phụ thuộc vào cả đơn lẫn sản phẩm (đúng 2NF), và không được thay đổi khi cửa hàng tăng giá. Lấy giá từ `products` để tính doanh thu đơn cũ mới là sai.
+
+**Trường hợp thứ hai là phi chuẩn hóa có chủ đích** (denormalization): cố ý lưu một giá trị tính được, để đọc nhanh hơn. Ví dụ lưu sẵn tổng tiền của mỗi đơn vào bảng `orders`, để trang "lịch sử mua hàng" khỏi phải `JOIN` và `SUM` mỗi lần mở. Cái giá là phải giữ cho bản lưu sẵn luôn khớp với dữ liệu gốc:
+
+<Playground>
+```sql
+ALTER TABLE orders
+ADD COLUMN total INTEGER;
+
+-- Tính sẵn tổng tiền của mọi đơn
+UPDATE orders
+SET total = (
+  SELECT SUM(oi.quantity * oi.unit_price)
+  FROM order_items AS oi
+  WHERE oi.order_id = orders.id
+);
+
+-- Khách đơn 1 mua thêm: Robusta từ 2 lên 3 gói
+UPDATE order_items
+SET quantity = 3
+WHERE order_id = 1
+  AND product_id = 2;
+
+SELECT o.id,
+       o.total,
+       SUM(oi.quantity * oi.unit_price) AS tinh_lai
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.id IN (1, 3)
+GROUP BY o.id, o.total;
+```
+</Playground>
+
+Đơn 3 không đổi gì: tổng lưu sẵn và tổng tính lại đều là 305000. Đơn 1 thì lệch: `total` vẫn là 265000, trong khi tính lại ra 375000, vì sau câu `UPDATE` sửa `order_items`, không ai cập nhật `orders.total`. Đây chính là rắc rối khi sửa, quay trở lại.
+
+Vì vậy, phi chuẩn hóa chỉ hợp lý khi:
+
+- đã đo được việc tính lại thật sự chậm, và đã thử làm nhanh bằng index (chỉ mục, bài 31) mà chưa đủ;
+- có cơ chế giữ bản lưu khớp với dữ liệu gốc, ví dụ luôn sửa cả hai trong cùng một transaction (giao dịch, bài 30), hoặc để database tự cập nhật bằng trigger, những câu lệnh (statement) database tự chạy khi dữ liệu thay đổi (lộ trình PostgreSQL);
+- hoặc dữ liệu không đổi nữa, như báo cáo doanh thu của một tháng đã khóa sổ.
+
+## Bên trong database: vì sao bảng hẹp, không trùng lại tốt
+
+Chuẩn hóa thường bị hiểu là "nhiều bảng hơn, nhiều JOIN hơn, nên chậm hơn". Thực tế phức tạp hơn:
+
+- **Ghi nhanh và an toàn hơn.** Đổi số điện thoại của khách là sửa một hàng, không phải tìm và sửa mọi hàng có tên khách đó. Ít hàng bị sửa thì ít việc ghi đĩa, ít việc cập nhật index, và ít chỗ để sai.
+- **Đọc ít dữ liệu hơn.** Database đọc dữ liệu từ đĩa theo từng khối, mỗi khối chứa nhiều hàng. Bảng không trùng thì mỗi hàng ngắn hơn, mỗi khối chứa được nhiều hàng hơn, đếm số đơn theo thành phố phải đọc ít khối hơn.
+- **JOIN theo khóa rất rẻ.** Nối qua khóa chính có thể dùng index của khóa chính (bài 27), hoặc cách khác mà database tự chọn (bài 16); tìm hàng tương ứng rất nhanh, kể cả với bảng lớn.
+
+Chi phí của JOIN thường chỉ đáng kể với những truy vấn đọc khối lượng rất lớn và chạy rất thường xuyên. Đó là chỗ phi chuẩn hóa có chủ đích phát huy, và cũng là lý do các hệ thống báo cáo lớn thường giữ một bản dữ liệu phi chuẩn hóa riêng, tách khỏi database bán hàng.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Lưu danh sách trong một ô">
+Cột `items` chứa `'Robusta x2, Phin x1'`, hay cột `phones` chứa `'0912…, 0987…'`: tìm được bằng `LIKE`, nhưng không đếm, cộng, sửa hay ràng buộc được. Mỗi phần tử của danh sách nên là một hàng trong một bảng riêng, trỏ về hàng cha bằng khóa ngoại (foreign key).
+</Callout>
+
+<Callout type="warn" title="Dùng tên làm khóa">
+Tên khách, tên sản phẩm có thể trùng và có thể đổi. Đổi tên một sản phẩm đang làm khóa chính thì phải đổi theo ở mọi bảng trỏ tới nó. Dùng mã do database cấp (`id`) làm khóa, còn tên chỉ là một cột bình thường (có thể thêm `UNIQUE` nếu cần).
+</Callout>
+
+<Callout type="warn" title="Chép giá trị tính được mà không có cách giữ cho khớp">
+Lưu sẵn tổng tiền, số đơn, tồn kho tính từ bảng khác mà không có cơ chế cập nhật đi kèm thì sớm muộn sẽ lệch, như đơn 1 ở trên. Khi lệch, không ai biết con số nào đúng. Mặc định hãy tính lại khi cần; chỉ lưu sẵn khi có lý do đo được.
+</Callout>
+
+## Tóm tắt
+
+- Dữ liệu trùng lặp gây ba rắc rối: khi sửa (các bản chép lệch nhau), khi xóa (mất thông tin không định xóa), khi thêm (không có chỗ ghi thông tin độc lập). Gốc của chúng là một bảng ghi nhiều loại thông tin.
+- 1NF: mỗi ô một giá trị, có khóa chính. 2NF: mọi cột không thuộc khóa cần **toàn bộ** khóa. 3NF: không cột nào phụ thuộc vào khóa qua một cột không thuộc khóa khác.
+- Chuẩn hóa là tách bảng theo câu hỏi "cần biết gì để xác định cột này"; dữ liệu cũ chuyển sang bằng `INSERT … SELECT DISTINCT`, và JOIN dựng lại được đúng bảng ban đầu.
+- Dùng mã tự cấp làm khóa, không dùng tên hay số điện thoại.
+- `unit_price` (giá lúc bán) không phải dữ liệu trùng. Phi chuẩn hóa có chủ đích (lưu sẵn giá trị tính được) chỉ hợp lý khi có lý do đo được và có cách giữ cho khớp.
+
+## Bài tập
+
+<Exercise dataset="sales-sheet" hint="Gom nhóm theo khách, đếm số điện thoại khác nhau bằng COUNT(DISTINCT …), rồi lọc nhóm bằng HAVING.">
+Trong `sales_sheet`, tìm những khách được ghi với **từ 2 số điện thoại khác nhau trở lên** (dấu hiệu của rắc rối khi sửa). Kết quả gồm 2 cột theo thứ tự: tên khách, số lượng số điện thoại khác nhau.
+
+```sql
+SELECT customer,
+       COUNT(DISTINCT phone) AS so_sdt
+FROM sales_sheet
+GROUP BY customer
+HAVING COUNT(DISTINCT phone) >= 2;
+```
+</Exercise>
+
+<Exercise dataset="sales-sheet" hint="Hai bước như phần 3NF: tạo bảng sản phẩm có id tự cấp (INSERT … SELECT DISTINCT … ORDER BY tên), rồi tạo bảng chi tiết và điền product_id bằng cách nối sales_sheet với bảng sản phẩm mới theo tên.">
+Bảng `sheet_products` trong bài dùng tên làm khóa. Làm lại cho đúng: tạo `sheet_products` gồm `id` (số nguyên, khóa chính, để SQLite tự cấp), `name` (chữ, bắt buộc, không trùng), `category` (chữ, bắt buộc), và chép sang mỗi sản phẩm một lần, **cấp mã theo thứ tự tên sản phẩm**. Rồi tạo `sheet_lines` gồm `order_no`, `product_id` (trỏ tới `sheet_products`), `quantity`, `unit_price`, khóa chính là cặp (`order_no`, `product_id`), và chép sang mọi món của `sales_sheet`. Cuối cùng, với các món của **đơn 5 và đơn 7**, lấy 6 cột theo thứ tự: mã đơn, mã sản phẩm, tên sản phẩm, danh mục, số lượng, đơn giá; sắp theo mã đơn rồi mã sản phẩm.
+
+```sql
+CREATE TABLE sheet_products (
+  id       INTEGER PRIMARY KEY,
+  name     TEXT NOT NULL UNIQUE,
+  category TEXT NOT NULL
+);
+
+INSERT INTO sheet_products (name, category)
+SELECT DISTINCT product, category
+FROM sales_sheet
+ORDER BY product;
+
+CREATE TABLE sheet_lines (
+  order_no   INTEGER NOT NULL,
+  product_id INTEGER NOT NULL REFERENCES sheet_products (id),
+  quantity   INTEGER NOT NULL,
+  unit_price INTEGER NOT NULL,
+  PRIMARY KEY (order_no, product_id)
+);
+
+INSERT INTO sheet_lines (order_no, product_id, quantity, unit_price)
+SELECT s.order_no,
+       p.id,
+       s.quantity,
+       s.unit_price
+FROM sales_sheet AS s
+INNER JOIN sheet_products AS p
+  ON p.name = s.product;
+
+SELECT l.order_no,
+       p.id,
+       p.name,
+       p.category,
+       l.quantity,
+       l.unit_price
+FROM sheet_lines AS l
+INNER JOIN sheet_products AS p
+  ON p.id = l.product_id
+WHERE l.order_no IN (5, 7)
+ORDER BY l.order_no, p.id;
+```
+</Exercise>
+
+<Exercise dataset="sales-sheet" hint="Sau khi tách, danh mục của một sản phẩm chỉ nằm ở một hàng trong sheet_products: UPDATE đúng hàng đó. Câu SELECT cuối phải đọc từ các bảng mới, vì sales_sheet vẫn giữ danh mục cũ. Trình chấm chỉ so kết quả cuối, nên bạn tự giữ đúng cách làm: sửa ở bảng mới.">
+Lợi ích của việc tách bảng: đổi một thông tin chỉ cần sửa một chỗ. Tạo `sheet_products` (`product` chữ, khóa chính; `category` chữ, bắt buộc) và `sheet_lines` (`order_no`, `product` trỏ tới `sheet_products`, `quantity`, `unit_price`, khóa chính là cặp `order_no`, `product`) từ `sales_sheet`. Rồi cửa hàng quyết định chuyển **Ly sứ men lam** sang danh mục mới `Quà tặng`. Sau thay đổi đó, tính doanh thu (tổng `quantity * unit_price`) của mỗi danh mục, gồm 2 cột theo thứ tự: danh mục, doanh thu; sắp theo doanh thu giảm dần.
+
+```sql
+CREATE TABLE sheet_products (
+  product  TEXT NOT NULL PRIMARY KEY,
+  category TEXT NOT NULL
+);
+
+CREATE TABLE sheet_lines (
+  order_no   INTEGER NOT NULL,
+  product    TEXT NOT NULL REFERENCES sheet_products (product),
+  quantity   INTEGER NOT NULL,
+  unit_price INTEGER NOT NULL,
+  PRIMARY KEY (order_no, product)
+);
+
+INSERT INTO sheet_products (product, category)
+SELECT DISTINCT product, category
+FROM sales_sheet;
+
+INSERT INTO sheet_lines (order_no, product, quantity, unit_price)
+SELECT order_no,
+       product,
+       quantity,
+       unit_price
+FROM sales_sheet;
+
+UPDATE sheet_products
+SET category = 'Quà tặng'
+WHERE product = 'Ly sứ men lam';
+
+SELECT p.category,
+       SUM(l.quantity * l.unit_price) AS doanh_thu
+FROM sheet_lines AS l
+INNER JOIN sheet_products AS p
+  ON p.product = l.product
+GROUP BY p.category
+ORDER BY doanh_thu DESC;
+```
+</Exercise>
+
+<Exercise hint="So cột total lưu sẵn với tổng tính lại từ order_items: JOIN, GROUP BY theo đơn, rồi HAVING so hai giá trị." starter={"-- Phần dựng sẵn: lưu tổng tiền rồi sửa chi tiết hai đơn (giữ nguyên)\nALTER TABLE orders\nADD COLUMN total INTEGER;\n\nUPDATE orders\nSET total = (\n  SELECT SUM(oi.quantity * oi.unit_price)\n  FROM order_items AS oi\n  WHERE oi.order_id = orders.id\n);\n\nUPDATE order_items\nSET quantity = 3\nWHERE order_id = 1\n  AND product_id = 2;\n\nUPDATE order_items\nSET quantity = 1\nWHERE order_id = 5\n  AND product_id = 8;\n\n-- Viết câu truy vấn của bạn ở đây\n"}>
+Ô bài tập dựng sẵn tình huống phi chuẩn hóa: bảng `orders` có thêm cột `total` (tổng tiền lưu sẵn), sau đó chi tiết của vài đơn bị sửa mà không ai cập nhật `total`. Giữ nguyên phần dựng sẵn, rồi viết câu truy vấn tìm **các đơn có tổng lưu sẵn khác tổng tính lại** từ `order_items` (tính mọi trạng thái). Kết quả gồm 3 cột theo thứ tự: mã đơn, tổng lưu sẵn, tổng tính lại; sắp theo mã đơn.
+
+```sql
+ALTER TABLE orders
+ADD COLUMN total INTEGER;
+
+UPDATE orders
+SET total = (
+  SELECT SUM(oi.quantity * oi.unit_price)
+  FROM order_items AS oi
+  WHERE oi.order_id = orders.id
+);
+
+UPDATE order_items
+SET quantity = 3
+WHERE order_id = 1
+  AND product_id = 2;
+
+UPDATE order_items
+SET quantity = 1
+WHERE order_id = 5
+  AND product_id = 8;
+
+SELECT o.id,
+       o.total,
+       SUM(oi.quantity * oi.unit_price) AS tinh_lai
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+GROUP BY o.id, o.total
+HAVING o.total <> SUM(oi.quantity * oi.unit_price)
+ORDER BY o.id;
+```
+</Exercise>
+
+**Câu hỏi suy nghĩ** (không chấm tự động). Bảng `staff_skills` có khóa chính (`staff_id`, `skill`) và các cột `staff_name`, `skill_level`. Cột nào làm bảng vi phạm 2NF, và nên tách thế nào?
+
+<details>
+<summary>Đáp án</summary>
+
+`staff_name` chỉ cần `staff_id` để xác định, không cần `skill`: nó chỉ phụ thuộc vào một phần của khóa, nên bảng vi phạm 2NF. Tách `staff_name` về bảng `staff (id, name)`; bảng `staff_skills` chỉ giữ `staff_id`, `skill`, `skill_level`, vì `skill_level` (một người giỏi một kỹ năng tới mức nào) cần cả hai cột của khóa.
+</details>
+
+Muốn sửa `order_items` và `orders.total` cùng thành công hoặc cùng không xảy ra, bạn cần **transaction**, chủ đề của bài tiếp theo.

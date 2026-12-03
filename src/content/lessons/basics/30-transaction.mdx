@@ -1,0 +1,390 @@
+---
+title: Transaction
+description: Gom nhiều câu lệnh thành một khối với BEGIN, COMMIT, ROLLBACK để chúng cùng thành công hoặc cùng không có hiệu lực, hiểu ACID qua ví dụ đặt hàng, và biết xử lý khi một câu lệnh lỗi giữa chừng.
+order: 30
+---
+
+Khách đặt một đơn hàng, cửa hàng phải làm ba việc: thêm một hàng (row) vào `orders`, thêm các món vào `order_items`, và trừ tồn kho trong `products`. Ba câu lệnh (statement) riêng biệt. Nếu câu thứ nhất chạy xong mà câu thứ ba bị lỗi, hoặc máy chủ mất điện giữa chừng, database sẽ có một đơn hàng mà kho không bị trừ: dữ liệu nửa vời, sai mà không ai hay.
+
+Bài 29 kết thúc với đúng loại rắc rối này: sửa `order_items` mà `orders.total` không được sửa theo. Bài này giới thiệu **transaction** (giao dịch): cách gom nhiều câu lệnh thành một khối, và database bảo đảm cả khối được **chốt trọn vẹn hoặc hủy trọn vẹn**, kể cả khi mất điện giữa chừng. (Khi một câu trong khối báo lỗi, trên SQLite và MySQL thì chốt hay hủy là việc bạn quyết định, như phần sau sẽ cho thấy.)
+
+## Mỗi câu lệnh là một transaction riêng
+
+Từ bài 24 tới giờ, bạn chạy `INSERT`, `UPDATE`, `DELETE` mà chưa từng nghe tới transaction. Thật ra database vẫn dùng nó: khi bạn không nói gì, **mỗi câu lệnh tự là một transaction**, được chốt ngay khi chạy xong. Chế độ này gọi là tự chốt (autocommit). Đó là lý do bài 24 và 25 nói "một hàng vi phạm thì cả câu lệnh bị hủy": cả câu là một khối. Nhưng các câu khác nhau thì không dính gì với nhau.
+
+Ô dưới đây đặt đơn 21: khách 8 mua 10 hộp Trà sen Tây Hồ, trong khi kho chỉ còn 8 hộp.
+
+<Playground expect="error">
+```sql
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (21, 8, '2025-11-20', 'chờ xác nhận');
+
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (21, 7, 10, 390000);
+
+UPDATE products
+SET stock = stock - 10
+WHERE id = 7;
+```
+</Playground>
+
+Câu thứ ba báo `CHECK constraint failed: stock >= 0`: bảng (table) `products` có ràng buộc (constraint) `CHECK (stock >= 0)`: tồn kho không được âm, nên câu `UPDATE` bị hủy. Nhưng hai câu đầu đã chạy xong và đã được chốt.
+
+<Callout type="try">
+Sau khi chạy ô trên (không bấm Khôi phục), xóa hết câu lệnh trong ô và chạy `SELECT id, status FROM orders WHERE id = 21;` `SELECT order_id, product_id, quantity FROM order_items WHERE order_id = 21;` và `SELECT stock FROM products WHERE id = 7;`. Đơn 21 vẫn còn, có món (10 hộp sản phẩm 7), nhưng kho vẫn là 8. Cửa hàng vừa nhận một đơn 10 hộp mà kho chỉ có 8, và thông báo lỗi chỉ nói về tồn kho, không nhắc gì tới việc đơn 21 và món của nó đã được lưu.
+</Callout>
+
+## BEGIN … COMMIT: gom thành một khối
+
+`BEGIN` mở một transaction. Mọi câu lệnh sau đó thuộc về transaction này, cho tới khi gặp `COMMIT` (chốt: lưu hẳn mọi thay đổi) hoặc `ROLLBACK` (hủy: bỏ hết mọi thay đổi). Đặt đơn đúng cách, lần này với 2 hộp:
+
+<Playground>
+```sql
+BEGIN;
+
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (21, 8, '2025-11-20', 'chờ xác nhận');
+
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (21, 7, 2, 390000);
+
+UPDATE products
+SET stock = stock - 2
+WHERE id = 7;
+
+COMMIT;
+
+SELECT o.id,
+       oi.quantity,
+       p.name,
+       p.stock
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.id = 21;
+```
+</Playground>
+
+Kết quả (result set) có một hàng: đơn 21 mua 2 hộp Trà sen Tây Hồ 100g, tồn kho còn 6. Ba câu lệnh giữa `BEGIN` và `COMMIT` được chốt cùng lúc. Trước `COMMIT`, chúng chỉ là thay đổi "tạm": người khác đang đọc database chưa thấy, và có thể hủy bỏ.
+
+<Callout type="note">
+Mỗi ô thực hành giữ nguyên database giữa các lần bấm Chạy, kể cả một transaction đang mở. Chạy lại một ô đã thêm đơn 21 sẽ báo `UNIQUE constraint failed: orders.id`; nếu lỗi đó xảy ra sau `BEGIN`, lần chạy kế tiếp còn báo `cannot start a transaction within a transaction`. Gặp hai lỗi này thì bấm Khôi phục.
+</Callout>
+
+Về cách viết: PostgreSQL và MySQL nhận cả `BEGIN` lẫn `START TRANSACTION` (cách viết của chuẩn SQL); SQLite chỉ nhận `BEGIN` hoặc `BEGIN TRANSACTION`. Khóa học dùng `BEGIN` cho ngắn.
+
+## ROLLBACK: hủy mọi thay đổi
+
+`ROLLBACK` đưa database về đúng trạng thái lúc `BEGIN`, như thể các câu lệnh ở giữa chưa từng chạy:
+
+<Playground>
+```sql
+BEGIN;
+
+DELETE FROM order_items;
+
+SELECT COUNT(*) AS trong_transaction
+FROM order_items;
+
+ROLLBACK;
+
+SELECT COUNT(*) AS sau_rollback
+FROM order_items;
+```
+</Playground>
+
+Bảng đầu ra `0`: bên trong transaction, `DELETE` thiếu `WHERE` đã xóa hết chi tiết đơn (lỗi kinh điển của bài 25). Bảng sau ra `34`: `ROLLBACK` trả lại cả 34 hàng. Một thói quen của người làm nghề khi phải sửa dữ liệu thật bằng tay: mở `BEGIN`, chạy câu sửa, `SELECT` kiểm tra, rồi mới quyết định `COMMIT` hay `ROLLBACK`.
+
+Bài 28 hẹn rằng trên SQLite và PostgreSQL, ngay cả `DROP TABLE` cũng hủy được nếu nằm trong transaction:
+
+<Playground>
+```sql
+BEGIN TRANSACTION;
+
+DROP TABLE order_items;
+
+ROLLBACK;
+
+SELECT COUNT(*) AS so_hang
+FROM order_items;
+```
+</Playground>
+
+Bảng `order_items` vẫn còn nguyên 34 hàng. (Ô này viết `BEGIN TRANSACTION`, cách viết đầy đủ của `BEGIN`.) Trên MySQL thì không được: MySQL tự chốt transaction trước mỗi lệnh đổi cấu trúc như `DROP TABLE`, `ALTER TABLE`, nên `ROLLBACK` sau đó không còn gì để hủy.
+
+## Khi một câu lệnh lỗi giữa transaction
+
+Quay lại đơn 10 hộp Trà sen, lần này trong transaction:
+
+<Playground expect="error">
+```sql
+BEGIN;
+
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (21, 8, '2025-11-20', 'chờ xác nhận');
+
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (21, 7, 10, 390000);
+
+UPDATE products
+SET stock = stock - 10
+WHERE id = 7;
+
+COMMIT;
+```
+</Playground>
+
+Câu `UPDATE` vẫn báo `CHECK constraint failed: stock >= 0`, và ô thực hành dừng ở đó, không chạy tới `COMMIT`. Điều quan trọng cần biết: trên SQLite, với lỗi như vi phạm ràng buộc, database chỉ hủy **câu lệnh bị lỗi** (một số lỗi nặng như đầy đĩa mới hủy cả transaction). Transaction vẫn đang mở, và đơn 21 cùng chi tiết của nó vẫn nằm trong đó, chờ `COMMIT` hoặc `ROLLBACK`. Database không tự quyết thay bạn.
+
+<Callout type="try">
+Sau khi chạy ô trên (không bấm Khôi phục), xóa hết câu lệnh và chạy `BEGIN;`: SQLite báo `cannot start a transaction within a transaction`, bằng chứng là transaction cũ vẫn đang mở. Rồi chạy `ROLLBACK;` và `SELECT COUNT(*) AS so_don FROM orders;`: kết quả là 20, đơn 21 đã bị hủy cùng mọi thứ trong transaction.
+</Callout>
+
+Trong ứng dụng thật, đoạn code gọi database làm đúng việc này: chạy các câu lệnh sau `BEGIN`; câu nào báo lỗi thì gửi `ROLLBACK`; tất cả chạy xong thì gửi `COMMIT`.
+
+PostgreSQL xử lý lỗi chặt hơn: sau một lỗi, transaction rơi vào trạng thái hỏng, mọi câu lệnh tiếp theo đều bị từ chối cho tới khi bạn kết thúc transaction, và `COMMIT` lúc đó thực chất là `ROLLBACK` (ví dụ chạy trên PostgreSQL):
+
+```sql
+-- PostgreSQL, sau khi một câu trong transaction bị lỗi:
+SELECT 1;
+-- LỖI: current transaction is aborted, commands ignored until end of transaction block
+COMMIT;
+-- không lỗi, nhưng mọi thay đổi trong transaction bị hủy
+```
+
+## ACID: bốn điều transaction bảo đảm
+
+Người ta tóm tắt những gì transaction bảo đảm bằng bốn chữ cái **ACID**. Với đơn hàng của cửa hàng:
+
+- **A**tomicity (tính nguyên tử): cả khối là một đơn vị không chia được. Thêm đơn, thêm món, trừ kho: khi chốt thì cả ba cùng có hiệu lực, khi hủy (bằng `ROLLBACK`, hoặc vì mất điện trước `COMMIT`) thì không việc nào có hiệu lực. Database không bao giờ chốt nửa khối; còn khi một câu báo lỗi, trên SQLite và MySQL chọn chốt hay hủy là việc của bạn (trên PostgreSQL thì chỉ còn cách hủy).
+- **C**onsistency (tính nhất quán): sau khi chốt, dữ liệu thỏa mọi ràng buộc đã khai báo (bài 27). Transaction không được để lại tồn kho âm hay chi tiết đơn trỏ tới đơn không tồn tại.
+- **I**solation (tính cô lập): nhiều transaction chạy cùng lúc không nhìn thấy thay đổi dở dang của nhau. Hai khách cùng đặt hộp Trà sen cuối cùng: database xử lý thế nào để không bán một hộp hai lần? Câu trả lời phụ thuộc mức cô lập và cách viết câu lệnh, là chủ đề lớn sẽ học ở lộ trình PostgreSQL và MySQL.
+- **D**urability (tính bền vững): khi `COMMIT` báo thành công, thay đổi đã được ghi xuống đĩa an toàn. Mất điện ngay sau đó, đơn hàng vẫn còn khi máy khởi động lại.
+
+## Bên trong database: COMMIT ghi gì xuống đĩa
+
+Để làm được A và D, database không ghi đè dữ liệu cũ một cách mù quáng. Mỗi database có cách riêng, nhưng ý chung giống nhau: ghi một **nhật ký** (log) riêng bên cạnh dữ liệu, và `COMMIT` chỉ báo thành công khi thay đổi (hoặc nhật ký đủ để dựng lại nó) đã chắc chắn nằm trên đĩa.
+
+- **SQLite** (chế độ mặc định, rollback journal): trước khi sửa một trang dữ liệu, SQLite chép **bản cũ** của trang đó ra một file nhật ký. `COMMIT` ghi xong dữ liệu mới rồi xóa nhật ký. `ROLLBACK`, hoặc khởi động lại sau khi máy sập giữa chừng, thì chép các bản cũ trong nhật ký trở lại. SQLite còn có chế độ WAL, hoạt động theo kiểu ngược lại.
+- **PostgreSQL**: ghi các thay đổi vào WAL (write-ahead log, nhật ký ghi trước), nhật ký dùng để **làm lại** thay đổi. Khi sửa một hàng, PostgreSQL không ghi đè mà thêm một phiên bản mới của hàng vào bảng, giữ nguyên phiên bản cũ. `ROLLBACK` chỉ cần đánh dấu transaction là đã hủy, thế là các phiên bản mới trở thành vô hình. Khởi động lại sau sự cố, PostgreSQL đọc WAL để làm lại các transaction đã chốt; transaction chưa chốt đơn giản là không bao giờ được coi là đã chốt. Lộ trình PostgreSQL sẽ nói kỹ cơ chế nhiều phiên bản này.
+
+Việc "chắc chắn đã nằm trên đĩa" tốn thời gian, vì phải chờ ổ đĩa xác nhận. Đây là lời giải cho điều bài 24 đã nhắc (mỗi câu lệnh chốt một lần): ở chế độ tự chốt, thêm 10000 hàng bằng 10000 câu `INSERT` là 10000 lần chờ đĩa; gói cả 10000 câu trong một `BEGIN … COMMIT` thì chỉ chờ đĩa một lần, nhanh hơn nhiều lần.
+
+Trong lúc một transaction đang ghi, database phải ngăn người khác làm hỏng nó. SQLite đơn giản nhất: tại một thời điểm chỉ một transaction được ghi vào cả database, các transaction ghi khác phải chờ. PostgreSQL và MySQL tinh vi hơn, cho nhiều transaction ghi cùng lúc vào những hàng khác nhau. Vì vậy, transaction nên **ngắn**: mở, làm việc cần làm, chốt ngay.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Tưởng lỗi sẽ tự hủy cả transaction">
+Trên SQLite và MySQL, với lỗi như vi phạm ràng buộc, một câu lệnh lỗi chỉ hủy chính câu đó; các câu trước vẫn nằm trong transaction đang mở. Nếu sau đó bạn (hoặc ứng dụng) gửi `COMMIT`, những thay đổi dở dang đó được chốt. Khi có lỗi, luôn gửi `ROLLBACK`.
+</Callout>
+
+<Callout type="warn" title="Quên COMMIT">
+Mở `BEGIN`, chạy câu sửa, `SELECT` thấy đúng, rồi đóng công cụ: trên cả ba database, transaction chưa chốt bị hủy khi kết nối đóng, mọi thay đổi mất. Trong lúc chưa chốt, transaction còn giữ khóa (lock) và có thể làm người khác phải chờ.
+</Callout>
+
+<Callout type="warn" title="Transaction quá dài">
+Mở transaction rồi chờ người dùng bấm nút, hoặc gọi một dịch vụ bên ngoài chậm chạp ở giữa: trong suốt thời gian đó, các thay đổi bị giữ lại và người khác có thể phải chờ. Chuẩn bị mọi thứ trước, chỉ mở transaction cho đúng phần đọc và ghi database.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite | PostgreSQL | MySQL (InnoDB) |
+|---|---|---|---|
+| Mở transaction | `BEGIN`, `BEGIN TRANSACTION` | `BEGIN`, `START TRANSACTION` | `START TRANSACTION`, `BEGIN` |
+| Mặc định khi không mở transaction | mỗi câu tự chốt | mỗi câu tự chốt | mỗi câu tự chốt |
+| Một câu vi phạm ràng buộc trong transaction | chỉ hủy câu đó, transaction vẫn mở | transaction hỏng, chỉ còn cách `ROLLBACK` | chỉ hủy câu đó, transaction vẫn mở |
+| `CREATE`/`ALTER`/`DROP TABLE` trong transaction | hủy được bằng `ROLLBACK` | hủy được bằng `ROLLBACK` | tự chốt transaction, không hủy được |
+| Nhiều transaction ghi cùng lúc | một transaction ghi tại một thời điểm | nhiều, theo từng hàng | nhiều, theo từng hàng |
+
+## Tóm tắt
+
+- Không mở transaction thì mỗi câu lệnh tự là một transaction và được chốt ngay; các câu khác nhau không dính gì với nhau, nên lỗi ở câu sau để lại dữ liệu nửa vời.
+- `BEGIN` mở transaction; `COMMIT` chốt mọi thay đổi; `ROLLBACK` hủy mọi thay đổi từ lúc `BEGIN`. Trên SQLite và PostgreSQL, `ROLLBACK` hủy được cả `DROP TABLE`.
+- Trên SQLite, câu lệnh lỗi chỉ hủy chính nó, transaction vẫn mở: phải tự `ROLLBACK`. PostgreSQL đưa transaction vào trạng thái hỏng cho tới khi kết thúc.
+- ACID: nguyên tử (cả khối hoặc không gì), nhất quán (thỏa ràng buộc), cô lập (không thấy thay đổi dở dang của nhau), bền vững (đã chốt là còn).
+- `COMMIT` chờ thay đổi được ghi chắc chắn xuống đĩa; gom nhiều câu ghi vào một transaction nhanh hơn chốt từng câu. Giữ transaction ngắn.
+
+## Bài tập
+
+<Exercise hint="Đọc kỹ câu cuối của transaction: nó lưu hay hủy những gì đã làm?" starter={"BEGIN;\n\nUPDATE products\nSET price = price * 110 / 100\nWHERE category = 'Trà';\n\nROLLBACK;\n\nSELECT name, price\nFROM products\nWHERE category = 'Trà'\nORDER BY price;"}>
+Cửa hàng tăng giá mọi sản phẩm trà thêm 10% (giữ số nguyên như bài 25), làm trong một transaction. Nhưng đoạn lệnh dưới đây chạy xong thì giá trà **không đổi**. Sửa nó để thay đổi được lưu, và đổi câu `SELECT` cuối để lấy **mọi sản phẩm** (để thấy sản phẩm khác không bị tăng nhầm). Kết quả gồm 3 cột theo thứ tự: mã, tên sản phẩm, giá; sắp theo mã.
+
+```sql
+BEGIN;
+
+UPDATE products
+SET price = price * 110 / 100
+WHERE category = 'Trà';
+
+COMMIT;
+
+SELECT id,
+       name,
+       price
+FROM products
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Bốn câu lệnh giữa BEGIN và COMMIT: thêm đơn, thêm hai món (một câu INSERT nhiều hàng cũng được), trừ kho hai sản phẩm. Câu SELECT cuối nối ba bảng.">
+Khách Lý Kim Chi (khách 10) đặt đơn 21 ngày 2025-11-21, trạng thái `chờ xác nhận`, gồm 3 hộp Bánh đậu xanh Hải Dương và 1 cái Cà phê phin nhôm, theo giá hiện tại của cửa hàng (tự tra mã và giá trong `products`). Trong **một transaction**, thêm đơn, thêm chi tiết đơn, và trừ kho cả hai sản phẩm. Rồi lấy các món của đơn 21, gồm 7 cột (column) theo thứ tự: mã đơn, mã khách, ngày đặt, mã sản phẩm, số lượng, đơn giá, tồn kho còn lại; sắp theo mã sản phẩm.
+
+```sql
+BEGIN;
+
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (21, 10, '2025-11-21', 'chờ xác nhận');
+
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (21, 9, 3, 55000),
+       (21, 1, 1, 45000);
+
+UPDATE products
+SET stock = stock - 3
+WHERE id = 9;
+
+UPDATE products
+SET stock = stock - 1
+WHERE id = 1;
+
+COMMIT;
+
+SELECT o.id,
+       o.customer_id,
+       o.ordered_on,
+       oi.product_id,
+       oi.quantity,
+       oi.unit_price,
+       p.stock
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.id = 21
+ORDER BY oi.product_id;
+```
+</Exercise>
+
+<Exercise hint="Hai transaction nối tiếp: transaction đầu chạy UPDATE nhầm rồi kết thúc bằng ROLLBACK; transaction sau chỉ sửa Trà sen rồi COMMIT.">
+Nhân viên kho được báo "Bánh hết hàng". Họ mở một transaction, đặt tồn kho của **mọi sản phẩm danh mục Bánh** về 0, rồi `SELECT` kiểm tra và nhận ra mình nhầm: chỉ Bánh pía hết, còn sản phẩm thật sự vừa hết là **Trà sen Tây Hồ**. Viết lại đúng chuyện đó: transaction thứ nhất (cập nhật nhầm, kiểm tra, **hủy**), rồi transaction thứ hai chỉ đặt tồn kho của Trà sen Tây Hồ (sản phẩm 7) về 0 và chốt. Cuối cùng lấy 2 cột theo thứ tự cho **mọi sản phẩm**: mã, tồn kho; sắp theo mã.
+
+```sql
+BEGIN;
+
+UPDATE products
+SET stock = 0
+WHERE category = 'Bánh';
+
+SELECT id, stock
+FROM products
+WHERE category = 'Bánh';
+
+ROLLBACK;
+
+BEGIN;
+
+UPDATE products
+SET stock = 0
+WHERE id = 7;
+
+COMMIT;
+
+SELECT id, stock
+FROM products
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Hai UPDATE trong cùng một transaction: một cho order_items, một cho orders.total (tính lại bằng truy vấn con tương quan (correlated subquery) như phần dựng sẵn, nhưng chỉ cho đơn 1)." starter={"-- Phần dựng sẵn (giữ nguyên): bảng orders có cột total lưu sẵn tổng tiền\nALTER TABLE orders\nADD COLUMN total INTEGER;\n\nUPDATE orders\nSET total = (\n  SELECT SUM(oi.quantity * oi.unit_price)\n  FROM order_items AS oi\n  WHERE oi.order_id = orders.id\n);\n\n-- Viết transaction của bạn ở đây\n"}>
+Tiếp tục tình huống phi chuẩn hóa (denormalization) của bài 29: bảng `orders` có cột `total` lưu sẵn tổng tiền (phần dựng sẵn đã tính cho mọi đơn). Cửa hàng phát hiện đơn 1 (đơn đã giao) bị ghi nhầm số lượng: thực tế khách mua 3 gói Robusta (sản phẩm 2), không phải 2. Trong **một transaction**, sửa số lượng ở `order_items` **và** cập nhật `total` của đơn 1 cho khớp. Rồi lấy 3 cột theo thứ tự cho đơn 1: mã đơn, tổng lưu sẵn, tổng tính lại từ `order_items`.
+
+```sql
+ALTER TABLE orders
+ADD COLUMN total INTEGER;
+
+UPDATE orders
+SET total = (
+  SELECT SUM(oi.quantity * oi.unit_price)
+  FROM order_items AS oi
+  WHERE oi.order_id = orders.id
+);
+
+BEGIN;
+
+UPDATE order_items
+SET quantity = 3
+WHERE order_id = 1
+  AND product_id = 2;
+
+UPDATE orders
+SET total = (
+  SELECT SUM(oi.quantity * oi.unit_price)
+  FROM order_items AS oi
+  WHERE oi.order_id = orders.id
+)
+WHERE id = 1;
+
+COMMIT;
+
+SELECT o.id,
+       o.total,
+       SUM(oi.quantity * oi.unit_price) AS tinh_lai
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.id = 1
+GROUP BY o.id, o.total;
+```
+</Exercise>
+
+<Exercise hint="INSERT … SELECT (bài 24) chép các món của đơn 1 sang đơn 21 với giá trong products; UPDATE trừ kho dùng truy vấn con tương quan (bài 25) lấy số lượng của từng sản phẩm trong đơn 21.">
+Chị Nguyễn Thu Hà (khách 1) muốn **đặt lại y hệt đơn 1** của mình. Trong một transaction: thêm đơn 21 cho khách 1, ngày 2025-11-21, trạng thái `chờ xác nhận`; chép mọi món của đơn 1 sang đơn 21 với cùng số lượng nhưng theo **giá hiện tại** trong `products` (giá đã đổi kể từ đơn 1); trừ kho các sản phẩm đó đúng bằng số lượng đã đặt. Rồi lấy các món của đơn 21, gồm 7 cột theo thứ tự: mã đơn, mã khách, ngày đặt, mã sản phẩm, số lượng, đơn giá, tồn kho còn lại; sắp theo mã sản phẩm.
+
+```sql
+BEGIN;
+
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (21, 1, '2025-11-21', 'chờ xác nhận');
+
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+SELECT 21,
+       oi.product_id,
+       oi.quantity,
+       p.price
+FROM order_items AS oi
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE oi.order_id = 1;
+
+UPDATE products
+SET stock = stock - (
+  SELECT oi.quantity
+  FROM order_items AS oi
+  WHERE oi.order_id = 21
+    AND oi.product_id = products.id
+)
+WHERE id IN (SELECT product_id FROM order_items WHERE order_id = 21);
+
+COMMIT;
+
+SELECT o.id,
+       o.customer_id,
+       o.ordered_on,
+       oi.product_id,
+       oi.quantity,
+       oi.unit_price,
+       p.stock
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.id = 21
+ORDER BY oi.product_id;
+```
+</Exercise>
+
+Bạn đã biết ghi dữ liệu an toàn. Bài tiếp theo quay về phía đọc: khi bảng có hàng triệu hàng, làm sao để câu truy vấn (query) vẫn nhanh, nhờ **index** (chỉ mục).

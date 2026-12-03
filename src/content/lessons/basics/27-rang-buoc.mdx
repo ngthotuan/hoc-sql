@@ -1,0 +1,474 @@
+---
+title: Ràng buộc dữ liệu
+description: Khai báo NOT NULL, DEFAULT, PRIMARY KEY, UNIQUE, CHECK, FOREIGN KEY … REFERENCES và ON DELETE để database tự chặn dữ liệu sai, và biết những chỗ SQLite kiểm lỏng hơn PostgreSQL.
+order: 27
+---
+
+Các bảng (table) ở bài 26 nhận mọi thứ: hai nhà cung cấp trùng mã, nhà cung cấp không có tên, phiếu nhập có giá nhập âm. Trong khi đó, các bảng của cửa hàng từ chối những dữ liệu như vậy: bài 24 đã thấy lỗi khi thêm khách trùng mã, sản phẩm giá âm, đơn của khách không tồn tại. Khác biệt nằm ở **ràng buộc** (constraint): những luật được khai báo ngay trong `CREATE TABLE`, và database tự kiểm tra **mỗi lần** có hàng (row) được thêm hoặc sửa.
+
+Bài này dạy bạn tự khai báo các ràng buộc đó. Vì sao cần chúng, khi ứng dụng đã có thể tự kiểm tra trước khi ghi? Vì dữ liệu đi vào database bằng nhiều đường: trang web, ứng dụng điện thoại, một câu `UPDATE` gõ tay lúc nửa đêm. Đường nào cũng có thể quên kiểm tra. Ràng buộc nằm ở chỗ mọi đường đều phải đi qua, nên nó là **tuyến phòng thủ cuối cùng** cho dữ liệu đúng.
+
+## NOT NULL và DEFAULT
+
+Ô dưới đây viết lại bảng `suppliers` của bài 26, lần này mỗi cột (column) có thêm ràng buộc đứng sau kiểu dữ liệu (data type).
+
+<Playground>
+```sql
+CREATE TABLE suppliers (
+  id      INTEGER PRIMARY KEY,
+  name    TEXT NOT NULL,
+  email   TEXT UNIQUE,
+  country TEXT NOT NULL DEFAULT 'Việt Nam'
+);
+
+INSERT INTO suppliers (id, name, email)
+VALUES (1, 'Xưởng rang Cầu Đất', 'caudat@example.com'),
+       (3, 'Chè Thái Nguyên Xanh', NULL);
+
+INSERT INTO suppliers (id, name, email, country)
+VALUES (2, 'Kōno Coffee Tools', 'sales@example.jp', 'Nhật Bản');
+
+SELECT id,
+       name,
+       email,
+       country
+FROM suppliers
+ORDER BY id;
+```
+</Playground>
+
+Phần này nói về hai ràng buộc đầu; `PRIMARY KEY` và `UNIQUE` ở phần sau.
+
+- `name TEXT NOT NULL`: cột `name` không được để NULL. Nhà cung cấp nào cũng phải có tên.
+- `country TEXT NOT NULL DEFAULT 'Việt Nam'`: cột `country` không được NULL, và nếu câu `INSERT` **không nhắc tới** cột này thì database tự điền `'Việt Nam'`.
+
+Kết quả (result set) có ba nhà cung cấp. Câu `INSERT` đầu không có cột `country`, nên Xưởng rang Cầu Đất và Chè Thái Nguyên Xanh đều nhận giá trị mặc định `Việt Nam`. Câu `INSERT` thứ hai ghi rõ `'Nhật Bản'`, nên Kōno Coffee Tools giữ đúng giá trị đó. Bài 24 nói "cột không nhắc tới nhận giá trị mặc định, thường là NULL"; `DEFAULT` là cách bạn chọn giá trị mặc định khác NULL.
+
+<Callout type="try">
+Thêm một nhà cung cấp và ghi rõ `country` là `NULL`: `INSERT INTO suppliers (id, name, country) VALUES (4, 'Gốm Bát Tràng', NULL);` (bấm Khôi phục, rồi thêm câu này vào cuối ô). Câu lệnh (statement) báo `NOT NULL constraint failed: suppliers.country`. `DEFAULT` chỉ dùng khi cột **bị bỏ qua**; một NULL ghi rõ vẫn là NULL, và `NOT NULL` chặn nó.
+</Callout>
+
+Cột nào nên `NOT NULL`? Cột mà một hàng thiếu nó thì vô nghĩa: tên nhà cung cấp, ngày đặt đơn, số lượng. Cột thật sự có thể "chưa biết" thì để cho NULL: email của khách đặt qua điện thoại, ngày gửi của đơn chưa gửi (bài 7).
+
+## PRIMARY KEY và UNIQUE
+
+Bài 15 đã giới thiệu **khóa chính** (primary key): cột mà mỗi hàng có một giá trị riêng, không trùng, không NULL. Khai báo bằng `PRIMARY KEY` sau kiểu dữ liệu, như cột `id` ở trên. Một bảng có **tối đa một** khóa chính.
+
+`UNIQUE` cũng cấm trùng, nhưng một bảng có thể có nhiều cột `UNIQUE`, và cột `UNIQUE` vẫn được để NULL. Ở ô trên, `email` là `UNIQUE`: hai nhà cung cấp không được dùng chung một email, nhưng Chè Thái Nguyên Xanh chưa có email (NULL) vẫn được thêm.
+
+<Playground expect="error">
+```sql
+CREATE TABLE suppliers (
+  id    INTEGER PRIMARY KEY,
+  name  TEXT NOT NULL,
+  email TEXT UNIQUE
+);
+
+INSERT INTO suppliers (id, name, email)
+VALUES (1, 'Xưởng rang Cầu Đất', 'caudat@example.com'),
+       (2, 'Chè Thái Nguyên Xanh', NULL),
+       (3, 'Gốm Bát Tràng', NULL),
+       (4, 'Rang Xay Đà Lạt', 'caudat@example.com');
+```
+</Playground>
+
+SQLite báo `UNIQUE constraint failed: suppliers.email`. Lỗi đến từ hàng 4, dùng lại email của hàng 1. Hai hàng 2 và 3 cùng có email NULL thì **không** bị coi là trùng: NULL nghĩa là "chưa biết", và hai giá trị chưa biết không được coi là bằng nhau (bài 7). Như bài 24, một hàng vi phạm thì cả câu lệnh bị hủy: bảng vẫn trống.
+
+<Callout type="try">
+Bấm Khôi phục, xóa hàng 4 (`'Rang Xay Đà Lạt'`) khỏi câu `INSERT`, rồi thêm `SELECT id, email FROM suppliers;` vào cuối ô. Lần này ba hàng được thêm, hai trong số đó có email NULL.
+</Callout>
+
+Trùng khóa chính cho thông báo tương tự, `UNIQUE constraint failed: suppliers.id`, vì khóa chính bao gồm luôn tính không trùng. PostgreSQL ghi rõ tên ràng buộc bị vi phạm: `duplicate key value violates unique constraint "suppliers_pkey"`.
+
+### Khóa chính gồm nhiều cột
+
+Bài 15 gọi đây là **khóa ghép**. Bảng `order_items` không có cột `id`. Mỗi hàng được xác định bởi **cặp** (`order_id`, `product_id`): một sản phẩm chỉ xuất hiện một lần trong một đơn. Khóa chính nhiều cột được khai báo ở cuối danh sách cột, thành một dòng riêng:
+
+```sql
+CREATE TABLE purchase_items (
+  purchase_id INTEGER NOT NULL,
+  product_id  INTEGER NOT NULL,
+  quantity    INTEGER NOT NULL,
+  PRIMARY KEY (purchase_id, product_id)
+);
+```
+
+Khóa chính nhiều cột được khai báo thành một mục riêng trong danh sách (cách nhau bằng dấu phẩy như các cột), vì nó nói về nhiều cột cùng lúc; khóa học đặt mục này sau mọi cột, vì SQLite bắt buộc như vậy. Các cột của khóa ghép vẫn có `NOT NULL`, vì lý do ở phần ngay sau. Phần sau sẽ dùng bảng này.
+
+### Chỗ dễ dãi của SQLite: NULL trong khóa chính
+
+Bài 15 đã hẹn chuyện này. Theo chuẩn SQL, khóa chính không bao giờ NULL. SQLite giữ một lỗi cũ để tương thích với các ứng dụng viết từ trước: khóa chính **không phải** `INTEGER PRIMARY KEY` vẫn nhận NULL, trừ khi bạn khai báo thêm `NOT NULL`.
+
+<Playground>
+```sql
+CREATE TABLE coupons (
+  code    TEXT PRIMARY KEY,
+  percent INTEGER
+);
+
+INSERT INTO coupons (code, percent)
+VALUES (NULL, 10),
+       (NULL, 20);
+
+SELECT code, percent
+FROM coupons;
+```
+</Playground>
+
+Hai mã giảm giá cùng có `code` NULL, và SQLite nhận cả hai: khóa chính vừa NULL vừa "trùng". PostgreSQL từ chối ngay: `null value in column "code" of relation "coupons" violates not-null constraint`. Trên SQLite, mọi khóa chính không phải `INTEGER PRIMARY KEY` (khóa chính kiểu chữ, `INT PRIMARY KEY`, khóa ghép) đều nên có thêm `NOT NULL`, như `code TEXT NOT NULL PRIMARY KEY`.
+
+Còn `INTEGER PRIMARY KEY` thì đặc biệt theo hướng ngược lại: đưa NULL vào (hoặc bỏ qua cột) thì SQLite **tự cấp** mã kế tiếp, như bài 24 đã nói về việc thêm khách không ghi `id`. PostgreSQL không tự cấp mã cho cột `INTEGER`; lộ trình PostgreSQL sẽ dạy cột tự tăng.
+
+## CHECK: điều kiện cho giá trị
+
+`CHECK (điều_kiện)` bắt mọi hàng phải thỏa một điều kiện (condition). Bạn đã gặp nó trong bảng `products`: `CHECK (price > 0)`. Điều kiện viết y như trong `WHERE`, và có thể nhắc tới nhiều cột. Theo chuẩn SQL, `CHECK` nhắc tới nhiều cột phải viết thành dòng riêng ở cuối; MySQL bắt buộc điều này, SQLite và PostgreSQL thì dễ dãi hơn, nhưng viết như vậy để câu lệnh chạy được ở mọi nơi:
+
+<Playground expect="error">
+```sql
+CREATE TABLE promotions (
+  code      TEXT NOT NULL PRIMARY KEY,
+  percent   INTEGER NOT NULL CHECK (percent BETWEEN 1 AND 50),
+  starts_on DATE NOT NULL,
+  ends_on   DATE NOT NULL,
+  CHECK (ends_on >= starts_on)
+);
+
+INSERT INTO promotions (code, percent, starts_on, ends_on)
+VALUES ('BLACKFRIDAY', 25, '2025-11-30', '2025-11-20');
+```
+</Playground>
+
+Mức giảm 25% thỏa `CHECK` đầu, nhưng ngày kết thúc (20/11) đứng **trước** ngày bắt đầu (30/11), nên SQLite báo `CHECK constraint failed: ends_on >= starts_on`. Người nhập đã gõ đảo hai ngày; không có ràng buộc này, chương trình khuyến mãi sẽ không bao giờ có hiệu lực mà không ai hay.
+
+<Callout type="try">
+Bấm Khôi phục, đổi `'2025-11-30', '2025-11-20'` thành `'2025-11-20', '2025-11-30'`, và thêm `SELECT code, starts_on, ends_on FROM promotions;` vào cuối ô: câu lệnh chạy được và bảng có một chương trình. Đổi `25` thành `60` thì vi phạm `CHECK` của cột `percent`.
+</Callout>
+
+`CHECK` có một chỗ cần nhớ: nó chỉ chặn khi điều kiện ra **sai**. Nếu giá trị là NULL, điều kiện ra "không biết" (bài 7), và `CHECK` cho qua. Một cột `percent INTEGER CHECK (percent BETWEEN 1 AND 50)` không có `NOT NULL` vẫn nhận NULL. Muốn chặn cả NULL, thêm `NOT NULL` như ô trên. Tương tự, `unit_cost INTEGER NOT NULL CHECK (unit_cost > 0)` trên bảng `purchases` sẽ chặn giá nhập âm mà bài 26 nhắc tới.
+
+<Callout type="note" title="Dùng CHECK để vá chỗ dễ dãi của SQLite">
+Bài 26 đã thấy SQLite nhận chữ vào cột `INTEGER` và chuỗi dài hơn `VARCHAR(10)`. Nếu không dùng bảng `STRICT`, `CHECK` chặn được cả hai: `quantity INTEGER CHECK (TYPEOF(quantity) = 'integer')` từ chối `'bốn mươi'` với lỗi `CHECK constraint failed: TYPEOF(quantity) = 'integer'` (còn `'40'` vẫn được nhận, vì SQLite đã đổi nó thành số 40 trước khi kiểm), và `code TEXT CHECK (LENGTH(code) <= 10)` từ chối chuỗi dài hơn 10 ký tự. Điều kiện `TYPEOF` còn chặn luôn NULL, vì `TYPEOF(NULL)` là `'null'`; muốn cho phép NULL thì viết `CHECK (quantity IS NULL OR TYPEOF(quantity) = 'integer')`.
+</Callout>
+
+## FOREIGN KEY … REFERENCES: liên kết giữa các bảng
+
+**Khóa ngoại** (foreign key) là cột trỏ tới khóa chính của bảng khác (bài 15), hoặc của chính bảng đó như `referred_by`. Khai báo nó bằng `REFERENCES bảng (cột)`: database sẽ từ chối giá trị không có trong bảng được trỏ tới. Ô dưới đây tạo phiếu nhập hàng (`purchases`) trỏ tới nhà cung cấp, và chi tiết phiếu nhập (`purchase_items`) trỏ tới phiếu nhập và sản phẩm của cửa hàng:
+
+<Playground expect="error">
+```sql
+CREATE TABLE suppliers (
+  id   INTEGER PRIMARY KEY,
+  name TEXT NOT NULL
+);
+
+CREATE TABLE purchases (
+  id           INTEGER PRIMARY KEY,
+  supplier_id  INTEGER NOT NULL REFERENCES suppliers (id),
+  purchased_on DATE NOT NULL
+);
+
+CREATE TABLE purchase_items (
+  purchase_id INTEGER NOT NULL,
+  product_id  INTEGER NOT NULL,
+  quantity    INTEGER NOT NULL CHECK (quantity > 0),
+  PRIMARY KEY (purchase_id, product_id),
+  FOREIGN KEY (purchase_id) REFERENCES purchases (id),
+  FOREIGN KEY (product_id) REFERENCES products (id)
+);
+
+INSERT INTO suppliers (id, name)
+VALUES (1, 'Xưởng rang Cầu Đất');
+
+INSERT INTO purchases (id, supplier_id, purchased_on)
+VALUES (1, 1, '2025-11-03'),
+       (2, 9, '2025-11-10');
+```
+</Playground>
+
+SQLite báo `FOREIGN KEY constraint failed`: phiếu nhập 2 ghi nhà cung cấp số 9, mà bảng `suppliers` chỉ có nhà cung cấp số 1. Thông báo của SQLite không nói cột nào; PostgreSQL nói rõ: `insert or update on table "purchases" violates foreign key constraint "purchases_supplier_id_fkey"`.
+
+Có hai cách viết khóa ngoại, cho cùng một kết quả:
+
+- Ngay sau cột: `supplier_id INTEGER NOT NULL REFERENCES suppliers (id)`.
+- Thành dòng riêng ở cuối: `FOREIGN KEY (product_id) REFERENCES products (id)`. Cách này cần khi khóa ngoại gồm nhiều cột, và giúp gom mọi liên kết về một chỗ.
+
+Bảng mới trỏ được tới bảng có sẵn: `purchase_items.product_id` trỏ tới `products`. PostgreSQL và MySQL bắt bảng được trỏ tới phải có trước khi tạo bảng con. SQLite cho tạo bảng con trước. Nhưng khi kiểm tra khóa ngoại đang bật, như trong ô thực hành, mọi `INSERT` vào bảng con sẽ báo `no such table` cho tới khi có bảng cha (phần ngay sau nói về chế độ mặc định của SQLite). Vì vậy luôn tạo bảng cha trước: `suppliers`, rồi `purchases`, rồi `purchase_items`, giống thứ tự `INSERT` từ bảng cha tới bảng con ở bài 24.
+
+Bài 15 có nói khóa ngoại cũng trỏ được tới cột khác khóa chính. Điều kiện là cột được trỏ tới phải **không trùng**: khóa chính, hoặc cột `UNIQUE`. Ví dụ `supplier_email TEXT REFERENCES suppliers (email)` hợp lệ khi `email` là `UNIQUE`. Trỏ tới một cột có thể trùng (như `name`) thì database không biết hàng nào mới là hàng được trỏ tới: PostgreSQL báo `there is no unique constraint matching given keys for referenced table "suppliers"` ngay khi tạo bảng, SQLite báo `foreign key mismatch` khi thêm hàng vào bảng con. Trong thực tế, khóa ngoại gần như luôn trỏ tới khóa chính.
+
+### SQLite mặc định không kiểm tra khóa ngoại
+
+Bài 15 đã hẹn điều này. Vì lý do tương thích, SQLite **mặc định tắt** việc kiểm tra khóa ngoại: `REFERENCES` được ghi nhận nhưng không được kiểm. Ứng dụng phải bật nó mỗi lần mở database bằng lệnh `PRAGMA foreign_keys = ON;`. Các ô thực hành của khóa học đã bật sẵn, nên bạn mới thấy lỗi ở ô trên. Ô dưới đây tắt nó đi để bạn thấy SQLite mặc định làm gì:
+
+<Playground>
+```sql
+PRAGMA foreign_keys = OFF;
+
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (21, 99, '2025-11-20', 'chờ xác nhận');
+
+SELECT id, customer_id
+FROM orders
+WHERE id = 21;
+```
+</Playground>
+
+Đơn 21 của khách số 99 được thêm, dù không có khách nào mang mã 99. Đây là một đơn "mồ côi": nó sẽ biến mất khỏi mọi báo cáo nối `orders` với `customers` bằng `INNER JOIN`. PostgreSQL và MySQL (với bảng InnoDB, loại bảng mặc định) mặc định kiểm tra khóa ngoại. Khi dùng SQLite trong ứng dụng thật, nhớ bật `PRAGMA foreign_keys = ON` mỗi lần kết nối.
+
+## ON DELETE: khi hàng được trỏ tới bị xóa
+
+Bài 25 đã gặp tình huống: xóa đơn 4 bị chặn vì `order_items` còn trỏ tới nó, nên phải xóa chi tiết trước, đơn sau. Đó là hành vi mặc định của khóa ngoại. Khi khai báo, bạn có thể chọn hành vi khác bằng `ON DELETE`:
+
+| Khai báo | Khi xóa hàng được trỏ tới |
+|---|---|
+| (không ghi gì) | chặn, báo lỗi khóa ngoại |
+| `ON DELETE CASCADE` | xóa luôn các hàng đang trỏ tới nó |
+| `ON DELETE SET NULL` | đặt khóa ngoại của các hàng đó thành NULL |
+
+Chi tiết phiếu nhập không có nghĩa gì khi phiếu nhập đã bị xóa, nên `CASCADE` hợp lý cho `purchase_items.purchase_id`. Còn nhà cung cấp thì không nên xóa khi còn phiếu nhập, vì sẽ mất lịch sử nhập hàng; giữ mặc định (chặn) cho `purchases.supplier_id`.
+
+<Playground>
+```sql
+CREATE TABLE suppliers (
+  id   INTEGER PRIMARY KEY,
+  name TEXT NOT NULL
+);
+
+CREATE TABLE purchases (
+  id           INTEGER PRIMARY KEY,
+  supplier_id  INTEGER NOT NULL REFERENCES suppliers (id),
+  purchased_on DATE NOT NULL
+);
+
+CREATE TABLE purchase_items (
+  purchase_id INTEGER NOT NULL REFERENCES purchases (id) ON DELETE CASCADE,
+  product_id  INTEGER NOT NULL REFERENCES products (id),
+  quantity    INTEGER NOT NULL CHECK (quantity > 0),
+  PRIMARY KEY (purchase_id, product_id)
+);
+
+INSERT INTO suppliers (id, name)
+VALUES (1, 'Xưởng rang Cầu Đất');
+
+INSERT INTO purchases (id, supplier_id, purchased_on)
+VALUES (1, 1, '2025-11-03'),
+       (2, 1, '2025-11-17');
+
+INSERT INTO purchase_items (purchase_id, product_id, quantity)
+VALUES (1, 2, 40),
+       (1, 3, 20),
+       (2, 11, 30);
+
+DELETE FROM purchases
+WHERE id = 1;
+
+SELECT purchase_id,
+       product_id,
+       quantity
+FROM purchase_items;
+```
+</Playground>
+
+Phiếu nhập 1 có hai hàng chi tiết (Robusta và Arabica), phiếu 2 có một (Culi). Chỉ một câu `DELETE` xóa phiếu 1, và bảng kết quả cho thấy `purchase_items` chỉ còn hàng của phiếu 2: hai hàng chi tiết của phiếu 1 bị xóa theo, không cần câu lệnh thứ hai.
+
+<Callout type="try">
+Bấm Khôi phục, rồi thay câu `DELETE` bằng `DELETE FROM suppliers WHERE id = 1;`. Lần này câu lệnh báo `FOREIGN KEY constraint failed`: khóa ngoại `purchases.supplier_id` không có `ON DELETE`, nên chặn việc xóa nhà cung cấp còn phiếu nhập.
+</Callout>
+
+`ON DELETE SET NULL` hợp với khóa ngoại "có cũng được, không có cũng được", như người giới thiệu của một khách. Bài 25 thấy xóa chị Nguyễn Thu Hà bị chặn vì hai lý do: chị có đơn, và chị đã giới thiệu ba khách khác. Nếu `customers.referred_by` được khai báo `REFERENCES customers (id) ON DELETE SET NULL`, lý do thứ hai không còn: ba khách chị giới thiệu (3, 6, 12) sẽ giữ nguyên, chỉ `referred_by` thành NULL. Nhưng chị vẫn có 4 đơn, và `orders.customer_id` không có `ON DELETE`, nên lệnh xóa vẫn bị chặn. Mỗi khóa ngoại có hành vi `ON DELETE` riêng.
+
+`SET NULL` chỉ dùng được khi cột khóa ngoại cho phép NULL. Khai báo `NOT NULL … ON DELETE SET NULL` thì lúc xóa hàng cha, SQLite báo `NOT NULL constraint failed` (PostgreSQL: `null value in column … violates not-null constraint`), và hàng cha không bị xóa. Bài tập 4 cho bạn thử `SET NULL`.
+
+## Bên trong database: kiểm tra ràng buộc tốn gì
+
+Mỗi lần thêm hoặc sửa một hàng, database kiểm tra mọi ràng buộc của bảng:
+
+- `NOT NULL` và `CHECK` chỉ cần nhìn chính hàng đó, rất rẻ.
+- `PRIMARY KEY` và `UNIQUE` phải biết giá trị mới đã có trong bảng chưa. Đọc hết bảng mỗi lần thêm thì quá chậm, nên database **tự tạo một index** (chỉ mục) cho mỗi khóa chính và cột `UNIQUE`: một cấu trúc giúp tìm một giá trị nhanh mà không phải đọc cả bảng. (Riêng `INTEGER PRIMARY KEY` của SQLite không cần index riêng: chính bảng đã được lưu theo thứ tự mã.) Bài 31 sẽ nói kỹ về index.
+- `FOREIGN KEY` phải tra bảng được trỏ tới: thêm phiếu nhập thì tìm `supplier_id` trong `suppliers` (nhanh nhờ index của khóa chính). Xóa nhà cung cấp thì ngược lại, phải tìm trong `purchases` xem còn phiếu nào trỏ tới không. Trên SQLite và PostgreSQL, cột khóa ngoại **không** tự có index (MySQL thì tự tạo), nên trên bảng lớn, việc xóa ở bảng cha có thể chậm; người ta thường tạo thêm index cho cột khóa ngoại.
+
+Vì vậy ràng buộc có giá, nhưng nhỏ so với cái giá của dữ liệu sai: một đơn mồ côi, hai khách cùng mã, một khuyến mãi không bao giờ có hiệu lực.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Quên rằng NULL lọt qua CHECK và UNIQUE">
+`CHECK` cho qua khi điều kiện ra NULL: `CHECK (quantity > 0)` không chặn `quantity` là NULL, và cột `UNIQUE` nhận bao nhiêu NULL cũng được. Cột bắt buộc phải có giá trị thì thêm `NOT NULL`, cùng với `CHECK` hoặc `UNIQUE`.
+</Callout>
+
+<Callout type="warn" title="Dùng SQLite mà không bật kiểm tra khóa ngoại">
+Ngoài ô thực hành, SQLite mặc định **không** kiểm tra `REFERENCES`. Dữ liệu mồ côi lọt vào mà không lỗi nào báo. Bật `PRAGMA foreign_keys = ON` mỗi lần mở kết nối tới database.
+</Callout>
+
+<Callout type="warn" title="CASCADE xóa nhiều hơn bạn nghĩ">
+`ON DELETE CASCADE` xóa theo dây chuyền: nếu `purchases.supplier_id` cũng là `CASCADE`, xóa một nhà cung cấp sẽ xóa mọi phiếu nhập của họ, rồi mọi chi tiết của các phiếu đó, không cảnh báo. Chỉ dùng `CASCADE` cho dữ liệu thật sự là "một phần" của hàng cha (chi tiết của một phiếu), không dùng cho dữ liệu có giá trị riêng (lịch sử nhập hàng).
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| Kiểm tra khóa ngoại | mặc định tắt, bật bằng `PRAGMA foreign_keys = ON` | mặc định bật | mặc định bật (InnoDB) |
+| Tự tạo index cho cột khóa ngoại | không | không | có (InnoDB) |
+| NULL trong khóa chính | được, nếu không phải `INTEGER PRIMARY KEY` và không có `NOT NULL` | không | không |
+| Tự cấp mã khi bỏ qua khóa chính | có, với `INTEGER PRIMARY KEY` | không (cần cột tự tăng) | không (cần `AUTO_INCREMENT`) |
+| `CHECK` | có | có | có từ bản 8.0.16; bản cũ hơn đọc nhưng bỏ qua |
+| Thông báo lỗi ghi gì | cột (`suppliers.email`) hoặc điều kiện của `CHECK`; khóa ngoại không ghi cột | tên ràng buộc (`suppliers_pkey`) | giá trị và tên khóa (`suppliers.PRIMARY`) |
+
+## Tóm tắt
+
+- Ràng buộc khai báo trong `CREATE TABLE` và được kiểm tra mỗi lần thêm hoặc sửa hàng; một vi phạm là hủy cả câu lệnh.
+- `NOT NULL` cấm NULL. `DEFAULT giá_trị` điền giá trị khi `INSERT` bỏ qua cột (NULL ghi rõ vẫn là NULL).
+- `PRIMARY KEY`: không trùng, không NULL, tối đa một khóa chính mỗi bảng, có thể gồm nhiều cột (`PRIMARY KEY (a, b)`). `UNIQUE`: không trùng nhưng cho NULL. Trên SQLite, khóa chính không phải `INTEGER PRIMARY KEY` cần thêm `NOT NULL`.
+- `CHECK (điều_kiện)` bắt mọi hàng thỏa điều kiện; khi điều kiện ra NULL (ví dụ `quantity > 0` với `quantity` là NULL), `CHECK` cho qua.
+- `REFERENCES bảng (cột)` hoặc `FOREIGN KEY (cột) REFERENCES bảng (cột)` khai báo khóa ngoại. Khi xóa hàng được trỏ tới: mặc định chặn, `ON DELETE CASCADE` xóa theo, `ON DELETE SET NULL` đặt NULL. SQLite chỉ kiểm tra khóa ngoại khi đã bật `PRAGMA foreign_keys = ON`.
+
+## Bài tập
+
+<Exercise hint="NOT NULL cho tên, UNIQUE cho số điện thoại, DEFAULT cho phí. Câu INSERT không nhắc tới fee thì phí nhận giá trị mặc định. Trình chấm chỉ so dữ liệu; để tự kiểm UNIQUE, thử thêm một đơn vị trùng số 0281234567 (phải báo lỗi), rồi xóa câu đó trước khi chấm.">
+Tạo bảng `shippers` (đơn vị giao hàng) gồm 4 cột: `id` (số nguyên, khóa chính), `name` (chữ, bắt buộc có), `phone` (chữ, không được trùng giữa hai đơn vị), `fee` (phí giao, số nguyên, bắt buộc có, **mặc định 20000**). Thêm hai đơn vị bằng một câu `INSERT` **không nhắc tới cột `fee`**: mã 1 "Giao Nhanh Phố" số 0281234567, mã 2 "Xe Ôm Công Nghệ" chưa có số điện thoại. Rồi lấy 4 cột theo thứ tự: mã, tên, số điện thoại, phí; sắp theo mã.
+
+```sql
+CREATE TABLE shippers (
+  id    INTEGER PRIMARY KEY,
+  name  TEXT NOT NULL,
+  phone TEXT UNIQUE,
+  fee   INTEGER NOT NULL DEFAULT 20000
+);
+
+INSERT INTO shippers (id, name, phone)
+VALUES (1, 'Giao Nhanh Phố', '0281234567'),
+       (2, 'Xe Ôm Công Nghệ', NULL);
+
+SELECT id,
+       name,
+       phone,
+       fee
+FROM shippers
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Câu INSERT thứ hai vi phạm một ràng buộc. Đọc thông báo lỗi, rồi sửa đúng giá trị sai trong INSERT; đừng xóa ràng buộc." starter={"CREATE TABLE reviews (\n  id         INTEGER PRIMARY KEY,\n  product_id INTEGER NOT NULL REFERENCES products (id),\n  stars      INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5)\n);\n\nINSERT INTO reviews (id, product_id, stars)\nVALUES (1, 2, 5);\n\nINSERT INTO reviews (id, product_id, stars)\nVALUES (2, 7, 50);\n\nSELECT id,\n       product_id,\n       stars\nFROM reviews\nORDER BY id;"}>
+Bảng đánh giá sản phẩm `reviews` nhận số sao từ 1 tới 5. Câu lệnh dưới đây báo lỗi ở đánh giá thứ hai, vì một giá trị bị gõ sai: người khách thật ra chấm **5 sao** cho Trà sen Tây Hồ (sản phẩm 7). Đọc thông báo lỗi để tìm giá trị sai. Sửa giá trị sai (giữ nguyên `CREATE TABLE`) để có 3 cột theo thứ tự: mã đánh giá, mã sản phẩm, số sao; sắp theo mã đánh giá.
+
+```sql
+CREATE TABLE reviews (
+  id         INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products (id),
+  stars      INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5)
+);
+
+INSERT INTO reviews (id, product_id, stars)
+VALUES (1, 2, 5);
+
+INSERT INTO reviews (id, product_id, stars)
+VALUES (2, 7, 5);
+
+SELECT id,
+       product_id,
+       stars
+FROM reviews
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Khóa chính gồm hai cột, viết thành dòng riêng ở cuối. Câu SELECT cuối cần JOIN với customers và products để lấy tên. Trình chấm chỉ so dữ liệu; để tự kiểm ràng buộc, thử thêm lại cặp (1, 7) (phải báo UNIQUE constraint failed) và cặp (99, 7) (phải báo lỗi khóa ngoại).">
+Khách có thể "yêu thích" sản phẩm. Tạo bảng `favorites` gồm 2 cột: `customer_id` trỏ tới `customers`, `product_id` trỏ tới `products`, cả hai bắt buộc có; một khách không được yêu thích cùng một sản phẩm hai lần (khóa chính gồm cả hai cột). Thêm: khách 1 thích sản phẩm 7 và 10, khách 6 thích sản phẩm 7. Rồi lấy 2 cột theo thứ tự: tên khách, tên sản phẩm; sắp theo tên khách rồi tên sản phẩm.
+
+```sql
+CREATE TABLE favorites (
+  customer_id INTEGER NOT NULL REFERENCES customers (id),
+  product_id  INTEGER NOT NULL REFERENCES products (id),
+  PRIMARY KEY (customer_id, product_id)
+);
+
+INSERT INTO favorites (customer_id, product_id)
+VALUES (1, 7),
+       (1, 10),
+       (6, 7);
+
+SELECT c.name AS ten_khach,
+       p.name AS ten_san_pham
+FROM favorites AS f
+INNER JOIN customers AS c
+  ON c.id = f.customer_id
+INNER JOIN products AS p
+  ON p.id = f.product_id
+ORDER BY c.name, p.name;
+```
+</Exercise>
+
+<Exercise hint="Cột người quản lý là khóa ngoại trỏ về chính bảng staff (giống referred_by). Xem lại bảng các lựa chọn ON DELETE. Đừng dùng UPDATE: database phải tự đặt NULL khi xóa.">
+Tạo bảng `staff` (nhân viên) gồm 3 cột: `id` (số nguyên, khóa chính), `name` (chữ, bắt buộc), `manager_id` (mã người quản lý, trỏ tới chính bảng `staff`; khi người quản lý bị xóa thì cột này **tự thành NULL**). Thêm 3 người: mã 1 "Chị Hạnh" không có quản lý, mã 2 "Anh Phúc" và mã 3 "Bạn Vy" cùng do chị Hạnh quản lý. Sau đó chị Hạnh nghỉ việc: xóa chị khỏi bảng. Cuối cùng lấy 3 cột theo thứ tự: mã, tên, mã người quản lý; sắp theo mã.
+
+```sql
+CREATE TABLE staff (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL,
+  manager_id INTEGER REFERENCES staff (id) ON DELETE SET NULL
+);
+
+INSERT INTO staff (id, name, manager_id)
+VALUES (1, 'Chị Hạnh', NULL),
+       (2, 'Anh Phúc', 1),
+       (3, 'Bạn Vy', 1);
+
+DELETE FROM staff
+WHERE id = 1;
+
+SELECT id,
+       name,
+       manager_id
+FROM staff
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Nếu câu xóa phiếu 3 báo lỗi khóa ngoại, xem lại khai báo của purchase_items.purchase_id. Câu SELECT cuối nối purchase_items với products và gom nhóm theo sản phẩm.">
+Tạo hai bảng: `purchases` gồm `id` (số nguyên, khóa chính) và `purchased_on` (ngày, bắt buộc); `purchase_items` gồm `purchase_id` (trỏ tới `purchases`, **xóa phiếu thì xóa luôn chi tiết**), `product_id` (trỏ tới `products`), `quantity` (số nguyên lớn hơn 0), khóa chính là cặp (`purchase_id`, `product_id`). Thêm 3 phiếu: mã 1 ngày 2025-11-03, mã 2 ngày 2025-11-10, mã 3 ngày 2025-11-17. Chi tiết: phiếu 1 có sản phẩm 2 (40 cái) và 3 (20 cái); phiếu 2 có sản phẩm 10 (5 cái) và 2 (15 cái); phiếu 3 có sản phẩm 2 (25 cái) và 11 (30 cái). Rồi xóa phiếu 3, rồi xóa riêng **hàng chi tiết của sản phẩm 2 trong phiếu 1**. Cuối cùng, với mỗi sản phẩm còn trong `purchase_items`, lấy 3 cột theo thứ tự: mã sản phẩm, tên sản phẩm, tổng số lượng đã nhập; sắp theo mã sản phẩm.
+
+```sql
+CREATE TABLE purchases (
+  id           INTEGER PRIMARY KEY,
+  purchased_on DATE NOT NULL
+);
+
+CREATE TABLE purchase_items (
+  purchase_id INTEGER NOT NULL REFERENCES purchases (id) ON DELETE CASCADE,
+  product_id  INTEGER NOT NULL REFERENCES products (id),
+  quantity    INTEGER NOT NULL CHECK (quantity > 0),
+  PRIMARY KEY (purchase_id, product_id)
+);
+
+INSERT INTO purchases (id, purchased_on)
+VALUES (1, '2025-11-03'),
+       (2, '2025-11-10'),
+       (3, '2025-11-17');
+
+INSERT INTO purchase_items (purchase_id, product_id, quantity)
+VALUES (1, 2, 40),
+       (1, 3, 20),
+       (2, 10, 5),
+       (2, 2, 15),
+       (3, 2, 25),
+       (3, 11, 30);
+
+DELETE FROM purchases
+WHERE id = 3;
+
+DELETE FROM purchase_items
+WHERE purchase_id = 1
+  AND product_id = 2;
+
+SELECT p.id,
+       p.name,
+       SUM(pi.quantity) AS tong_nhap
+FROM purchase_items AS pi
+INNER JOIN products AS p
+  ON p.id = pi.product_id
+GROUP BY p.id, p.name
+ORDER BY p.id;
+```
+</Exercise>
+
+Bài tiếp theo dạy sửa cấu trúc một bảng đang có dữ liệu bằng `ALTER TABLE` (thêm cột, đổi tên cột) thay vì tạo lại từ đầu, và cách xóa hẳn một bảng.
