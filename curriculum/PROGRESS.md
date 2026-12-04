@@ -2,7 +2,7 @@
 
 > File này do `npm run validate` tự sinh từ `syllabus.json`. Đừng sửa tay.
 
-**Bài cần làm tiếp theo:** `postgres/15-index-chuyen-sau` (Các loại index), trạng thái: Đang viết
+**Bài cần làm tiếp theo:** `postgres/16-mvcc-isolation` (MVCC và mức cô lập), trạng thái: Chưa viết
 
 ## SQL từ con số 0: 33/33 bài xong
 
@@ -42,7 +42,7 @@
 | 32 | Vận hành | View | Xong |
 | 33 | Tổng kết | Dự án: báo cáo bán hàng | Xong |
 
-## PostgreSQL chuyên sâu: 14/25 bài xong
+## PostgreSQL chuyên sâu: 15/25 bài xong
 
 | # | Module | Bài | Trạng thái |
 |---|---|---|---|
@@ -60,7 +60,7 @@
 | 12 | Truy vấn nâng cao | Window function chuyên sâu | Xong |
 | 13 | Truy vấn nâng cao | LATERAL và top-N mỗi nhóm | Xong |
 | 14 | Hiệu năng | Đọc kế hoạch thực thi với EXPLAIN | Xong |
-| 15 | Hiệu năng | Các loại index | Đang viết |
+| 15 | Hiệu năng | Các loại index | Xong |
 | 16 | Đồng thời | MVCC và mức cô lập | Chưa viết |
 | 17 | Đồng thời | Khóa và deadlock | Chưa viết |
 | 18 | Đối tượng trong database | View và materialized view | Chưa viết |

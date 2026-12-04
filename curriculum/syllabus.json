@@ -962,7 +962,8 @@
         "DATERANGE",
         "DROP INDEX"
       ],
-      "status": "drafting"
+      "status": "done",
+      "recap": "Người học chọn index theo câu hỏi và kiểm bằng EXPLAIN: B-tree nhiều cột (a, b) giúp câu lọc theo a (hoặc a và b), cột so sánh bằng đặt trước cột khoảng; câu chỉ lọc b thường không được giúp (PostgreSQL 18 có skip scan khi a ít giá trị). Index một phần CREATE INDEX … WHERE điều_kiện (nhỏ, chỉ dùng khi câu truy vấn chứng minh được điều kiện); index trên biểu thức ((biểu_thức)) dùng cho câu viết đúng biểu thức, hàm phải IMMUTABLE (DATE_TRUNC trên DATE báo lỗi), chưa ANALYZE thì ước tính mặc định; INCLUDE (cột) + VACUUM (cập nhật visibility map, chạy ngoài transaction) cho Index Only Scan; DROP INDEX. USING GIN cho mảng/JSONB (@>, <@, &&, ?; không phục vụ = ANY, ->> nên cần index biểu thức), USING GIST cho DATERANGE với && (giao nhau), USING BRIN rất nhỏ cho bảng lưu theo thứ tự thời gian (vô dụng khi correlation gần 0, ước tính thô). LIKE abc% dùng B-tree khi collation C hoặc text_pattern_ops. Mỗi index làm chậm câu ghi. Dataset shop+shop-big-pg+index-big-pg."
     },
     {
       "id": "postgres/16-mvcc-isolation",

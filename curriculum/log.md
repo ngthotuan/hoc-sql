@@ -16,7 +16,7 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ## 2026-12-04: postgres/06–15 (kiểu dữ liệu mạnh, ghi dữ liệu, truy vấn nâng cao, hiệu năng)
 - Đã làm (done, reviewer PASS): 06 mảng (vòng 2), 07 JSONB cơ bản (vòng 4), 08 JSONB nâng cao (vòng 1), 09 UPSERT/RETURNING (vòng 3), 10 CTE ghi dữ liệu và MATERIALIZED (vòng 3), 11 CTE đệ quy (vòng 5), 12 window chuyên sâu (vòng 2), 13 LATERAL (vòng 4), 14 EXPLAIN (vòng 7).
-- Còn dang dở: 15 các loại index (drafting). Đã sửa hết BLOCKER/MAJOR của 5 vòng (vòng 5 còn 1 BLOCKER: bài tập cần ghi "không chạy ANALYZE"; đã sửa, thêm bài tập thứ tự cột); vòng 6 đang chạy lúc commit. Lần sau: lấy kết quả vòng 6 (hoặc gọi reviewer mới) trước khi viết bài 16.
+- 15 các loại index: PASS vòng 6 (vòng 5 còn 1 BLOCKER: bài tập cần ghi "không chạy ANALYZE" vì ANALYZE lấy mẫu làm đổi chuỗi kế hoạch; thêm bài tập thứ tự cột). Bài tiếp theo: postgres/16 MVCC.
 - Vượt quy tắc 3 vòng ở 14 (7 vòng) và 15: các vòng sau chủ yếu bắt bài tập chép playground và đề chấm bằng chuỗi kế hoạch còn chỗ mơ hồ; mỗi vòng sửa dứt điểm.
 - Vượt quy tắc 3 vòng ở 07, 11, 13: mỗi vòng chỉ còn 1–2 lỗi cụ thể (điều kiện bài tập không loại hàng, SELECT cuối không lộ giá trị UPDATE, khẳng định sai về LIMIT trong đệ quy, LATERAL/nested loop), sửa dứt điểm nên tiếp tục.
 - Công cụ:

@@ -185,7 +185,7 @@ GIN có giá: mỗi hàng thêm vào phải cập nhật danh sách của **mọ
 
 ## GiST cho khoảng và BRIN cho bảng theo thời gian
 
-**GiST** (Generalized Search Tree) phục vụ những câu hỏi mà thứ tự tuyến tính của B-tree không trả lời được: giao nhau, chứa, gần nhất, trên khoảng thời gian, tọa độ, hình học. Ví dụ, mỗi đợt khuyến mãi có một khoảng ngày, kiểu `DATERANGE` (khoảng ngày của PostgreSQL, viết `[đầu, cuối)`: gồm ngày đầu, không gồm ngày cuối). Câu hỏi "đợt nào trùng với 5–9/10/2025" (khoảng `DATERANGE('2025-10-05', '2025-10-10')`, cận phải 10/10 không tính) dùng toán tử `&&` (giao nhau). Ô dưới sinh 5000 đợt khuyến mãi 7 ngày, mỗi ngày bắt đầu một đợt từ năm 2020, rồi `ANALYZE` để PostgreSQL có thống kê cho bảng vừa tạo (bài 14):
+**GiST** (Generalized Search Tree) phục vụ những câu hỏi mà thứ tự tuyến tính của B-tree không trả lời được: giao nhau, chứa, gần nhất, trên khoảng thời gian, tọa độ, hình học. Ví dụ, mỗi đợt khuyến mãi có một khoảng ngày, kiểu `DATERANGE` (khoảng ngày của PostgreSQL, viết `[đầu, cuối)`: gồm ngày đầu, không gồm ngày cuối). Câu hỏi "đợt nào trùng với 5–9/10/2025" (khoảng `DATERANGE('2025-10-05', '2025-10-10')`, cận phải 10/10 không tính) dùng toán tử `&&` (giao nhau). Ô dưới sinh 5000 đợt khuyến mãi 7 ngày, mỗi ngày bắt đầu một đợt, từ 2/1/2020, rồi `ANALYZE` để PostgreSQL có thống kê cho bảng vừa tạo (bài 14):
 
 <Playground engine="postgres" dataset="shop+shop-big-pg+index-big-pg">
 ```sql
@@ -240,7 +240,7 @@ WHERE visited_at >= TIMESTAMP '2025-02-01'
 </Playground>
 
 - Bảng `visits` 11 MB; index B-tree 4408 kB; index BRIN chỉ **24 kB**, nhỏ hơn B-tree khoảng 180 lần.
-- Câu `DROP INDEX` bỏ B-tree đi, vì còn B-tree thì PostgreSQL chọn nó (chi phí khoảng 121, so với khoảng 1700 của BRIN): BRIN đổi tốc độ lấy dung lượng nhỏ và ghi rẻ. Sau khi bỏ B-tree, câu đếm lượt xem ngày 1/2 dùng BRIN (`Bitmap Index Scan on visits_time_brin_idx`). PostgreSQL loại những nhóm trang có khoảng [nhỏ nhất, lớn nhất] không chạm ngày 1/2, rồi đọc các nhóm còn lại và lọc lại từng hàng (`Recheck Cond`). Để ý ước tính ở nút BRIN là 16667 hàng trong khi chỉ cần 2880: BRIN chỉ khoanh vùng theo nhóm trang, không chính xác tới từng hàng.
+- Câu `DROP INDEX` bỏ B-tree đi, vì còn B-tree thì PostgreSQL chọn nó (chi phí khoảng 121, so với khoảng 1700 của BRIN): BRIN đổi tốc độ lấy dung lượng nhỏ và ghi rẻ. Sau khi bỏ B-tree, câu đếm lượt xem ngày 1/2 dùng BRIN (`Bitmap Index Scan on visits_time_brin_idx`). PostgreSQL loại những nhóm trang có khoảng [nhỏ nhất, lớn nhất] không chạm ngày 1/2, rồi đọc các nhóm còn lại và lọc lại từng hàng (`Recheck Cond`). Để ý ước tính ở nút BRIN là 16667 hàng trong khi chỉ cần 2880: BRIN chỉ khoanh vùng theo nhóm trang, không chính xác tới từng hàng: chạy `EXPLAIN ANALYZE` sẽ thấy `Rows Removed by Index Recheck: 32960`, tức PostgreSQL đọc trọn 2 nhóm trang (256 trang) rồi bỏ những hàng ngoài ngày 1/2.
 
 BRIN chỉ có tác dụng khi thứ tự lưu trên đĩa **khớp** với giá trị cột. Cột `ordered_on` của `orders_big` thì khác: mã đơn liền nhau không đi theo ngày (hệ số tương quan giữa thứ tự lưu và ngày gần 0), nên mỗi nhóm 128 trang (khoảng 17000 đơn) đều trải đủ 1036 ngày (1/1/2023 → 1/11/2025), và BRIN trên cột đó vô dụng. Bảng nhật ký, lượt xem, dữ liệu cảm biến được thêm theo thời gian là chỗ BRIN hợp nhất.
 
@@ -301,6 +301,20 @@ Viết `DATE_TRUNC('month', ordered_on::TIMESTAMP)` (ép sang `TIMESTAMP` không
 
 ## Bài tập
 
+<Exercise engine="postgres" dataset="shop+shop-big-pg+index-big-pg" hint="Cột so sánh bằng hay cột so sánh khoảng nên đứng trước?">
+Trang quản lý chất lượng hay chạy câu `SELECT id FROM reviews_big WHERE product_id = 7 AND stars <= 2;` (đánh giá thấp của một sản phẩm). Tạo **một** index B-tree hai cột tên **`reviews_big_prod_stars_idx`** trên `product_id` và `stars`, tự chọn thứ tự cột theo quy tắc của bài, rồi lấy kế hoạch của đúng câu trên (không chạy `ANALYZE`). Với dữ liệu này hai thứ tự chênh nhau ít (`stars` chỉ có 5 giá trị, skip scan bù lại được), nhưng thứ tự đúng vẫn rẻ hơn.
+
+```sql
+CREATE INDEX reviews_big_prod_stars_idx ON reviews_big (product_id, stars);
+
+EXPLAIN
+SELECT id
+FROM reviews_big
+WHERE product_id = 7
+  AND stars <= 2;
+```
+</Exercise>
+
 <Exercise engine="postgres" dataset="shop+shop-big-pg+index-big-pg" hint="Index một phần: khóa là cột dùng để tra, điều kiện WHERE của index giữ đúng nhóm hàng cần.">
 Đội chăm sóc khách hàng mỗi sáng xem các đánh giá **1 sao** của từng sản phẩm, bằng câu `SELECT id FROM reviews_big WHERE stars = 1 AND product_id = 7;`. Họ không bao giờ tra theo sản phẩm với các mức sao khác. Tạo một index **một phần** tên **`reviews_big_one_star_idx`** trên `reviews_big`, khóa là `product_id`, chỉ chứa các đánh giá 1 sao (viết điều kiện dạng `stars = 1`). Rồi lấy kế hoạch của đúng câu trên (không chạy `ANALYZE`: chấm theo kế hoạch ngay sau khi tạo index).
 
@@ -343,7 +357,7 @@ WHERE meta ? 'spam';
 </Exercise>
 
 <Exercise engine="postgres" dataset="shop+shop-big-pg+index-big-pg" hint="Index phải chứa cả cột stars mà không đổi khóa. Bảng vừa nạp còn thiếu gì để PostgreSQL tin index? Không cần ANALYZE.">
-Trang sản phẩm cần số sao của mọi đánh giá cho một sản phẩm: `SELECT product_id, stars FROM reviews_big WHERE product_id = 7;`. Câu này chạy rất thường xuyên, nên cửa hàng muốn PostgreSQL trả kết quả **chỉ từ index**, không phải đọc bảng. Tạo index tên **`reviews_big_product_idx`** (khóa chỉ gồm `product_id`; `stars` không được nằm trong khóa) và làm những gì cần thiết để kế hoạch của câu đó là `Index Only Scan` (chỉ dùng `VACUUM`, không chạy `ANALYZE`: thống kê đã có sẵn); kết quả là kế hoạch do `EXPLAIN` trả về.
+Trang sản phẩm cần số sao của mọi đánh giá cho một sản phẩm: `SELECT product_id, stars FROM reviews_big WHERE product_id = 7;`. Câu này chạy rất thường xuyên, nên cửa hàng muốn PostgreSQL trả kết quả **chỉ từ index**, không phải đọc bảng. Tạo index tên **`reviews_big_product_idx`** (khóa chỉ gồm `product_id`; `stars` không được nằm trong khóa) và làm những gì cần thiết để kế hoạch của câu đó là `Index Only Scan` (không chạy `ANALYZE`: thống kê đã có sẵn); kết quả là kế hoạch do `EXPLAIN` trả về.
 
 ```sql
 CREATE INDEX reviews_big_product_idx ON reviews_big (product_id) INCLUDE (stars);
@@ -354,20 +368,6 @@ EXPLAIN
 SELECT product_id, stars
 FROM reviews_big
 WHERE product_id = 7;
-```
-</Exercise>
-
-<Exercise engine="postgres" dataset="shop+shop-big-pg+index-big-pg" hint="Cột so sánh bằng hay cột so sánh khoảng nên đứng trước?">
-Trang quản lý chất lượng hay chạy câu `SELECT id FROM reviews_big WHERE product_id = 7 AND stars <= 2;` (đánh giá thấp của một sản phẩm). Tạo **một** index B-tree hai cột tên **`reviews_big_prod_stars_idx`** trên `product_id` và `stars`, tự chọn thứ tự cột theo quy tắc của bài, rồi lấy kế hoạch của đúng câu trên (không chạy `ANALYZE`).
-
-```sql
-CREATE INDEX reviews_big_prod_stars_idx ON reviews_big (product_id, stars);
-
-EXPLAIN
-SELECT id
-FROM reviews_big
-WHERE product_id = 7
-  AND stars <= 2;
 ```
 </Exercise>
 
