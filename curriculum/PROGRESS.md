@@ -2,7 +2,7 @@
 
 > File này do `npm run validate` tự sinh từ `syllabus.json`. Đừng sửa tay.
 
-**Bài cần làm tiếp theo:** `postgres/16-mvcc-isolation` (MVCC và mức cô lập), trạng thái: Chưa viết
+**Bài cần làm tiếp theo:** `postgres/22-role-rls` (Role, quyền và Row Level Security), trạng thái: Chưa viết
 
 ## SQL từ con số 0: 33/33 bài xong
 
@@ -42,7 +42,7 @@
 | 32 | Vận hành | View | Xong |
 | 33 | Tổng kết | Dự án: báo cáo bán hàng | Xong |
 
-## PostgreSQL chuyên sâu: 15/25 bài xong
+## PostgreSQL chuyên sâu: 21/25 bài xong
 
 | # | Module | Bài | Trạng thái |
 |---|---|---|---|
@@ -61,12 +61,12 @@
 | 13 | Truy vấn nâng cao | LATERAL và top-N mỗi nhóm | Xong |
 | 14 | Hiệu năng | Đọc kế hoạch thực thi với EXPLAIN | Xong |
 | 15 | Hiệu năng | Các loại index | Xong |
-| 16 | Đồng thời | MVCC và mức cô lập | Chưa viết |
-| 17 | Đồng thời | Khóa và deadlock | Chưa viết |
-| 18 | Đối tượng trong database | View và materialized view | Chưa viết |
-| 19 | Đối tượng trong database | Function và PL/pgSQL | Chưa viết |
-| 20 | Đối tượng trong database | Trigger | Chưa viết |
-| 21 | Tìm kiếm | Tìm kiếm toàn văn | Chưa viết |
+| 16 | Đồng thời | MVCC và mức cô lập | Xong |
+| 17 | Đồng thời | Khóa và deadlock | Xong |
+| 18 | Đối tượng trong database | View và materialized view | Xong |
+| 19 | Đối tượng trong database | Function và PL/pgSQL | Xong |
+| 20 | Đối tượng trong database | Trigger | Xong |
+| 21 | Tìm kiếm | Tìm kiếm toàn văn | Xong |
 | 22 | Bảo mật | Role, quyền và Row Level Security | Chưa viết |
 | 23 | Thiết kế nâng cao | Ràng buộc và kiểu tự định nghĩa | Chưa viết |
 | 24 | Thiết kế nâng cao | Phân vùng bảng | Chưa viết |

@@ -1,0 +1,391 @@
+---
+title: Khóa và deadlock
+description: "Khóa hàng ngay khi đọc bằng SELECT … FOR UPDATE và FOR SHARE, không chờ với NOWAIT, chia việc cho nhiều tiến trình bằng SKIP LOCKED, hiểu deadlock xảy ra thế nào và cách tránh, và dùng khóa tư vấn (advisory lock) cho những việc chỉ được chạy một nơi."
+order: 17
+---
+
+Bài 16 kết thúc ở một quy tắc: người đọc không chờ người ghi, chỉ hai người cùng ghi một hàng (row) mới phải xếp hàng. Bài 16 cũng đưa ra hai cách chống mất cập nhật: tính ngay trong câu `UPDATE` (`SET stock = stock - 1`), hoặc nâng mức cô lập (isolation level) lên và chạy lại khi lỗi. Nhưng có những việc không gói được vào một câu lệnh (statement): ứng dụng phải đọc tồn kho, gọi dịch vụ vận chuyển để báo giá, tính khuyến mãi theo những quy tắc phức tạp viết trong code, rồi mới ghi. Trong lúc đó, không ai khác được động vào hàng đang xử lý.
+
+Cách thứ ba là **khóa (lock)** hàng ngay khi đọc. Bài này dạy các loại khóa hàng của PostgreSQL, cách không phải chờ khóa, cách nhiều tiến trình chia nhau một hàng đợi việc, deadlock (khóa chết) là gì, và khóa tư vấn.
+
+Như bài 16, ô thực hành chỉ có một kết nối: một transaction (giao dịch) không bao giờ phải chờ khóa của chính nó. Các ô dưới đây cho bạn **nhìn thấy** khóa (trong cột (column) ẩn `xmax` và trong view hệ thống `pg_locks`); việc hai phiên (session) chờ nhau được trình bày bằng dòng thời gian, đúng như trên server thật.
+
+## Khóa hàng khi đọc: SELECT … FOR UPDATE
+
+Thêm `FOR UPDATE` vào cuối câu `SELECT` thì mọi hàng câu lệnh trả về đều bị khóa **như thể sắp bị sửa**, tới khi transaction kết thúc (`COMMIT` hoặc `ROLLBACK`). Phiên khác muốn `UPDATE`, `DELETE`, hay `SELECT … FOR UPDATE` chính các hàng đó phải chờ. Câu `SELECT` thường vẫn đọc bình thường, không chờ (MVCC của bài 16).
+
+Dòng thời gian bán hộp Trà sen của bài 16, lần này ứng dụng tự tính nhưng khóa trước khi đọc:
+
+| Bước | Phiên A | Phiên B |
+|---|---|---|
+| 1 | `BEGIN;` | `BEGIN;` |
+| 2 | `SELECT stock FROM products WHERE id = 7 FOR UPDATE;` ra 8 | |
+| 3 | | `SELECT stock FROM products WHERE id = 7 FOR UPDATE;` **chờ** |
+| 4 | ứng dụng tính 8 − 1, `UPDATE products SET stock = 7 WHERE id = 7;` | (vẫn chờ) |
+| 5 | `COMMIT;` | (hết chờ) ra **7**, phiên bản mới nhất |
+| 6 | | ứng dụng tính 7 − 1, `UPDATE products SET stock = 6 WHERE id = 7;` rồi `COMMIT;` |
+
+B không thể đọc con số 8 cũ để tính, vì nó phải chờ A xong mới đọc được, và ở mức `READ COMMITTED` nó nhận phiên bản mới nhất (như `UPDATE` ở bài 16). Hai lần bán, tồn kho giảm hai.
+
+Khóa hàng được ghi ngay **trong hàng**, vào cột ẩn `xmax` của bài 16:
+
+<Playground engine="postgres">
+```sql
+BEGIN;
+SELECT id, stock
+FROM products
+WHERE id = 7
+FOR UPDATE;
+
+SELECT PG_CURRENT_XACT_ID() AS ma_transaction;
+
+SELECT ctid,
+       xmin,
+       xmax,
+       stock
+FROM products
+WHERE id = 7;
+
+UPDATE products
+SET stock = 7
+WHERE id = 7;
+
+SELECT ctid,
+       xmin,
+       xmax,
+       stock
+FROM products
+WHERE id = 7;
+COMMIT;
+```
+</Playground>
+
+Transaction này có mã 753. Sau `FOR UPDATE`, hàng Trà sen vẫn ở `(0,7)`, `xmin` vẫn là 752 (transaction đã nạp dữ liệu), nhưng `xmax` thành **753**: dấu "transaction 753 đang giữ hàng này". Khóa không tạo phiên bản hàng (row version) mới. Phiên khác gặp `xmax` của một transaction còn chạy, kèm dấu khóa, sẽ biết phải chờ nếu muốn ghi. Sau `UPDATE`, hàng là phiên bản mới ở `(0,13)` do 753 tạo (`xmin` 753), `stock` 7. `xmax` của phiên bản mới cũng là 753: dấu khóa được chép sang phiên bản mới, vì transaction vẫn giữ hàng này tới khi kết thúc.
+
+Chạy lại ô sẽ ra mã transaction khác và `ctid` khác; bấm Khôi phục để thấy đúng các số trên.
+
+<Callout type="note">
+Ở ô trên, hàng Trà sen có `xmax` 752 ngay từ đầu, bằng `xmin`. Hầu hết hàng của `products`, `customers`, `orders` cũng vậy. Đó cũng là khóa: lúc nạp dữ liệu, mỗi hàng con (`order_items`, `orders`) thêm vào làm PostgreSQL kiểm khóa ngoại (foreign key) và khóa nhẹ hàng cha (sản phẩm, đơn hàng, khách) để không ai xóa nó giữa chừng. Khách 8, 10, 12 và Trà shan tuyết không có hàng con nào trỏ tới, nên `xmax` của chúng vẫn là 0. Phần sau nói về loại khóa này. Transaction 752 đã chốt từ lâu nên khóa không còn tác dụng, chỉ còn dấu.
+</Callout>
+
+**Khóa giữ tới hết transaction, không phải hết câu lệnh.** Không có `BEGIN`, mỗi câu tự là một transaction (bài cơ bản 30), nên `SELECT … FOR UPDATE` đứng một mình khóa rồi nhả ngay khi câu đó xong. Muốn khóa có tác dụng, câu đọc và câu ghi phải nằm trong cùng một transaction. (Riêng ô thực hành gửi cả ô một lần, nên mọi câu trong ô chạy trong một transaction ngầm, bài 3; bỏ `BEGIN` ở đây bạn vẫn thấy khóa còn giữ. Trong psql hay ứng dụng, mỗi câu gửi riêng sẽ tự chốt.)
+
+## FOR SHARE và bốn mức khóa hàng
+
+`FOR UPDATE` là mức mạnh nhất. Đôi khi bạn chỉ cần "đừng ai sửa hay xóa hàng này trong lúc tôi làm", mà không định tự sửa nó: ví dụ ứng dụng đọc thành phố của khách để tính phí giao hàng cho đơn mới, và không muốn ai **sửa** các thông tin đó giữa chừng. (Chỉ chống xóa khách thì không cần: khóa ngoại tự lo, như phần dưới.) `FOR SHARE` làm đúng điều đó: nhiều phiên cùng giữ `FOR SHARE` một hàng được, nhưng không ai sửa hay xóa được hàng đó tới khi tất cả nhả ra.
+
+Ô dưới đây tạo đơn mới (mã 21) cho khách 5, khóa chia sẻ hàng của khách trước khi thêm đơn:
+
+<Playground engine="postgres">
+```sql
+BEGIN;
+SELECT id,
+       name,
+       city
+FROM customers
+WHERE id = 5
+FOR SHARE;
+
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (21, 5, '2025-11-20', 'chờ xác nhận');
+
+SELECT id,
+       customer_id,
+       status
+FROM orders
+WHERE customer_id = 5
+ORDER BY id;
+COMMIT;
+```
+</Playground>
+
+Câu khóa trả về khách Võ Thanh Tâm (5) ở Cần Thơ. Từ lúc đó tới `COMMIT`, phiên khác muốn xóa hay sửa hàng của khách này phải chờ; phiên khác cũng chạy `FOR SHARE` trên khách 5 (ví dụ một đơn khác của cùng khách) thì không phải chờ. Bảng (table) kết quả cuối có ba đơn của khách 5: 8 (đã giao), 19 (đang giao) và đơn 21 vừa thêm. Chạy lại ô sẽ báo trùng khóa chính (primary key); bấm Khôi phục trước.
+
+PostgreSQL có bốn mức khóa hàng, từ yếu tới mạnh. "Xung đột" nghĩa là phiên sau phải chờ phiên trước:
+
+| Mức | Ai tự lấy | Xung đột với |
+|---|---|---|
+| `FOR KEY SHARE` | kiểm khóa ngoại khi thêm/sửa hàng con | chỉ `FOR UPDATE` |
+| `FOR SHARE` | không lệnh nào tự lấy | `FOR NO KEY UPDATE`, `FOR UPDATE` |
+| `FOR NO KEY UPDATE` | `UPDATE` không đổi cột khóa chính (hay cột `UNIQUE`) | `FOR SHARE`, `FOR NO KEY UPDATE`, `FOR UPDATE` |
+| `FOR UPDATE` | `DELETE`, `UPDATE` đổi cột khóa chính (hay cột `UNIQUE`) | cả bốn mức |
+
+Hai mức có chữ `KEY` (`FOR KEY SHARE`, `FOR NO KEY UPDATE`) sinh ra vì khóa ngoại: thêm một món vào đơn chỉ cần chắc rằng **khóa chính** của sản phẩm không đổi và sản phẩm không bị xóa, nên nó lấy `FOR KEY SHARE`. Một `UPDATE` đổi giá (không đụng khóa chính) lấy `FOR NO KEY UPDATE`, hai mức này không xung đột, nên việc thêm món vào đơn không phải chờ việc đổi giá. Ô dưới đây cho thấy khóa ngoại tự khóa hàng cha:
+
+<Playground engine="postgres">
+```sql
+BEGIN;
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (20, 7, 1, 390000);
+
+SELECT PG_CURRENT_XACT_ID() AS ma_transaction;
+
+SELECT ctid,
+       id,
+       xmin,
+       xmax
+FROM products
+WHERE id IN (6, 7)
+ORDER BY id;
+COMMIT;
+```
+</Playground>
+
+Thêm một hộp Trà sen vào đơn 20 trong transaction 753. Hàng Trà sen (7) có `xmax` thành 753, vẫn ở `(0,7)`: khóa `FOR KEY SHARE` do việc kiểm khóa ngoại lấy, không phải phiên bản mới. Trà ô long (6) không liên quan nên giữ `xmax` 752 từ lúc nạp. Bấm Khôi phục trước khi chạy lại.
+
+## Không chờ: NOWAIT và SKIP LOCKED
+
+Mặc định, gặp hàng đang bị khóa thì câu lệnh chờ, bao lâu cũng chờ. Có hai cách nói khác đi, viết ngay sau `FOR UPDATE` (hoặc `FOR SHARE`):
+
+- **`NOWAIT`**: không chờ, báo lỗi ngay `could not obtain lock on row in relation "products"`. Hợp với giao diện cần trả lời tức thì ("sản phẩm đang được người khác cập nhật, thử lại sau").
+- **`SKIP LOCKED`**: bỏ qua các hàng đang bị khóa, chỉ trả về (và khóa) các hàng còn tự do.
+
+`SKIP LOCKED` sinh ra cho **hàng đợi việc**. Hai nhân viên kho cùng bấm "nhận đơn tiếp theo"; mỗi người cần một đơn chờ xác nhận khác nhau, và không ai phải chờ ai:
+
+| Bước | Nhân viên A | Nhân viên B |
+|---|---|---|
+| 1 | `BEGIN;` lấy đơn cũ nhất `FOR UPDATE SKIP LOCKED`: nhận đơn 17 | |
+| 2 | | `BEGIN;` cùng câu đó: đơn 17 đang bị khóa nên bỏ qua, nhận đơn **18** |
+| 3 | xử lý đơn 17, `COMMIT;` | xử lý đơn 18, `COMMIT;` |
+
+Không có `SKIP LOCKED`, B sẽ chờ A ở đơn 17, rồi khi A xong thì đơn 17 đã không còn "chờ xác nhận"; mọi nhân viên xếp hàng sau người đầu tiên. Thường câu nhận việc gói cả "chọn" và "đánh dấu" vào một câu `UPDATE`, với truy vấn con (subquery) có khóa:
+
+<Playground engine="postgres">
+```sql
+UPDATE orders
+SET status = 'đang giao'
+WHERE id = (
+  SELECT id
+  FROM orders
+  WHERE status = 'chờ xác nhận'
+  ORDER BY ordered_on, id
+  LIMIT 1
+  FOR UPDATE SKIP LOCKED
+)
+RETURNING id,
+          ordered_on,
+          old.status AS truoc,
+          new.status AS sau;
+```
+</Playground>
+
+Đơn 17 (đặt ngày 2025-11-08) là đơn chờ xác nhận cũ nhất, nên được nhận và chuyển sang "đang giao". Trong ô này không ai khác giữ khóa, nên `SKIP LOCKED` không bỏ qua gì; trên server thật, nhân viên thứ hai chạy cùng câu này trong lúc đó sẽ nhận đơn 18. Chạy lại ô sẽ nhận đơn 18, rồi 20; bấm Khôi phục để quay về.
+
+`SKIP LOCKED` cố ý cho mỗi phiên thấy một phần khác nhau của bảng (table), nên chỉ dùng cho hàng đợi, không dùng cho báo cáo hay kiểm tra tồn kho.
+
+`NOWAIT` thì viết đơn giản ở cuối câu khóa. Ô dưới đây chạy ngay vì không ai khác giữ khóa:
+
+<Playground engine="postgres">
+```sql
+BEGIN;
+SELECT id, price
+FROM products
+WHERE id = 7
+FOR UPDATE NOWAIT;
+COMMIT;
+```
+</Playground>
+
+Kết quả là một hàng: Trà sen giá 390000. Muốn chờ có giới hạn thay vì không chờ chút nào, đặt `SET lock_timeout = '2s'`: chờ quá 2 giây thì câu lệnh bị hủy với lỗi `canceling statement due to lock timeout`. Mặc định `lock_timeout` là 0, nghĩa là chờ mãi.
+
+## Deadlock
+
+Hai phiên, mỗi phiên giữ một khóa và chờ khóa phiên kia đang giữ: không ai chờ xong được. Đó là **deadlock (khóa chết)**. Ví dụ, hai đơn cùng có Trà ô long (6) và Trà sen (7), mỗi ứng dụng trừ kho theo thứ tự món trong đơn của nó:
+
+| Bước | Phiên A (đơn có món 7 rồi 6) | Phiên B (đơn có món 6 rồi 7) |
+|---|---|---|
+| 1 | `BEGIN;` | `BEGIN;` |
+| 2 | `UPDATE products SET stock = stock - 1 WHERE id = 7;` khóa 7 | `UPDATE products SET stock = stock - 1 WHERE id = 6;` khóa 6 |
+| 3 | `UPDATE … WHERE id = 6;` **chờ B** | |
+| 4 | | `UPDATE … WHERE id = 7;` **chờ A** |
+| 5 | sau khoảng 1 giây: một trong hai bị hủy với `ERROR: deadlock detected` | phiên còn lại hết chờ, chạy tiếp |
+
+PostgreSQL không ngăn deadlock xảy ra, nhưng phát hiện được. Một phiên chờ khóa quá `deadlock_timeout` (mặc định 1 giây) thì nó kiểm tra xem các phiên có đang chờ nhau thành vòng không; có thì hủy transaction của một phiên trong vòng. Phiên bị hủy nhận lỗi kèm chi tiết ai chờ ai, và phải chạy lại cả transaction.
+
+Cách tránh chính: **mọi nơi khóa các hàng theo cùng một thứ tự**. Nếu cả A và B đều khóa 6 trước 7, B sẽ chờ A ngay ở hàng 6 khi chưa giữ gì, nên không thành vòng. Khi một transaction cần sửa nhiều hàng, khóa trước tất cả bằng một câu có `ORDER BY` khóa chính:
+
+<Playground engine="postgres">
+```sql
+SHOW deadlock_timeout;
+
+BEGIN;
+SELECT id, stock
+FROM products
+WHERE id IN (
+  SELECT product_id
+  FROM order_items
+  WHERE order_id = 18
+)
+ORDER BY id
+FOR UPDATE;
+
+UPDATE products
+SET stock = stock - 1
+WHERE id IN (4, 11);
+COMMIT;
+```
+</Playground>
+
+`deadlock_timeout` là `1s`. Bảng kết quả (result set) của câu khóa gồm Ly sứ men lam (4, tồn 60) và Cà phê Culi (11, tồn 50), hai món của đơn 18, và khóa chúng theo thứ tự mã tăng dần; sau đó câu `UPDATE` sửa hàng đã nằm trong tay mình nên không phải chờ ai. Chạy lại ô sẽ trừ tiếp (59, 49); bấm Khôi phục để thấy đúng số trên. Một `UPDATE … WHERE id IN (…)` đứng một mình cũng khóa nhiều hàng, nhưng theo thứ tự nó gặp trên đường đọc, mà thứ tự đó tùy kế hoạch thực thi (execution plan); `ORDER BY` trong câu khóa trước mới bảo đảm thứ tự.
+
+Thêm vào đó: giữ transaction ngắn (bớt thời gian giữ khóa), không chờ người dùng bấm nút giữa transaction, và luôn sẵn sàng chạy lại transaction khi gặp `deadlock detected`, như với lỗi `could not serialize` ở bài 16.
+
+## Khóa tư vấn
+
+Có những việc không gắn với hàng nào: job chốt sổ cuối ngày chỉ được chạy ở **một** máy chủ ứng dụng tại một thời điểm, hoặc chỉ một tiến trình được đồng bộ tồn kho với kho hàng bên ngoài. **Khóa tư vấn (advisory lock)** là khóa trên một **con số do bạn chọn**; PostgreSQL không biết con số đó nghĩa là gì, chỉ bảo đảm mỗi lúc một phiên giữ nó.
+
+- `PG_ADVISORY_LOCK(n)`: lấy khóa số `n`, chờ nếu phiên khác đang giữ. Giữ tới khi gọi `PG_ADVISORY_UNLOCK(n)` hoặc phiên đóng, **kể cả qua `COMMIT`**.
+- `PG_TRY_ADVISORY_LOCK(n)`: không chờ, trả về `true` nếu lấy được, `false` nếu người khác đang giữ. Job chốt sổ gọi hàm này; ra `false` thì biết máy khác đang chạy và thoát.
+- `PG_ADVISORY_XACT_LOCK(n)`: khóa gắn với transaction, tự nhả khi `COMMIT` hoặc `ROLLBACK`, không có hàm nhả riêng.
+
+<Playground engine="postgres">
+```sql
+SELECT PG_TRY_ADVISORY_LOCK(2025) AS lay_duoc;
+
+SELECT locktype,
+       objid,
+       mode
+FROM pg_locks
+WHERE locktype = 'advisory';
+
+SELECT PG_ADVISORY_UNLOCK(2025) AS nha_lan_1;
+SELECT PG_ADVISORY_UNLOCK(2025) AS nha_lan_2;
+```
+</Playground>
+
+`PG_TRY_ADVISORY_LOCK(2025)` ra `true`. View `pg_locks` liệt kê mọi khóa đang được giữ hoặc đang chờ trên server; ở đây có một khóa loại `advisory` với `objid` 2025. Lần nhả đầu ra `true`; lần thứ hai ra `false`, kèm cảnh báo `WARNING: you don't own a lock of type ExclusiveLock` phía trên bảng kết quả, vì phiên không còn giữ khóa đó. Một phiên lấy cùng một khóa hai lần thì phải nhả hai lần.
+
+Khóa mức phiên tiện nhưng dễ quên nhả: một lỗi làm chương trình bỏ qua câu `PG_ADVISORY_UNLOCK` thì khóa nằm đó tới khi kết nối đóng, mà các bộ gom kết nối (connection pool) thường giữ kết nối rất lâu. Nếu công việc gói được trong một transaction, `PG_ADVISORY_XACT_LOCK` an toàn hơn.
+
+## Bên trong database
+
+Ngoài khóa hàng, **mỗi câu lệnh còn lấy một khóa trên cả bảng**, ở mức nhẹ: `SELECT` lấy `AccessShareLock`, `SELECT … FOR UPDATE`/`FOR SHARE` lấy `RowShareLock`, `INSERT`/`UPDATE`/`DELETE` lấy `RowExclusiveLock`. Các mức này không xung đột với nhau, nên việc đọc ghi hằng ngày chạy song song. Chúng chủ yếu để chặn những lệnh đổi cấu trúc: `DROP TABLE` và hầu hết dạng `ALTER TABLE` cần `AccessExclusiveLock`, xung đột với mọi mức kể cả `SELECT`. `CREATE INDEX` (bài 15) lấy `ShareLock`: vẫn cho đọc nhưng chặn mọi câu ghi tới khi tạo xong.
+
+<Playground engine="postgres">
+```sql
+BEGIN;
+UPDATE products
+SET price = price + 1000
+WHERE id = 7;
+
+SELECT relation::REGCLASS AS doi_tuong,
+       mode
+FROM pg_locks
+WHERE relation IN ('products'::REGCLASS, 'products_pkey'::REGCLASS)
+ORDER BY relation::REGCLASS::TEXT;
+ROLLBACK;
+```
+</Playground>
+
+`relation::REGCLASS` đổi mã nội bộ của bảng thành tên dễ đọc. Câu `UPDATE` giữ `RowExclusiveLock` trên bảng `products` và trên index (chỉ mục) khóa chính `products_pkey`: câu ghi khóa **mọi** index của bảng, vì phiên bản mới có thể cần thêm mục vào index, dù nó có dùng index đó để tìm hàng hay không. Khóa hàng 7 thì không có trong `pg_locks`: khóa hàng nằm trong `xmax` của chính hàng đó, nên khóa một triệu hàng cũng không tốn bộ nhớ của server. Khi nhiều phiên cùng giữ `FOR SHARE` một hàng, `xmax` trỏ tới một nhóm transaction (multixact) thay cho một mã.
+
+Vậy một phiên **chờ** khóa hàng bằng cách nào? Nó đọc `xmax`, thấy transaction 753 đang giữ, rồi xin khóa trên chính **mã transaction 753** (mỗi transaction giữ một khóa trên mã của mình tới khi kết thúc). Trong `pg_locks`, phiên đang chờ hiện một dòng `locktype = 'transactionid'` với `granted = false`. Đó là cách tìm ai đang chặn ai trên server thật.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**`FOR UPDATE` không nằm trong transaction.** Ứng dụng chạy `SELECT … FOR UPDATE` ở chế độ tự chốt rồi mới chạy `UPDATE` ở câu sau: khóa đã nhả ngay khi câu đọc xong, và mất cập nhật vẫn xảy ra. Câu đọc có khóa và câu ghi phải nằm giữa cùng một cặp `BEGIN … COMMIT`.
+</Callout>
+
+<Callout type="warn">
+**`ALTER TABLE` trên bảng đang bận.** Hầu hết dạng `ALTER TABLE` cần `AccessExclusiveLock`, nên phải chờ mọi transaction đang đọc bảng kết thúc. Trong lúc nó chờ, mọi câu lệnh mới trên bảng (kể cả `SELECT`) xếp hàng **sau nó**; một transaction quên `COMMIT` có thể làm cả trang web đứng. Trước lệnh đổi cấu trúc, đặt `SET lock_timeout = '5s'` để nó tự bỏ cuộc thay vì làm tắc mọi người, rồi thử lại lúc vắng.
+</Callout>
+
+<Callout type="warn">
+**Khóa theo thứ tự tùy ý.** Mỗi đoạn code khóa các hàng theo thứ tự riêng (thứ tự món trong giỏ, thứ tự người dùng bấm) là công thức của deadlock. Thống nhất một thứ tự (thường là khóa chính tăng dần), khóa trước bằng `ORDER BY … FOR UPDATE`, và bắt lỗi `deadlock detected` để chạy lại.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL (InnoDB) |
+|---|---|---|---|
+| Khóa hàng khi đọc | `FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE` | không có khóa hàng; cả database chỉ một người ghi, `BEGIN IMMEDIATE` giành quyền ghi ngay | `FOR UPDATE`, `FOR SHARE` (bản cũ: `LOCK IN SHARE MODE`) |
+| `NOWAIT`, `SKIP LOCKED` | có | không | có (từ MySQL 8.0) |
+| Khóa hàng lưu ở đâu | trong hàng (`xmax`) | không áp dụng | trong bộ nhớ, kèm khóa khoảng (gap lock) ở `REPEATABLE READ` |
+| Khóa tư vấn | `PG_ADVISORY_LOCK(số)` | không có | `GET_LOCK('tên', thời_gian_chờ)`, `RELEASE_LOCK('tên')` |
+
+## Tóm tắt
+
+- `SELECT … FOR UPDATE` khóa các hàng trả về tới hết transaction; phiên khác muốn ghi hay khóa chúng phải chờ, còn `SELECT` thường thì không. Khóa phải nằm trong cùng `BEGIN … COMMIT` với câu ghi.
+- Khóa hàng nằm trong `xmax` của hàng, không tạo phiên bản mới. Bốn mức: `FOR KEY SHARE` (khóa ngoại tự lấy trên hàng cha), `FOR SHARE`, `FOR NO KEY UPDATE` (`UPDATE` thường), `FOR UPDATE`.
+- `NOWAIT` báo lỗi ngay thay vì chờ; `lock_timeout` giới hạn thời gian chờ; `SKIP LOCKED` bỏ qua hàng đang bị khóa, dùng cho hàng đợi việc (`UPDATE … WHERE id = (SELECT … LIMIT 1 FOR UPDATE SKIP LOCKED)`).
+- Deadlock: hai phiên chờ nhau thành vòng; sau `deadlock_timeout` PostgreSQL hủy một bên với `deadlock detected`. Tránh bằng cách khóa theo cùng thứ tự (`ORDER BY id FOR UPDATE`), giữ transaction ngắn, và chạy lại khi lỗi.
+- Khóa tư vấn khóa một con số do bạn chọn: `PG_ADVISORY_LOCK`/`PG_ADVISORY_UNLOCK` (mức phiên, giữ qua `COMMIT`), `PG_TRY_ADVISORY_LOCK` (không chờ), `PG_ADVISORY_XACT_LOCK` (tự nhả khi transaction kết thúc).
+- Mỗi câu lệnh cũng lấy một khóa nhẹ trên cả bảng (xem trong `pg_locks`); hầu hết dạng `ALTER TABLE` cần khóa mạnh nhất và chặn cả người đọc.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="Truy vấn con lấy product_id từ order_items. Cột ẩn xmax của bài 16 so với PG_CURRENT_XACT_ID()::XID.">
+Trước khi tính tiền đơn 20, ứng dụng muốn khóa để sửa (không sửa ngay) mọi sản phẩm có trong đơn đó. Trong một transaction: khóa các sản phẩm đó, rồi **kiểm chứng** bằng cách liệt kê các sản phẩm mà transaction hiện tại đang khóa hoặc đã sửa (cột ẩn `xmax` bằng `PG_CURRENT_XACT_ID()::XID`), gồm 2 cột theo thứ tự: mã, tên; sắp theo mã. Kết thúc bằng `COMMIT`. (Trình chấm chỉ thấy hàng nào bị khóa, không thấy mức khóa hay việc có `BEGIN` hay không; hãy tự kiểm bạn dùng mức khóa để sửa, trong một transaction.)
+
+```sql
+BEGIN;
+SELECT id
+FROM products
+WHERE id IN (
+  SELECT product_id
+  FROM order_items
+  WHERE order_id = 20
+)
+FOR UPDATE;
+
+SELECT id, name
+FROM products
+WHERE xmax = PG_CURRENT_XACT_ID()::XID
+ORDER BY id;
+COMMIT;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"CREATE TABLE ma_qua (\n  ma TEXT PRIMARY KEY,\n  customer_id INTEGER REFERENCES customers (id)\n);\nINSERT INTO ma_qua (ma)\nVALUES ('QUA-01'), ('QUA-02'), ('QUA-03');\nUPDATE ma_qua\nSET customer_id = 2\nWHERE ma = 'QUA-01';\n\n-- Viết câu phát mã cho khách 5 ở đây\n"} hint="Như câu nhận đơn: UPDATE … WHERE ma = (SELECT … LIMIT 1 FOR UPDATE SKIP LOCKED). Mã còn trống là mã chưa có customer_id. RETURNING có old/new của bài 9.">
+Cửa hàng có một kho mã quà tặng (bảng `ma_qua` tạo sẵn trong ô, mã `QUA-01` đã phát cho khách 2). Nhiều máy chủ cùng phát mã cho khách mới, và không được để hai khách nhận cùng một mã hay phải chờ nhau. Viết **một** câu `UPDATE` phát cho khách 5 mã còn trống có giá trị nhỏ nhất theo thứ tự chữ, bỏ qua mã đang bị máy khác giữ; dùng `RETURNING` trả về 3 cột theo thứ tự: mã, `customer_id` trước khi sửa, `customer_id` sau khi sửa. Trình chấm chỉ thấy kết quả, không thấy khóa: một câu thiếu `SKIP LOCKED` (hay thiếu cả khóa) vẫn ra cùng kết quả trong ô một kết nối này, nên hãy tự kiểm câu của bạn có đủ cả hai.
+
+```sql
+CREATE TABLE ma_qua (
+  ma TEXT PRIMARY KEY,
+  customer_id INTEGER REFERENCES customers (id)
+);
+INSERT INTO ma_qua (ma)
+VALUES ('QUA-01'), ('QUA-02'), ('QUA-03');
+UPDATE ma_qua
+SET customer_id = 2
+WHERE ma = 'QUA-01';
+
+UPDATE ma_qua
+SET customer_id = 5
+WHERE ma = (
+  SELECT ma
+  FROM ma_qua
+  WHERE customer_id IS NULL
+  ORDER BY ma
+  LIMIT 1
+  FOR UPDATE SKIP LOCKED
+)
+RETURNING ma,
+          old.customer_id AS truoc,
+          new.customer_id AS sau;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Một hàm khóa tự nhả khi COMMIT, hàm kia giữ tới khi gọi hàm nhả hoặc phiên đóng. Đọc pg_locks sau COMMIT.">
+Job đồng bộ kho chạy trong một transaction và cần hai khóa tư vấn: khóa số **100** chỉ cần giữ trong transaction này, còn khóa số **200** phải giữ cho **cả phiên** (các transaction sau của job vẫn cần nó). Trong một transaction, lấy hai khóa đó bằng hàm phù hợp với từng khóa (loại chờ, không phải loại "thử"), rồi `COMMIT`. Sau `COMMIT`, liệt kê các khóa tư vấn phiên còn giữ từ `pg_locks`, gồm 2 cột theo thứ tự: `objid`, `mode`. (Trình chấm chỉ thấy khóa còn lại sau `COMMIT`; hãy chắc bạn đã lấy cả khóa 100.)
+
+```sql
+BEGIN;
+SELECT PG_ADVISORY_XACT_LOCK(100);
+SELECT PG_ADVISORY_LOCK(200);
+COMMIT;
+
+SELECT objid, mode
+FROM pg_locks
+WHERE locktype = 'advisory';
+```
+</Exercise>
+
+<details>
+<summary>Câu hỏi đọc dòng thời gian: ở bảng deadlock, giữ nguyên phiên A (khóa 7 rồi 6), nhưng phiên B chỉ có một câu `UPDATE … WHERE id = 7;` rồi `COMMIT`. Deadlock có xảy ra không?</summary>
+
+Không. B chờ A ở hàng 7, nhưng B chưa giữ khóa nào, nên A không phải chờ B: A khóa tiếp hàng 6, xong việc, chốt, rồi B mới chạy. Deadlock cần mỗi bên **vừa giữ** một khóa **vừa chờ** khóa của bên kia. Đó cũng là lý do cách khóa theo cùng một thứ tự có tác dụng: bên đến sau luôn chờ ở hàng đầu tiên, lúc chưa giữ gì.
+</details>
+
+Khóa giúp nhiều phiên ghi đúng cùng lúc. Bài tiếp theo chuyển sang các đối tượng sống trong database: materialized view lưu sẵn kết quả của một câu truy vấn nặng, và cách làm mới nó.

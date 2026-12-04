@@ -3772,5 +3772,560 @@
       "rows": 2,
       "hash": "8c81bade178f"
     }
+  ],
+  "postgres/16-mvcc-isolation#0ca758718f45": [
+    {
+      "columns": [
+        "ctid",
+        "xmin",
+        "xmax",
+        "id",
+        "ten",
+        "so_luong"
+      ],
+      "rows": 3,
+      "hash": "7b5d042d4633"
+    },
+    {
+      "columns": [
+        "ma_transaction"
+      ],
+      "rows": 1,
+      "hash": "b5fff5849d96"
+    },
+    {
+      "columns": [
+        "ctid",
+        "xmin",
+        "xmax",
+        "id",
+        "ten",
+        "so_luong"
+      ],
+      "rows": 3,
+      "hash": "a64a6eae5c37"
+    }
+  ],
+  "postgres/16-mvcc-isolation#22e316809e77": [
+    {
+      "columns": [
+        "buoc",
+        "so_trang"
+      ],
+      "rows": 6,
+      "hash": "2528a94a1bcb"
+    }
+  ],
+  "postgres/16-mvcc-isolation#8498c0e4707d": [
+    {
+      "columns": [
+        "ctid",
+        "xmin",
+        "xmax",
+        "id",
+        "so_luong"
+      ],
+      "rows": 2,
+      "hash": "8ab46879f00d"
+    },
+    {
+      "columns": [
+        "ctid",
+        "xmin",
+        "xmax",
+        "id",
+        "so_luong"
+      ],
+      "rows": 3,
+      "hash": "89fd88f87e65"
+    }
+  ],
+  "postgres/16-mvcc-isolation#9b22672b3ab9": [
+    {
+      "columns": [
+        "id",
+        "ton_truoc",
+        "ton_sau"
+      ],
+      "rows": 1,
+      "hash": "f4e78458925e"
+    }
+  ],
+  "postgres/16-mvcc-isolation#f082988cfd38": [
+    {
+      "columns": [
+        "transaction_isolation"
+      ],
+      "rows": 1,
+      "hash": "99841bca1d79"
+    },
+    {
+      "columns": [
+        "muc_co_lap",
+        "so_don"
+      ],
+      "rows": 1,
+      "hash": "714bfa3bd4a6"
+    },
+    {
+      "columns": [
+        "transaction_isolation"
+      ],
+      "rows": 1,
+      "hash": "709811628537"
+    }
+  ],
+  "postgres/17-lock#02e08b3018da": [
+    {
+      "columns": [
+        "id",
+        "stock"
+      ],
+      "rows": 1,
+      "hash": "5c73706a5625"
+    },
+    {
+      "columns": [
+        "ma_transaction"
+      ],
+      "rows": 1,
+      "hash": "ed21357bc64e"
+    },
+    {
+      "columns": [
+        "ctid",
+        "xmin",
+        "xmax",
+        "stock"
+      ],
+      "rows": 1,
+      "hash": "3d889b2ace2f"
+    },
+    {
+      "columns": [
+        "ctid",
+        "xmin",
+        "xmax",
+        "stock"
+      ],
+      "rows": 1,
+      "hash": "f48f08445049"
+    }
+  ],
+  "postgres/17-lock#0354ee62cc30": [
+    {
+      "columns": [
+        "ma_transaction"
+      ],
+      "rows": 1,
+      "hash": "ed21357bc64e"
+    },
+    {
+      "columns": [
+        "ctid",
+        "id",
+        "xmin",
+        "xmax"
+      ],
+      "rows": 2,
+      "hash": "e576478b816c"
+    }
+  ],
+  "postgres/17-lock#04fadebe34a7": [
+    {
+      "columns": [
+        "id",
+        "ordered_on",
+        "truoc",
+        "sau"
+      ],
+      "rows": 1,
+      "hash": "ca589e92fd52"
+    }
+  ],
+  "postgres/17-lock#2eb91a41039b": [
+    {
+      "columns": [
+        "lay_duoc"
+      ],
+      "rows": 1,
+      "hash": "f424e632e8d6"
+    },
+    {
+      "columns": [
+        "locktype",
+        "objid",
+        "mode"
+      ],
+      "rows": 1,
+      "hash": "d42b78c1a045"
+    },
+    {
+      "columns": [
+        "nha_lan_1"
+      ],
+      "rows": 1,
+      "hash": "f424e632e8d6"
+    },
+    {
+      "columns": [
+        "nha_lan_2"
+      ],
+      "rows": 1,
+      "hash": "87151a776181"
+    }
+  ],
+  "postgres/17-lock#9eb030d5c9aa": [
+    {
+      "columns": [
+        "doi_tuong",
+        "mode"
+      ],
+      "rows": 2,
+      "hash": "64497ba95bad"
+    }
+  ],
+  "postgres/17-lock#bf166816db28": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "city"
+      ],
+      "rows": 1,
+      "hash": "2def3bf09b2e"
+    },
+    {
+      "columns": [
+        "id",
+        "customer_id",
+        "status"
+      ],
+      "rows": 3,
+      "hash": "7919b1faeea9"
+    }
+  ],
+  "postgres/17-lock#ce595d36802b": [
+    {
+      "columns": [
+        "deadlock_timeout"
+      ],
+      "rows": 1,
+      "hash": "1ff49e14f288"
+    },
+    {
+      "columns": [
+        "id",
+        "stock"
+      ],
+      "rows": 2,
+      "hash": "8625bafb2bca"
+    }
+  ],
+  "postgres/17-lock#ee212b79af95": [
+    {
+      "columns": [
+        "id",
+        "price"
+      ],
+      "rows": 1,
+      "hash": "129b1a9a734e"
+    }
+  ],
+  "postgres/18-view-materialized#631592815d66": [
+    {
+      "columns": [
+        "thang",
+        "so_don",
+        "doanh_thu"
+      ],
+      "rows": 1,
+      "hash": "899947152c14"
+    },
+    {
+      "columns": [
+        "thang",
+        "so_don",
+        "doanh_thu"
+      ],
+      "rows": 1,
+      "hash": "13f80fe1da26"
+    }
+  ],
+  "postgres/18-view-materialized#6aeb12b933d3": [
+    {
+      "columns": [
+        "thang",
+        "so_don",
+        "doanh_thu"
+      ],
+      "rows": 3,
+      "hash": "6512706a3b21"
+    },
+    {
+      "columns": [
+        "mv",
+        "bang_goc"
+      ],
+      "rows": 1,
+      "hash": "72e039fd8d07"
+    }
+  ],
+  "postgres/18-view-materialized#bb4a65200e6b": [
+    {
+      "columns": [
+        "mode"
+      ],
+      "rows": 3,
+      "hash": "44448bd8b799"
+    },
+    {
+      "columns": [
+        "mode"
+      ],
+      "rows": 3,
+      "hash": "ff0a2e791500"
+    }
+  ],
+  "postgres/18-view-materialized#ee5f1886bf14": [
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 4,
+      "hash": "a2860415c8a0"
+    },
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 2,
+      "hash": "a1585137b260"
+    }
+  ],
+  "postgres/19-function-plpgsql#00a0c0dab12c": [
+    {
+      "columns": [
+        "ma",
+        "ten",
+        "da_ban"
+      ],
+      "rows": 3,
+      "hash": "790d5b222629"
+    }
+  ],
+  "postgres/19-function-plpgsql#0161c80451a6": [
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 2,
+      "hash": "f5a543169f13"
+    },
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 2,
+      "hash": "65caf1911e58"
+    }
+  ],
+  "postgres/19-function-plpgsql#121b879b1964": [],
+  "postgres/19-function-plpgsql#3177623f0d5d": [
+    {
+      "columns": [
+        "name",
+        "price",
+        "gia_thue"
+      ],
+      "rows": 3,
+      "hash": "02e3e87f0d6b"
+    }
+  ],
+  "postgres/19-function-plpgsql#817e382d73ca": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "so_don"
+      ],
+      "rows": 4,
+      "hash": "a48b0a9eeab5"
+    }
+  ],
+  "postgres/19-function-plpgsql#a2ebb6faa06e": [
+    {
+      "columns": [
+        "ma",
+        "ten",
+        "da_ban"
+      ],
+      "rows": 2,
+      "hash": "163a03b569a2"
+    }
+  ],
+  "postgres/19-function-plpgsql#d5508880bdd1": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "hang"
+      ],
+      "rows": 12,
+      "hash": "bd63fa8fe03e"
+    }
+  ],
+  "postgres/19-function-plpgsql#f65b685dd5ec": [
+    {
+      "columns": [
+        "con_lai"
+      ],
+      "rows": 1,
+      "hash": "18aa4fa8326a"
+    }
+  ],
+  "postgres/20-trigger#33acf52394c9": [
+    {
+      "columns": [
+        "product_id",
+        "so_luong"
+      ],
+      "rows": 3,
+      "hash": "3806f4ef1fc7"
+    }
+  ],
+  "postgres/20-trigger#4d38f2d8fcba": [
+    {
+      "columns": [
+        "id",
+        "price",
+        "vua_sua"
+      ],
+      "rows": 3
+    }
+  ],
+  "postgres/20-trigger#6fd982761c34": [
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 11
+    }
+  ],
+  "postgres/20-trigger#7af5aac949b0": [],
+  "postgres/20-trigger#ec65850dd476": [
+    {
+      "columns": [
+        "product_id",
+        "gia_cu",
+        "gia_moi"
+      ],
+      "rows": 2,
+      "hash": "5beb8905f02a"
+    }
+  ],
+  "postgres/21-full-text-search#204a7124bc96": [
+    {
+      "columns": [
+        "bo_dau"
+      ],
+      "rows": 1,
+      "hash": "92bff7871468"
+    },
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 1,
+      "hash": "5901c21a45af"
+    },
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 3,
+      "hash": "61a048bbd7f0"
+    }
+  ],
+  "postgres/21-full-text-search#33c6af0a3654": [
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 3,
+      "hash": "4f0e2782f5c9"
+    },
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 2,
+      "hash": "5aa2e54aa766"
+    }
+  ],
+  "postgres/21-full-text-search#7db1f29fdbe9": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "diem"
+      ],
+      "rows": 4,
+      "hash": "4330e80b28f9"
+    }
+  ],
+  "postgres/21-full-text-search#809302b5cb5a": [
+    {
+      "columns": [
+        "plain",
+        "web"
+      ],
+      "rows": 1,
+      "hash": "057aa09ce3f3"
+    },
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 2,
+      "hash": "44cddb17e777"
+    }
+  ],
+  "postgres/21-full-text-search#81cb5ed6518c": [
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 4,
+      "hash": "646f310c60b9"
+    }
+  ],
+  "postgres/21-full-text-search#b24618dd35ea": [
+    {
+      "columns": [
+        "cac_tu"
+      ],
+      "rows": 1,
+      "hash": "5f924324cb56"
+    },
+    {
+      "columns": [
+        "tieng_anh"
+      ],
+      "rows": 1,
+      "hash": "582dfa91a344"
+    },
+    {
+      "columns": [
+        "cau_tim"
+      ],
+      "rows": 1,
+      "hash": "05216cf65138"
+    }
   ]
 }

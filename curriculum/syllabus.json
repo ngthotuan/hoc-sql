@@ -982,8 +982,9 @@
         "REPEATABLE READ",
         "SERIALIZABLE"
       ],
-      "status": "planned",
-      "notes": "PGlite chỉ có 1 kết nối: minh họa hai phiên song song bằng sơ đồ dòng thời gian từng bước, không chạy thật song song. VACUUM đã được giới thiệu ngắn ở postgres/15 (index-only scan cần visibility map); bài này giải thích đầy đủ VACUUM, phiên bản hàng chết và vì sao bảng phình ra. Ô thực hành tự chạy từng câu khi gặp VACUUM."
+      "status": "done",
+      "notes": "PGlite chỉ có 1 kết nối: minh họa hai phiên song song bằng sơ đồ dòng thời gian từng bước, không chạy thật song song. VACUUM đã được giới thiệu ngắn ở postgres/15 (index-only scan cần visibility map); bài này giải thích đầy đủ VACUUM, phiên bản hàng chết và vì sao bảng phình ra. Ô thực hành tự chạy từng câu khi gặp VACUUM.",
+      "recap": "Người học hiểu MVCC: UPDATE thêm phiên bản hàng mới và đánh dấu bản cũ, DELETE chỉ đánh dấu; cột ẩn xmin (transaction tạo), xmax (transaction xóa/thay, hoặc dấu khóa hàng), ctid (trang, ô) đổi mỗi lần sửa; ROLLBACK chỉ ghi transaction là đã hủy (xmax còn lại vô hại). Mỗi câu đọc dùng ảnh chụp (snapshot): chỉ thấy phiên bản của transaction đã chốt và thay đổi của câu trước trong chính transaction; người đọc không chờ người ghi. Phân biệt đọc bẩn, đọc không lặp lại, hàng ma, mất cập nhật, lệch tuần tự; READ COMMITTED (mặc định, ảnh chụp mỗi câu; UPDATE trùng hàng thì chờ rồi kiểm lại WHERE trên phiên bản mới nhất, nên SET stock = stock - 1 WHERE … AND stock >= n an toàn, đọc-tính-ghi ở ứng dụng thì mất cập nhật), REPEATABLE READ (ảnh chụp cả transaction từ câu đầu, lỗi could not serialize access due to concurrent update), SERIALIZABLE (chặn write skew như ca trực, lỗi read/write dependencies); hai mức sau cần chạy lại transaction. Đặt mức bằng BEGIN ISOLATION LEVEL … hoặc SET TRANSACTION trước mọi câu truy vấn, xem bằng SHOW transaction_isolation/CURRENT_SETTING. Biết phiên bản chết làm bảng phình (đo bằng PG_RELATION_SIZE), VACUUM/autovacuum cho dùng lại chỗ (chỉ cắt trang trống cuối bảng), VACUUM FULL trả dung lượng nhưng khóa cả bảng, transaction đã ghi mà mở lâu cản VACUUM."
     },
     {
       "id": "postgres/17-lock",
@@ -1000,9 +1001,13 @@
         "FOR SHARE",
         "SKIP LOCKED",
         "NOWAIT",
-        "PG_ADVISORY_LOCK"
+        "PG_ADVISORY_LOCK",
+        "PG_TRY_ADVISORY_LOCK",
+        "PG_ADVISORY_UNLOCK",
+        "PG_ADVISORY_XACT_LOCK"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học khóa hàng ngay khi đọc bằng SELECT … FOR UPDATE (giữ tới hết transaction; phiên khác muốn ghi/khóa phải chờ, SELECT thường không chờ; phải nằm cùng BEGIN … COMMIT với câu ghi), biết khóa hàng ghi trong xmax của hàng (không tạo phiên bản mới, không có trong pg_locks) và khóa ngoại tự lấy FOR KEY SHARE trên hàng cha (lý do xmax 752 sau khi nạp shop). Nắm bốn mức FOR KEY SHARE / FOR SHARE / FOR NO KEY UPDATE / FOR UPDATE và xung đột giữa chúng; NOWAIT (lỗi could not obtain lock), lock_timeout, SKIP LOCKED cho hàng đợi việc (UPDATE … WHERE id = (SELECT … ORDER BY … LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING). Hiểu deadlock (giữ một khóa vừa chờ khóa kia; sau deadlock_timeout 1s PostgreSQL hủy một bên với deadlock detected), tránh bằng khóa theo cùng thứ tự (ORDER BY id FOR UPDATE), transaction ngắn, chạy lại khi lỗi. Dùng khóa tư vấn: PG_ADVISORY_LOCK/PG_ADVISORY_UNLOCK (mức phiên, giữ qua COMMIT), PG_TRY_ADVISORY_LOCK (không chờ), PG_ADVISORY_XACT_LOCK (tự nhả). Biết mỗi câu lệnh lấy khóa mức bảng (AccessShareLock, RowShareLock, RowExclusiveLock trên bảng và mọi index), ALTER TABLE/DROP cần AccessExclusiveLock chặn cả SELECT, CREATE INDEX chặn ghi; xem bằng pg_locks và relation::REGCLASS."
     },
     {
       "id": "postgres/18-view-materialized",
@@ -1019,7 +1024,8 @@
         "REFRESH",
         "CONCURRENTLY"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học tạo CREATE MATERIALIZED VIEW tên AS SELECT … (chạy câu gốc ngay, lưu kết quả như bảng, đọc và tạo index như bảng thường; EXPLAIN thấy Seq Scan trên vài trang thay vì quét cả orders_big), biết nó không tự cập nhật và làm mới bằng REFRESH MATERIALIZED VIEW (tính lại toàn bộ; lịch làm mới do cron/ứng dụng/pg_cron). Phân biệt REFRESH thường (AccessExclusiveLock, chặn cả SELECT, dựng file mới) với REFRESH … CONCURRENTLY (ExclusiveLock, người đọc không bị chặn; cần index UNIQUE trên cột thường không WHERE, cần đã có dữ liệu; xóa rồi thêm hàng khác nhau nên chậm hơn và để lại phiên bản chết). Biết WITH NO DATA (đọc trước REFRESH báo has not been populated), CURRENT_DATE/NOW() bị đóng băng lúc làm mới, cách phát hiện MV lệch dữ liệu thật bằng FULL JOIN, và chọn view (luôn mới) / materialized view (câu nặng, chấp nhận cũ) / bảng tổng hợp (mới và nhanh, tự cập nhật)."
     },
     {
       "id": "postgres/19-function-plpgsql",
@@ -1035,15 +1041,19 @@
         "CREATE FUNCTION",
         "RETURNS",
         "LANGUAGE",
-        "PLPGSQL",
         "DECLARE",
         "RAISE",
         "IMMUTABLE",
         "STABLE",
         "VOLATILE",
-        "DO $$"
+        "DO $$",
+        "RETURNS TABLE",
+        "RETURN QUERY",
+        "RECORD",
+        "FOUND"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học viết CREATE FUNCTION tên(tham_số kiểu) RETURNS kiểu LANGUAGE sql với RETURN biểu_thức hoặc thân giữa $$ … $$ (nhiều câu nối tiếp, câu cuối là giá trị trả về; kiểm bảng lúc tạo; thường được nhúng inline với đối số), CREATE OR REPLACE, DROP FUNCTION. Viết LANGUAGE plpgsql: DECLARE biến, BEGIN … END (không phải transaction; COMMIT bên trong báo lỗi), SELECT … INTO (lấy hàng đầu, 0 hàng ra NULL), IF … ELSIF … ELSE … END IF (NULL không thỏa nhánh nào), FOR biến RECORD IN câu_truy_vấn LOOP … END LOOP, RETURN; DO $$ … $$ chạy một lần; RAISE NOTICE (hiện trong ô) và RAISE EXCEPTION (hủy câu lệnh, transaction hỏng); FOUND sau UPDATE … RETURNING … INTO. Function trả về bảng: RETURNS TABLE (…) gọi trong FROM như view có tham số, kết hợp CROSS JOIN LATERAL; RETURN QUERY trong PL/pgSQL (cột RETURNS TABLE là biến, ghi bí danh bảng). Bẫy tham số trùng tên cột: function SQL lặng lẽ thành cột = cột, PL/pgSQL báo ambiguous; dùng tiền tố p_. Nhãn IMMUTABLE (dùng trong index biểu thức, tính trước với hằng số), STABLE (đọc bảng, NOW()), VOLATILE (mặc định, gọi lại mỗi hàng, thấy qua EXPLAIN); gắn nhãn quá mạnh làm kết quả sai."
     },
     {
       "id": "postgres/20-trigger",
@@ -1061,9 +1071,14 @@
         "AFTER",
         "FOR EACH ROW",
         "NEW",
-        "OLD"
+        "OLD",
+        "RETURNS TRIGGER",
+        "EXECUTE FUNCTION",
+        "IS DISTINCT FROM",
+        "TG_OP"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học tạo trigger bằng function RETURNS TRIGGER (PL/pgSQL) + CREATE TRIGGER tên BEFORE|AFTER INSERT|UPDATE|DELETE ON bảng FOR EACH ROW EXECUTE FUNCTION f(); dùng NEW, OLD, TG_OP, TG_WHEN; giới hạn bằng UPDATE OF cột và WHEN (OLD.x IS DISTINCT FROM NEW.x) (IS DISTINCT FROM là phép khác có tính NULL). Biết BEFORE chạy theo từng hàng và trả về hàng sẽ ghi (sửa NEW: cap_nhat_luc := NOW(), chuẩn hóa; RAISE EXCEPTION để chặn; RETURN NULL lặng lẽ bỏ hàng, quên RETURN báo lỗi), AFTER chạy khi cả câu lệnh ghi xong (ghi nhật ký đổi giá, giữ bảng tổng hợp bằng upsert), gán NEW ở AFTER vô tác dụng. Hiểu rủi ro: logic ẩn, gọi một lần mỗi hàng (calls= trong EXPLAIN ANALYZE), dây chuyền/đệ quy, thứ tự theo tên; khóa ngoại là trigger nội bộ (RI_ConstraintTrigger) nên kiểm cuối câu lệnh; FOR EACH STATEMENT và DISABLE TRIGGER khi nạp lớn."
     },
     {
       "id": "postgres/21-full-text-search",
@@ -1082,9 +1097,15 @@
         "TO_TSQUERY",
         "@@",
         "TS_RANK",
-        "UNACCENT"
+        "UNACCENT",
+        "PLAINTO_TSQUERY",
+        "WEBSEARCH_TO_TSQUERY",
+        "SETWEIGHT",
+        "CREATE EXTENSION",
+        "TEXT SEARCH CONFIGURATION"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học biết LIKE không đủ cho ô tìm kiếm (đoạn chữ, không phân biệt từ, không xếp hạng, không dùng index với %…). Dùng TO_TSVECTOR(cấu_hình, văn_bản) (từ kèm vị trí; english có gốc từ và từ dừng, tiếng Việt dùng simple: mỗi âm tiết một từ), TO_TSQUERY với & | ! <-> (liền nhau), toán tử @@, kiểu TSVECTOR/TSQUERY; chuỗi người dùng gõ đi qua PLAINTO_TSQUERY hoặc WEBSEARCH_TO_TSQUERY (nháy kép, -, or), không qua TO_TSQUERY (syntax error in tsquery). Bỏ dấu bằng CREATE EXTENSION unaccent + CREATE TEXT SEARCH CONFIGURATION vi (COPY = simple) + ALTER MAPPING FOR word, hword, hword_part WITH unaccent, simple (unaccent là từ điển lọc), biết cái giá tây/tay; UNACCENT() chỉ STABLE. Xếp hạng bằng TS_RANK + SETWEIGHT (tên A, mô tả B), chỉ thứ tự có nghĩa, cần tiêu chí phụ khi hòa. Lưu tsvector trong cột GENERATED ALWAYS AS (…) STORED (TO_TSVECTOR phải ghi rõ cấu hình để IMMUTABLE; sửa cấu hình thì tính lại cột) + index GIN (GiST nhỏ hơn nhưng phải kiểm lại nhiều hơn), truy vấn phải đọc đúng cột đó; văn bản và câu tìm phải cùng cấu hình. Dataset shop+fts-pg."
     },
     {
       "id": "postgres/22-role-rls",

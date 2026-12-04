@@ -32,6 +32,17 @@ Từ ở cột **"Tránh"** sẽ bị `npm run validate` cảnh báo khi xuất 
 | window function | window function | hàm cửa sổ | Lần đầu: "window function (hàm cửa sổ)" |
 | common table expression | CTE | | Lần đầu: "CTE (common table expression)" |
 | transaction | transaction | giao dịch | Lần đầu: "transaction (giao dịch)" |
+| isolation level | mức cô lập | | READ COMMITTED, REPEATABLE READ, SERIALIZABLE |
+| snapshot | ảnh chụp dữ liệu, ảnh chụp | | Những transaction đã chốt mà một câu lệnh/transaction nhìn thấy |
+| session | phiên | | Một kết nối tới server |
+| lock | khóa | | Lần đầu: "khóa (lock)"; phân biệt với khóa chính/khóa ngoại (key) |
+| deadlock | deadlock | | Lần đầu: "deadlock (khóa chết)" |
+| advisory lock | khóa tư vấn | | PG_ADVISORY_LOCK |
+| function (user-defined) | function | | Lần đầu: "function (hàm)"; "hàm" dùng cho hàm có sẵn (UPPER, COUNT…) |
+| parameter | tham số | | |
+| variable | biến | | PL/pgSQL |
+| trigger | trigger | | |
+| row version (tuple) | phiên bản hàng | | MVCC; phiên bản chết = dead tuple |
 | view | view | khung nhìn | |
 | schema | schema | lược đồ | |
 | execution plan | kế hoạch thực thi | | Kết quả của EXPLAIN |

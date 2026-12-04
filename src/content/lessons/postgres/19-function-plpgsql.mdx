@@ -1,0 +1,483 @@
+---
+title: Function và PL/pgSQL
+description: "Đặt logic vào database bằng function: viết function bằng SQL và PL/pgSQL (biến, IF, vòng lặp, RAISE), function trả về bảng, khối DO chạy một lần, và chọn đúng IMMUTABLE, STABLE, VOLATILE."
+order: 19
+---
+
+Cửa hàng có vài quy tắc được dùng ở khắp nơi: giá sau thuế là giá × 110 / 100; khách có tổng mua từ 800000 đồng là hạng vàng; không được trừ kho quá số đang có. Mỗi báo cáo, mỗi màn hình, mỗi chương trình đều tự viết lại các quy tắc đó, và một ngày nào đó có nơi viết sai, hoặc quên sửa khi quy tắc đổi.
+
+**Function (hàm)** cho bạn đặt các quy tắc đó **vào database**, đặt tên, và gọi ở mọi câu truy vấn (query) như `UPPER` hay `COALESCE`. Bài này dạy viết function bằng SQL và bằng PL/pgSQL (ngôn ngữ của PostgreSQL có biến (variable), điều kiện (condition) và vòng lặp). Bài cũng dạy function trả về cả bảng (table), và ba nhãn `IMMUTABLE`, `STABLE`, `VOLATILE` mà bài 15 đã nhắc khi tạo index (chỉ mục) trên biểu thức.
+
+Mỗi ô thực hành có database riêng, nên ô nào cần function thì tự tạo nó. Các ô có `CREATE FUNCTION` không chạy lại được (báo đã tồn tại); bấm Khôi phục trước khi chạy lại.
+
+## Function viết bằng SQL
+
+Function đơn giản nhất chỉ là một biểu thức (expression) có tên:
+
+<Playground engine="postgres">
+```sql
+CREATE FUNCTION gia_sau_thue(gia INTEGER)
+RETURNS INTEGER
+LANGUAGE sql
+IMMUTABLE
+RETURN gia * 110 / 100;
+
+SELECT name,
+       price,
+       gia_sau_thue(price) AS gia_thue
+FROM products
+WHERE category = 'Trà'
+ORDER BY id;
+```
+</Playground>
+
+Từng phần của câu lệnh (statement) tạo:
+
+- `gia_sau_thue(gia INTEGER)`: tên function và danh sách tham số (parameter), mỗi tham số có tên và kiểu.
+- `RETURNS INTEGER`: kiểu của giá trị trả về.
+- `LANGUAGE sql`: thân function viết bằng SQL.
+- `IMMUTABLE`: nhãn cho biết cùng đầu vào luôn ra cùng kết quả (phần cuối bài giải thích).
+- `RETURN biểu_thức`: thân function.
+
+Kết quả (result set): ba loại trà kèm giá sau thuế, Trà ô long 140000 thành 154000, Trà sen Tây Hồ 390000 thành 429000, Trà shan tuyết 260000 thành 286000, giống phép tính `price * 110 / 100` ở bài 9. Quy tắc thuế đổi thì chỉ sửa một chỗ.
+
+Khi thân function là một câu truy vấn, viết nó giữa hai dấu `$$`:
+
+<Playground engine="postgres">
+```sql
+CREATE FUNCTION so_don(p_khach INTEGER)
+RETURNS BIGINT
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT COUNT(*)
+  FROM orders
+  WHERE customer_id = p_khach;
+$$;
+
+SELECT id,
+       name,
+       so_don(id) AS so_don
+FROM customers
+WHERE city = 'Hà Nội'
+ORDER BY id;
+```
+</Playground>
+
+`$$ … $$` là một cách viết chuỗi (dollar quoting): mọi thứ ở giữa là chữ, kể cả dấu nháy đơn, nên thân function không phải nhân đôi nháy như `'đã giao'` thành `''đã giao''`. Bốn khách Hà Nội có 4, 3, 2 và 0 đơn (Dương Hải Yến chưa đặt đơn nào).
+
+Tham số được đặt tên `p_khach` (tiền tố `p_` cho parameter) chứ không phải `customer_id`: nếu trùng tên cột (column), câu `WHERE customer_id = customer_id` trong function SQL được hiểu là **cột so với chính nó**: luôn đúng, không báo lỗi, và function đếm mọi đơn của mọi khách. Phần Lỗi hay gặp nói thêm.
+
+Muốn sửa một function đã có, dùng `CREATE OR REPLACE FUNCTION` với cùng tên và tham số; xóa bằng `DROP FUNCTION so_don(INTEGER)`.
+
+## PL/pgSQL: biến, điều kiện, vòng lặp
+
+Function SQL chỉ là các câu SQL chạy nối tiếp (kết quả của câu cuối là giá trị trả về): không có biến, không rẽ nhánh hay lặp được. Khi cần nhiều bước (đọc một giá trị, so sánh, chọn nhánh), dùng `LANGUAGE plpgsql`. Thân function là một khối:
+
+```sql
+DECLARE
+  -- khai báo biến: tên kiểu;
+BEGIN
+  -- các câu lệnh, mỗi câu kết thúc bằng ;
+END;
+```
+
+`BEGIN … END` ở đây là ranh giới của khối lệnh, **không** phải transaction (giao dịch) của bài cơ bản 30. Function xếp hạng khách theo tổng tiền hàng của các đơn đã giao:
+
+<Playground engine="postgres">
+```sql
+CREATE FUNCTION hang_khach(p_khach INTEGER)
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+AS $$
+DECLARE
+  tong BIGINT;
+BEGIN
+  SELECT SUM(oi.quantity * oi.unit_price)
+  INTO tong
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.customer_id = p_khach
+    AND o.status = 'đã giao';
+
+  IF tong >= 800000 THEN
+    RETURN 'vàng';
+  ELSIF tong >= 400000 THEN
+    RETURN 'bạc';
+  ELSIF tong > 0 THEN
+    RETURN 'đồng';
+  END IF;
+  RETURN 'mới';
+END;
+$$;
+
+SELECT id,
+       name,
+       hang_khach(id) AS hang
+FROM customers
+ORDER BY id;
+```
+</Playground>
+
+- `DECLARE tong BIGINT;` tạo biến `tong`.
+- `SELECT … INTO tong` chạy câu truy vấn và gán giá trị của hàng (row) đầu tiên vào biến. Câu ra nhiều hàng thì các hàng sau bị bỏ qua mà không báo lỗi; ra 0 hàng thì biến là NULL. Ở đây câu có hàm tổng hợp không `GROUP BY` nên luôn ra đúng một hàng.
+- `IF … THEN … ELSIF … END IF;` chọn nhánh như `CASE` (bài cơ bản 11), nhưng mỗi nhánh có thể là nhiều câu lệnh; `ELSE` (đặt trước `END IF`) cho nhánh còn lại, như trong `CASE`. `RETURN` kết thúc function ngay.
+
+Kết quả: Nguyễn Thu Hà (960000) và Đặng Gia Linh (869000) hạng vàng; Trần Minh Khoa, Lê Bảo Ngọc, Phạm Quốc Huy hạng bạc; Võ Thanh Tâm, Bùi Anh Tuấn, Ngô Đức Thịnh hạng đồng. Bốn khách chưa có đơn đã giao (8, 10, 11, 12) là "mới": `SUM` trên 0 hàng ra NULL, mà NULL không thỏa điều kiện nào (bài cơ bản 7), nên function đi qua cả ba nhánh và tới `RETURN 'mới'`.
+
+Không phải lúc nào cũng cần một function đặt tên. **`DO $$ … $$`** chạy một khối PL/pgSQL **một lần** rồi bỏ, hợp cho việc bảo trì hay kiểm tra nhanh. Khối dưới đây dùng vòng lặp `FOR … IN câu_truy_vấn LOOP` đi qua từng sản phẩm sắp hết hàng và in thông báo bằng `RAISE NOTICE`:
+
+<Playground engine="postgres">
+```sql
+DO $$
+DECLARE
+  sp RECORD;
+BEGIN
+  FOR sp IN
+    SELECT name, stock
+    FROM products
+    WHERE stock < 15
+    ORDER BY stock, id
+  LOOP
+    RAISE NOTICE 'Sắp hết: % (còn %)', sp.name, sp.stock;
+  END LOOP;
+END;
+$$;
+```
+</Playground>
+
+`RECORD` là kiểu biến giữ được một hàng bất kỳ; `sp.name`, `sp.stock` đọc từng cột. Mỗi `%` trong chuỗi của `RAISE NOTICE` được thay bằng giá trị tiếp theo. Khối `DO` không trả về bảng nào, nên ô chỉ hiện bốn dòng `NOTICE`, không có bảng kết quả: Bình giữ nhiệt 500ml và Bánh pía sầu riêng (còn 0), Trà sen Tây Hồ 100g (còn 8), Máy xay cà phê tay (còn 12). 
+
+Trên server thật, psql in các dòng này ra màn hình; chương trình gọi tới database thường bỏ qua chúng nếu không cố ý đọc.
+
+## Function trả về bảng
+
+Function có thể trả về nhiều hàng, nhiều cột với `RETURNS TABLE (cột kiểu, …)`. Gọi nó ở chỗ của một bảng, trong `FROM`:
+
+<Playground engine="postgres">
+```sql
+CREATE FUNCTION ban_chay(n INTEGER)
+RETURNS TABLE (ma INTEGER, ten TEXT, da_ban BIGINT)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT p.id,
+         p.name,
+         SUM(oi.quantity)
+  FROM order_items AS oi
+  INNER JOIN orders AS o
+    ON o.id = oi.order_id
+  INNER JOIN products AS p
+    ON p.id = oi.product_id
+  WHERE o.status <> 'đã hủy'
+  GROUP BY p.id, p.name
+  ORDER BY SUM(oi.quantity) DESC, p.id
+  LIMIT n;
+$$;
+
+SELECT ma,
+       ten,
+       da_ban
+FROM ban_chay(3);
+```
+</Playground>
+
+Ba sản phẩm bán chạy nhất (không tính đơn đã hủy): Bánh đậu xanh Hải Dương 15 hộp, Cà phê Robusta 500g 9 gói, Ly sứ men lam 8 cái. Tên cột của bảng kết quả là tên khai báo trong `RETURNS TABLE`. Function trả về bảng giống một view (bài cơ bản 32) có tham số: view không nhận `n`, function thì nhận. Nó cũng dùng được với `CROSS JOIN LATERAL` (bài 13) để gọi một lần cho mỗi hàng bên trái.
+
+Trong PL/pgSQL, function trả về bảng đưa các hàng ra bằng `RETURN QUERY câu_truy_vấn;`. Các cột khai báo trong `RETURNS TABLE` lúc này cũng là **biến** bên trong function, nên cột của bảng trùng tên với chúng sẽ bị báo nhập nhằng; thói quen an toàn là ghi bí danh (alias) bảng trước mọi cột, như `p.id`, `p.name`:
+
+<Playground engine="postgres">
+```sql
+CREATE FUNCTION ban_chay_pl(n INTEGER)
+RETURNS TABLE (ma INTEGER, ten TEXT, da_ban BIGINT)
+LANGUAGE plpgsql
+STABLE
+AS $$
+BEGIN
+  RETURN QUERY
+  SELECT p.id,
+         p.name,
+         SUM(oi.quantity)
+  FROM order_items AS oi
+  INNER JOIN orders AS o
+    ON o.id = oi.order_id
+  INNER JOIN products AS p
+    ON p.id = oi.product_id
+  WHERE o.status <> 'đã hủy'
+  GROUP BY p.id, p.name
+  ORDER BY SUM(oi.quantity) DESC, p.id
+  LIMIT n;
+END;
+$$;
+
+SELECT ma,
+       ten,
+       da_ban
+FROM ban_chay_pl(2);
+```
+</Playground>
+
+Cùng kết quả với bản SQL, lấy hai sản phẩm đầu: Bánh đậu xanh Hải Dương 15, Cà phê Robusta 500g 9. `RETURN QUERY` không kết thúc function: nó thêm các hàng vào kết quả, và function trả về khi chạy tới `END`.
+
+## RAISE EXCEPTION: từ chối thao tác sai
+
+`RAISE NOTICE` chỉ in thông báo. `RAISE EXCEPTION` **báo lỗi**: câu lệnh đang chạy bị hủy, và transaction chứa nó rơi vào trạng thái hỏng như mọi lỗi khác trên PostgreSQL (bài cơ bản 30): mọi câu sau đều bị từ chối, và `COMMIT` lúc đó thành `ROLLBACK`. Đây là cách đặt quy tắc "không trừ kho quá số đang có" vào một chỗ, kèm thông báo dễ hiểu:
+
+<Playground engine="postgres">
+```sql
+CREATE FUNCTION tru_kho(p_sp INTEGER, p_sl INTEGER)
+RETURNS INTEGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  con_lai INTEGER;
+BEGIN
+  UPDATE products
+  SET stock = stock - p_sl
+  WHERE id = p_sp
+    AND stock >= p_sl
+  RETURNING stock INTO con_lai;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Sản phẩm % không đủ % đơn vị trong kho', p_sp, p_sl;
+  END IF;
+  RETURN con_lai;
+END;
+$$;
+
+SELECT tru_kho(7, 2) AS con_lai;
+```
+</Playground>
+
+Trà sen Tây Hồ còn 8, trừ 2 còn 6. `RETURNING … INTO con_lai` (bài 9) lấy giá trị mới vào biến; `FOUND` là biến có sẵn, `true` nếu câu lệnh trước đó chạm tới ít nhất một hàng. Câu `UPDATE` có điều kiện `stock >= p_sl` an toàn khi nhiều người gọi cùng lúc (bài 16). Chạy lại ô sẽ báo function đã tồn tại; bấm Khôi phục.
+
+Gọi với Bình giữ nhiệt (đã hết hàng):
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE FUNCTION tru_kho(p_sp INTEGER, p_sl INTEGER)
+RETURNS INTEGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  con_lai INTEGER;
+BEGIN
+  UPDATE products
+  SET stock = stock - p_sl
+  WHERE id = p_sp
+    AND stock >= p_sl
+  RETURNING stock INTO con_lai;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Sản phẩm % không đủ % đơn vị trong kho', p_sp, p_sl;
+  END IF;
+  RETURN con_lai;
+END;
+$$;
+
+SELECT tru_kho(5, 1) AS con_lai;
+```
+</Playground>
+
+`UPDATE` không chạm hàng nào (tồn 0 không thỏa `stock >= 1`), `FOUND` là `false`, và lỗi `Sản phẩm 5 không đủ 1 đơn vị trong kho` hủy cả ô. So với ràng buộc (constraint) `CHECK (stock >= 0)` (lưới an toàn ở bài 16), thông báo này nói rõ sản phẩm nào và thiếu bao nhiêu.
+
+## IMMUTABLE, STABLE, VOLATILE
+
+Mỗi function mang một trong ba nhãn, cho PostgreSQL biết nó được phép tối ưu tới đâu:
+
+| Nhãn | Ý nghĩa | Ví dụ |
+|---|---|---|
+| `IMMUTABLE` | cùng đầu vào thì **mãi mãi** cùng kết quả; không đọc bảng, không phụ thuộc thiết lập | `gia_sau_thue`, `UPPER`, `ABS` |
+| `STABLE` | cùng đầu vào thì cùng kết quả **trong một câu lệnh**; được đọc bảng, đọc `NOW()` | `so_don`, `hang_khach`, `NOW()` |
+| `VOLATILE` (mặc định) | có thể khác ở mỗi lần gọi, hoặc thay đổi dữ liệu | `tru_kho`, `RANDOM()`, `GEN_RANDOM_UUID()` |
+
+Nhãn quyết định hai việc bạn đã gặp:
+
+- **Index trên biểu thức chỉ nhận function `IMMUTABLE`** (bài 15): nếu kết quả có thể đổi, giá trị lưu trong index sẽ sai. Đó là lý do `DATE_TRUNC` trên `DATE` bị từ chối ở bài 15.
+- **PostgreSQL tính trước được hàm `IMMUTABLE` với tham số là hằng số**, lúc lập kế hoạch thực thi (execution plan), thay vì gọi lại cho từng hàng.
+
+<Playground engine="postgres">
+```sql
+CREATE FUNCTION thue_i(gia INTEGER)
+RETURNS INTEGER
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+BEGIN
+  RETURN gia * 110 / 100;
+END;
+$$;
+
+CREATE FUNCTION thue_v(gia INTEGER)
+RETURNS INTEGER
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+BEGIN
+  RETURN gia * 110 / 100;
+END;
+$$;
+
+EXPLAIN
+SELECT name
+FROM products
+WHERE price > thue_i(200000);
+
+EXPLAIN
+SELECT name
+FROM products
+WHERE price > thue_v(200000);
+```
+</Playground>
+
+Hai function giống hệt nhau, chỉ khác nhãn. Kế hoạch đầu có điều kiện `Filter: (price > 220000)`: `thue_i(200000)` đã được tính một lần thành 220000. Kế hoạch sau giữ `Filter: (price > thue_v(200000))`, và chi phí ước tính tăng từ 19.75 lên 214.75 vì PostgreSQL phải gọi function cho **từng hàng**: với `VOLATILE`, nó không được phép giả định lần gọi sau ra cùng kết quả. Ô này cố ý viết hai function bằng PL/pgSQL; phần Bên trong database giải thích vì sao viết bằng SQL thì không thấy khác biệt.
+
+Gắn nhãn sai thì nguy hiểm hơn là chậm: một function đọc bảng mà gắn `IMMUTABLE` sẽ được tính trước hoặc đưa vào index, rồi trả về giá trị cũ sau khi bảng đổi. Không chắc thì để mặc định `VOLATILE` (đúng nhưng chậm hơn); chỉ hạ xuống `STABLE` hay `IMMUTABLE` khi function thật sự thỏa định nghĩa.
+
+## Bên trong database
+
+- Định nghĩa function nằm trong bảng hệ thống `pg_proc`; thân viết trong `$$ … $$` được lưu dạng chữ. Function SQL được kiểm tra bảng, cột ngay lúc tạo; PL/pgSQL thì không: lỗi gõ sai tên bảng trong thân PL/pgSQL chỉ lộ ra **lúc gọi**.
+- Lần đầu một phiên (session) gọi function PL/pgSQL, PostgreSQL dịch thân function và giữ lại; mỗi câu SQL bên trong được phân tích và chuẩn bị ở lần chạy đầu rồi giữ cho các lần sau trong phiên. Kế hoạch thực thi có thể được lập lại theo giá trị tham số ở vài lần đầu, trước khi PostgreSQL chuyển sang một kế hoạch chung.
+- Function `LANGUAGE sql` chỉ gồm một câu `SELECT` hay một biểu thức thường được **nhúng thẳng** vào câu gọi nó (inline), như view được thay bằng câu gốc. Vì thế ví dụ EXPLAIN ở phần trên dùng PL/pgSQL để so `IMMUTABLE` với `VOLATILE`: với `LANGUAGE sql`, cả hai bản đều được nhúng thành `200000 * 110 / 100` (tham số `gia` được thay bằng đối số `200000`), tính sẵn thành 220000, nên cho cùng kế hoạch `Filter: (price > 220000)`.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Tham số trùng tên cột.** Trong function SQL, `WHERE customer_id = customer_id` với tham số tên `customer_id` lặng lẽ thành "cột bằng chính nó" và trả kết quả sai mà không báo gì; đây là trường hợp nguy hiểm hơn. Trong PL/pgSQL, cùng câu đó báo `column reference "customer_id" is ambiguous`; cột trong `RETURNS TABLE (id …)` cũng là biến và gây lỗi tương tự với cột `id` của bảng. Đặt tiền tố cho tham số (`p_khach`) và ghi bí danh bảng trước tên cột (`o.id`).
+</Callout>
+
+<Callout type="warn">
+**Nghĩ rằng `BEGIN … END` của PL/pgSQL là transaction.** Một function chạy trọn trong transaction của câu lệnh gọi nó; `COMMIT` hay `ROLLBACK` bên trong function báo lỗi. Lỗi trong function (kể cả `RAISE EXCEPTION`) hủy cả câu lệnh gọi nó.
+</Callout>
+
+<Callout type="warn">
+**Giấu logic quan trọng mà không ai biết.** Function giúp đặt quy tắc ở một chỗ, nhưng người đọc câu `SELECT hang_khach(id)` không thấy ngưỡng 800000 nằm đâu. Đặt tên rõ nghĩa, gắn mô tả bằng `COMMENT ON FUNCTION hang_khach(INTEGER) IS 'Vàng từ 800000 đồng…';`, và lưu câu `CREATE FUNCTION` cùng mã nguồn của dự án như mọi đoạn code khác.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Function do người dùng viết bằng SQL | `CREATE FUNCTION … LANGUAGE sql` hoặc `plpgsql` | không có; chương trình đăng ký hàm viết bằng ngôn ngữ của nó (C, Python…) | `CREATE FUNCTION` (một giá trị) và `CREATE PROCEDURE` |
+| Thân function | `RETURN biểu_thức` hoặc giữa `$$ … $$` | không có | một câu `RETURN …`, hoặc `BEGIN … END` (đổi `DELIMITER` khi gõ trong client dòng lệnh) |
+| Nhãn tối ưu | `IMMUTABLE`, `STABLE`, `VOLATILE` | không có | `DETERMINISTIC` / `NOT DETERMINISTIC` |
+| Khối chạy một lần | `DO $$ … $$` | không có | không có |
+
+## Tóm tắt
+
+- `CREATE FUNCTION tên(tham_số kiểu, …) RETURNS kiểu LANGUAGE sql … RETURN biểu_thức;` hoặc `AS $$ câu_truy_vấn $$` đặt một quy tắc vào database để mọi câu truy vấn gọi lại; `$$ … $$` là chuỗi không cần nhân đôi nháy.
+- `LANGUAGE plpgsql`: `DECLARE` biến, `BEGIN … END` (không phải transaction), `SELECT … INTO biến`, `IF … ELSIF … END IF`, `FOR biến IN câu_truy_vấn LOOP … END LOOP`, `RETURN`.
+- `DO $$ … $$` chạy một khối PL/pgSQL một lần; `RAISE NOTICE 'chữ %', giá_trị` in thông báo, `RAISE EXCEPTION` báo lỗi và hủy câu lệnh; `FOUND` cho biết câu trước có chạm hàng nào không.
+- `RETURNS TABLE (cột kiểu, …)` cho function trả về nhiều hàng, gọi trong `FROM` như một view có tham số.
+- `IMMUTABLE` (mãi cùng kết quả, dùng được trong index, tính trước với hằng số), `STABLE` (cùng kết quả trong một câu lệnh, được đọc bảng), `VOLATILE` (mặc định, gọi lại mỗi hàng). Gắn nhãn quá "mạnh" làm kết quả sai.
+- Đặt tiền tố cho tham số để không trùng tên cột.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="Hai tham số, một biểu thức nhân. Function chỉ tính toán trên tham số thì nhãn nào?">
+Tạo function `thanh_tien(sl INTEGER, don_gia INTEGER)` viết bằng SQL, trả về `BIGINT` là số lượng × đơn giá (ép một vế sang `BIGINT` trước khi nhân để tích lớn không tràn `INTEGER`, bài 2), gắn nhãn phù hợp nhất (trình chấm không thấy nhãn hay phép ép kiểu; tự kiểm bằng `SELECT thanh_tien(100000, 100000);`, không ép kiểu thì báo `integer out of range`). Dùng nó để liệt kê các món của đơn 1: 3 cột theo thứ tự mã sản phẩm, số lượng, thành tiền (gọi `thanh_tien`); sắp theo mã sản phẩm.
+
+```sql
+CREATE FUNCTION thanh_tien(sl INTEGER, don_gia INTEGER)
+RETURNS BIGINT
+LANGUAGE sql
+IMMUTABLE
+RETURN sl::BIGINT * don_gia;
+
+SELECT product_id,
+       quantity,
+       thanh_tien(quantity, unit_price) AS thanh_tien
+FROM order_items
+WHERE order_id = 1
+ORDER BY product_id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="LANGUAGE plpgsql, IF … ELSIF … ELSE … END IF. Sau đó GROUP BY theo kết quả của function, COUNT(*).">
+Tạo function PL/pgSQL `tinh_trang_kho(p_ton INTEGER)` trả về `TEXT`: `'hết hàng'` khi tồn bằng 0, `'sắp hết'` khi tồn từ 1 tới dưới 20, còn lại `'còn hàng'`. Dùng nó để đếm số sản phẩm theo tình trạng: 2 cột theo thứ tự tình trạng, số sản phẩm; sắp theo tình trạng.
+
+```sql
+CREATE FUNCTION tinh_trang_kho(p_ton INTEGER)
+RETURNS TEXT
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+BEGIN
+  IF p_ton = 0 THEN
+    RETURN 'hết hàng';
+  ELSIF p_ton < 20 THEN
+    RETURN 'sắp hết';
+  ELSE
+    RETURN 'còn hàng';
+  END IF;
+END;
+$$;
+
+SELECT tinh_trang_kho(stock) AS tinh_trang,
+       COUNT(*) AS so_san_pham
+FROM products
+GROUP BY tinh_trang_kho(stock)
+ORDER BY tinh_trang;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"CREATE FUNCTION don_cua_khach(customer_id INTEGER)\nRETURNS TABLE (id INTEGER, ordered_on DATE)\nLANGUAGE plpgsql\nSTABLE\nAS $$\nBEGIN\n  RETURN QUERY\n  SELECT id, ordered_on\n  FROM orders\n  WHERE customer_id = customer_id;\nEND;\n$$;\n\nSELECT id, ordered_on\nFROM don_cua_khach(4)\nORDER BY id;\n"} hint="Đổi tên tham số (ví dụ p_khach) và ghi bí danh bảng trước mọi cột của orders bên trong function. Giữ nguyên tên function và tên cột của RETURNS TABLE.">
+Function `don_cua_khach` cần trả về mã và ngày đặt các đơn của một khách (mọi trạng thái, kể cả đơn đã hủy), nhưng gọi nó báo lỗi `column reference "id" is ambiguous`. Sửa thân function và tên tham số (giữ tên function và hai cột `id`, `ordered_on` của `RETURNS TABLE`) để câu gọi cho khách 4 chạy đúng; kết quả là 2 cột `id`, `ordered_on`, sắp theo mã đơn.
+
+```sql
+CREATE FUNCTION don_cua_khach(p_khach INTEGER)
+RETURNS TABLE (id INTEGER, ordered_on DATE)
+LANGUAGE plpgsql
+STABLE
+AS $$
+BEGIN
+  RETURN QUERY
+  SELECT o.id, o.ordered_on
+  FROM orders AS o
+  WHERE o.customer_id = p_khach;
+END;
+$$;
+
+SELECT id, ordered_on
+FROM don_cua_khach(4)
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="RETURNS TABLE (ten TEXT, so_luong BIGINT), câu bên trong giống ban_chay nhưng lọc theo khách và sắp thêm theo tên khi hòa. Gọi cho từng khách bằng CROSS JOIN LATERAL (bài 13).">
+Tạo function `mon_mua_nhieu(p_khach INTEGER, n INTEGER)` trả về bảng 2 cột `ten TEXT`, `so_luong BIGINT`: `n` sản phẩm mà khách đó đặt nhiều nhất (tổng số lượng, không tính đơn đã hủy), hòa nhau thì theo tên sản phẩm. Dùng nó để lấy **2** sản phẩm mua nhiều nhất của mỗi khách ở TP.HCM (chỉ hiện khách có món; khách không có món nào thì không hiện): 4 cột theo thứ tự mã khách, tên khách, tên sản phẩm, số lượng; sắp theo mã khách, rồi số lượng giảm dần, rồi tên sản phẩm.
+
+```sql
+CREATE FUNCTION mon_mua_nhieu(p_khach INTEGER, n INTEGER)
+RETURNS TABLE (ten TEXT, so_luong BIGINT)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT p.name,
+         SUM(oi.quantity)
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  INNER JOIN products AS p
+    ON p.id = oi.product_id
+  WHERE o.customer_id = p_khach
+    AND o.status <> 'đã hủy'
+  GROUP BY p.name
+  ORDER BY SUM(oi.quantity) DESC, p.name
+  LIMIT n;
+$$;
+
+SELECT c.id,
+       c.name,
+       m.ten,
+       m.so_luong
+FROM customers AS c
+CROSS JOIN LATERAL mon_mua_nhieu(c.id, 2) AS m
+WHERE c.city = 'TP.HCM'
+ORDER BY c.id, m.so_luong DESC, m.ten;
+```
+</Exercise>
+
+Function chạy khi có ai gọi nó. Bài tiếp theo dạy trigger: function PL/pgSQL được PostgreSQL **tự gọi** mỗi khi một hàng được thêm, sửa hay xóa, để tự cập nhật thời điểm sửa hay ghi nhật ký thay đổi.

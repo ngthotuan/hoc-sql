@@ -21,7 +21,8 @@ type Verdict =
 // ---------------------------------------------------------------------------
 // So sánh kết quả
 // ---------------------------------------------------------------------------
-const MUTATES = /\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP)\b/i;
+// Lời giải thay đổi dữ liệu hoặc trạng thái phiên (transaction, SET, khóa tư vấn, REFRESH…): khôi phục trước mỗi lần chấm.
+const MUTATES = /\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|BEGIN|COMMIT|ROLLBACK|SET|REFRESH|VACUUM|ANALYZE|\w*ADVISORY\w*)\b/i;
 
 function norm(v: unknown): string {
   if (v === null || v === undefined) return '∅';

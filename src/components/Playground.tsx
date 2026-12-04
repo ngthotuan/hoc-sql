@@ -10,8 +10,8 @@ interface Props {
 }
 
 type Outcome =
-  | { kind: 'rows'; results: ResultSet[]; changes: number; ms: number }
-  | { kind: 'error'; message: string };
+  | { kind: 'rows'; results: ResultSet[]; changes: number; ms: number; notices: string[] }
+  | { kind: 'error'; message: string; notices: string[] };
 
 export default function Playground({ engine, dataset, code }: Props) {
   const label = ENGINE_LABEL[engine];
@@ -25,7 +25,7 @@ export default function Playground({ engine, dataset, code }: Props) {
     if (busy) return;
     const sql = editor.getText();
     if (!sql.trim()) {
-      setOutcome({ kind: 'error', message: 'Ô SQL đang trống. Hãy viết một câu lệnh rồi bấm Chạy.' });
+      setOutcome({ kind: 'error', message: 'Ô SQL đang trống. Hãy viết một câu lệnh rồi bấm Chạy.', notices: [] });
       return;
     }
     setBusy(session.booted ? 'run' : 'boot');
@@ -33,8 +33,8 @@ export default function Playground({ engine, dataset, code }: Props) {
     setBusy(null);
     setOutcome(
       res.ok
-        ? { kind: 'rows', results: res.results, changes: res.changes, ms: res.ms }
-        : { kind: 'error', message: res.error },
+        ? { kind: 'rows', results: res.results, changes: res.changes, ms: res.ms, notices: res.notices ?? [] }
+        : { kind: 'error', message: res.error, notices: res.notices ?? [] },
     );
   }
 
@@ -43,7 +43,7 @@ export default function Playground({ engine, dataset, code }: Props) {
     const res = await session.reset();
     setBusy(null);
     editor.setText(code);
-    setOutcome(res.ok ? null : { kind: 'error', message: res.error });
+    setOutcome(res.ok ? null : { kind: 'error', message: res.error, notices: [] });
   }
 
   return (
@@ -63,6 +63,14 @@ export default function Playground({ engine, dataset, code }: Props) {
         </button>
         <span class="pg-status" role="status">{statusText(engine, busy, session.booted)}</span>
       </div>
+
+      {outcome && outcome.notices.length > 0 && (
+        <div class="pg-notices" aria-label={`Thông báo từ ${label.name}`}>
+          {outcome.notices.map((n) => (
+            <div>{n}</div>
+          ))}
+        </div>
+      )}
 
       {outcome?.kind === 'error' && (
         <div class="pg-error" role="alert">

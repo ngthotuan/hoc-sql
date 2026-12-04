@@ -1,0 +1,326 @@
+---
+title: View và materialized view
+description: "Lưu sẵn kết quả của một câu truy vấn nặng bằng materialized view, làm mới nó bằng REFRESH, dùng REFRESH … CONCURRENTLY để người đọc không bị chặn, và chọn giữa view, materialized view và bảng tổng hợp."
+order: 18
+---
+
+Trang quản trị của cửa hàng có biểu đồ doanh thu theo tháng. Mỗi lần ai đó mở trang, câu truy vấn (query) gom 200000 đơn của `orders_big` (bài 14) thành 35 tháng. Bài cơ bản 32 đã dạy cách đặt tên cho câu truy vấn đó bằng view, nhưng view **không lưu dữ liệu**: mỗi lần đọc, database chạy lại câu gốc. Mười người mở trang là mười lần đọc lại 200000 đơn, cho cùng một kết quả mà tới tháng sau mới đổi đáng kể.
+
+Bài cơ bản 32 cũng hẹn sẽ nói về materialized view ở lộ trình PostgreSQL. Materialized view là view **có lưu kết quả**: chạy câu gốc một lần, cất bảng kết quả (result set) lại, và người đọc lấy từ chỗ cất. Bài này dạy cách tạo nó, cách làm mới, làm mới mà không chặn người đọc, và khi nào nên dùng thứ gì.
+
+Các ví dụ dùng `shop+shop-big-pg` (bảng `orders_big`). Ô thực hành mất khoảng một giây để nạp ở lần bấm Chạy đầu tiên. Các ô có `CREATE` không chạy lại được; bấm Khôi phục trước khi chạy lại.
+
+## Materialized view: lưu sẵn kết quả
+
+Cú pháp giống `CREATE VIEW`, thêm chữ `MATERIALIZED`. Khác biệt nằm ở thời điểm câu `SELECT` chạy: với materialized view, nó chạy **ngay lúc tạo**, và kết quả được ghi xuống đĩa như một bảng (table).
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE MATERIALIZED VIEW doanh_thu_thang AS
+SELECT DATE_TRUNC('month', ordered_on)::DATE AS thang,
+       COUNT(*) AS so_don,
+       SUM(total) AS doanh_thu
+FROM orders_big
+WHERE status = 'đã giao'
+GROUP BY DATE_TRUNC('month', ordered_on)::DATE;
+
+SELECT thang,
+       so_don,
+       doanh_thu
+FROM doanh_thu_thang
+ORDER BY thang DESC
+LIMIT 3;
+
+SELECT PG_SIZE_PRETTY(PG_RELATION_SIZE('doanh_thu_thang')) AS mv,
+       PG_SIZE_PRETTY(PG_RELATION_SIZE('orders_big')) AS bang_goc;
+```
+</Playground>
+
+Bảng đầu: ba tháng gần nhất, tháng 10/2025 có 5081 đơn đã giao với doanh thu 2670777000; tháng 11 chỉ có 162 đơn vì dữ liệu dừng ở ngày 1/11. Bạn đọc materialized view bằng `SELECT` như mọi bảng, kèm `WHERE`, `ORDER BY`, `LIMIT` hay `JOIN`.
+
+Bảng sau so kích thước: 35 hàng (row) của materialized view nằm gọn trong **một trang 8192 byte**, trong khi bảng gốc chiếm 12 MB. Đọc materialized view là đọc 35 hàng đã tính sẵn.
+
+So kế hoạch thực thi (execution plan, bài 14) của cùng một câu hỏi qua view thường và qua materialized view:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE VIEW doanh_thu_thang_v AS
+SELECT DATE_TRUNC('month', ordered_on)::DATE AS thang,
+       COUNT(*) AS so_don,
+       SUM(total) AS doanh_thu
+FROM orders_big
+WHERE status = 'đã giao'
+GROUP BY DATE_TRUNC('month', ordered_on)::DATE;
+
+CREATE MATERIALIZED VIEW doanh_thu_thang AS
+SELECT thang,
+       so_don,
+       doanh_thu
+FROM doanh_thu_thang_v;
+
+EXPLAIN
+SELECT so_don, doanh_thu
+FROM doanh_thu_thang_v
+WHERE thang = '2025-10-01';
+
+EXPLAIN
+SELECT so_don, doanh_thu
+FROM doanh_thu_thang
+WHERE thang = '2025-10-01';
+```
+</Playground>
+
+Materialized view ở đây được tạo từ chính view thường, điều hoàn toàn được phép. Kế hoạch đầu: PostgreSQL thay view bằng câu gốc (bài cơ bản 32), đẩy điều kiện (condition) tháng vào `Seq Scan on orders_big`, rồi gom nhóm (`GroupAggregate`), tổng chi phí 5986.28: mỗi lần đọc vẫn quét cả 200000 đơn để lấy ra 5081 đơn của tháng 10 (PostgreSQL ước tính 850 vì điều kiện bọc `DATE_TRUNC`, như bài 14 đã nói). Kế hoạch sau chỉ là `Seq Scan on doanh_thu_thang` với chi phí 31.25. PostgreSQL ước tính 8 hàng thay vì 1 vì materialized view vừa tạo chưa được `ANALYZE`; con số ước tính sai không làm kết quả sai.
+
+Materialized view nhận index (chỉ mục) như bảng thường (`CREATE INDEX … ON doanh_thu_thang (…)`), hữu ích khi nó có nhiều hàng.
+
+## Dữ liệu cũ và REFRESH
+
+Cái giá của việc lưu sẵn: materialized view **không tự cập nhật**. Đơn mới vào `orders_big` thì kết quả đã cất vẫn y như lúc tạo, tới khi bạn ra lệnh `REFRESH MATERIALIZED VIEW`. Lệnh này chạy lại câu gốc và thay toàn bộ nội dung cũ.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE MATERIALIZED VIEW doanh_thu_thang AS
+SELECT DATE_TRUNC('month', ordered_on)::DATE AS thang,
+       COUNT(*) AS so_don,
+       SUM(total) AS doanh_thu
+FROM orders_big
+WHERE status = 'đã giao'
+GROUP BY DATE_TRUNC('month', ordered_on)::DATE;
+
+INSERT INTO orders_big (id, customer_id, ordered_on, status, total)
+VALUES (200001, 42, '2025-11-01', 'đã giao', 500000);
+
+SELECT thang,
+       so_don,
+       doanh_thu
+FROM doanh_thu_thang
+WHERE thang = '2025-11-01';
+
+REFRESH MATERIALIZED VIEW doanh_thu_thang;
+
+SELECT thang,
+       so_don,
+       doanh_thu
+FROM doanh_thu_thang
+WHERE thang = '2025-11-01';
+```
+</Playground>
+
+Đơn 200001 (500000 đồng, đã giao, ngày 1/11) được thêm, nhưng bảng đầu vẫn ra 162 đơn, 84140000: materialized view chưa biết gì. Sau `REFRESH`, bảng sau ra **163 đơn, 84640000**.
+
+Vậy câu hỏi khi thiết kế là: báo cáo này **chấp nhận cũ bao lâu**? Biểu đồ doanh thu theo tháng cũ một giờ thường không sao, nên có thể làm mới mỗi giờ hoặc mỗi đêm. PostgreSQL không tự hẹn giờ: việc gọi `REFRESH` định kỳ do một chương trình bên ngoài (cron của hệ điều hành, job của ứng dụng) hoặc extension `pg_cron` đảm nhận. Trang "tồn kho hiện tại" thì không chấp nhận cũ chút nào, nên không hợp với materialized view.
+
+## REFRESH … CONCURRENTLY: làm mới mà không chặn người đọc
+
+`REFRESH` thường dựng kết quả mới rồi tráo vào chỗ cũ, và trong suốt quá trình đó nó giữ khóa (lock) `AccessExclusiveLock` (bài 17) trên materialized view: **mọi `SELECT` phải chờ**. Với 200000 đơn, câu gốc chạy chưa tới 0,1 giây (bạn có thể đo bằng `EXPLAIN ANALYZE` của bài 14); nhưng thời gian đó tăng theo số đơn, và với vài chục triệu đơn, trang quản trị sẽ đứng vài giây mỗi lần làm mới.
+
+`REFRESH MATERIALIZED VIEW CONCURRENTLY` làm khác: nó tính kết quả mới ra một chỗ tạm, so với nội dung đang có, rồi chỉ xóa những hàng cũ không còn đúng và thêm những hàng mới. Người đọc vẫn đọc nội dung cũ trong lúc đó (MVCC của bài 16). Để so được từng hàng, PostgreSQL cần biết hàng nào ứng với hàng nào, nên điều kiện bắt buộc là: materialized view phải có **một index `UNIQUE`** trên cột (column) thường (không phải biểu thức (expression), không có `WHERE`). Thiếu nó thì lệnh báo lỗi:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg" expect="error">
+```sql
+CREATE MATERIALIZED VIEW doanh_thu_thang AS
+SELECT DATE_TRUNC('month', ordered_on)::DATE AS thang,
+       COUNT(*) AS so_don,
+       SUM(total) AS doanh_thu
+FROM orders_big
+WHERE status = 'đã giao'
+GROUP BY DATE_TRUNC('month', ordered_on)::DATE;
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY doanh_thu_thang;
+```
+</Playground>
+
+Thông báo `cannot refresh materialized view "public.doanh_thu_thang" concurrently` (trên server thật kèm gợi ý tạo index `UNIQUE`). Mỗi tháng chỉ có một hàng, nên cột `thang` là ứng viên tự nhiên. Ô dưới đây tạo index đó, rồi so khóa mà hai kiểu `REFRESH` giữ, đọc trong `pg_locks` như bài 17:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+BEGIN;
+CREATE MATERIALIZED VIEW doanh_thu_thang AS
+SELECT DATE_TRUNC('month', ordered_on)::DATE AS thang,
+       COUNT(*) AS so_don,
+       SUM(total) AS doanh_thu
+FROM orders_big
+WHERE status = 'đã giao'
+GROUP BY DATE_TRUNC('month', ordered_on)::DATE;
+CREATE UNIQUE INDEX doanh_thu_thang_thang_idx ON doanh_thu_thang (thang);
+COMMIT;
+
+BEGIN;
+REFRESH MATERIALIZED VIEW doanh_thu_thang;
+SELECT mode
+FROM pg_locks
+WHERE relation = 'doanh_thu_thang'::REGCLASS;
+COMMIT;
+
+BEGIN;
+REFRESH MATERIALIZED VIEW CONCURRENTLY doanh_thu_thang;
+SELECT mode
+FROM pg_locks
+WHERE relation = 'doanh_thu_thang'::REGCLASS;
+COMMIT;
+```
+</Playground>
+
+- `REFRESH` thường giữ `AccessExclusiveLock`, mức mạnh nhất, xung đột với cả `AccessShareLock` của `SELECT` (`ShareLock` và `ExclusiveLock` là hai khóa nhẹ hơn nó lấy trên đường đi).
+- `REFRESH … CONCURRENTLY` giữ mạnh nhất là `ExclusiveLock`: chặn một lần làm mới khác chạy cùng lúc, nhưng **không** xung đột với `AccessShareLock`, nên `SELECT` vẫn chạy. `RowExclusiveLock` là của các câu xóa và thêm hàng; `AccessShareLock` là của việc đọc nội dung cũ để so.
+
+`CONCURRENTLY` không miễn phí: so từng hàng chậm hơn tráo cả khối, nhất là khi phần lớn hàng đổi, và các hàng bị xóa để lại phiên bản chết (dead tuple) cần `VACUUM` (bài 16). Một điều kiện nữa: materialized view phải **đã có dữ liệu** (xem phần Lỗi hay gặp).
+
+## Chọn view, materialized view hay bảng tổng hợp
+
+Bảng tổng hợp (summary table) là bảng thường do bạn tự tạo và tự cập nhật để giữ số liệu đã tính sẵn.
+
+| | View | Materialized view | Bảng tổng hợp |
+|---|---|---|---|
+| Lưu dữ liệu | không, chạy lại câu gốc mỗi lần đọc | có, kết quả lúc `REFRESH` gần nhất | có |
+| Độ mới | luôn mới | cũ tới lần `REFRESH` sau | mới nếu được cập nhật đúng lúc |
+| Chi phí đọc | bằng câu gốc | đọc bảng nhỏ đã tính | đọc bảng nhỏ đã tính |
+| Chi phí cập nhật | không có | tính lại **toàn bộ** câu gốc | chỉ phần thay đổi |
+| Ai lo cập nhật | không ai | lệnh `REFRESH` định kỳ | ứng dụng hoặc trigger (bài 20) |
+
+Quy tắc chọn:
+
+- **View** khi câu gốc đủ nhanh, hoặc dữ liệu phải luôn mới. Đây là lựa chọn mặc định: đơn giản, không bao giờ lệch.
+- **Materialized view** khi câu gốc nặng, đọc nhiều hơn ghi rất nhiều, và kết quả được phép cũ một khoảng biết trước: báo cáo theo ngày, tháng; bảng xếp hạng sản phẩm bán chạy; thống kê cho trang quản trị.
+- **Bảng tổng hợp** tự quản lý (ví dụ bảng `doanh_thu_ngay` được cộng thêm mỗi khi có đơn giao) khi cần vừa mới vừa nhanh, hoặc khi tính lại toàn bộ quá đắt. Cái giá là logic cập nhật phải đúng ở mọi chỗ ghi dữ liệu, giống `orders.total` lưu sẵn ở bài cơ bản 29.
+
+## Bên trong database
+
+Materialized view được lưu như một bảng: có file dữ liệu riêng, có trang, có thể có index. PostgreSQL ghi thêm câu gốc để `REFRESH` biết phải chạy gì; danh sách materialized view và câu gốc nằm trong view hệ thống `pg_matviews`. Không ghi trực tiếp vào materialized view được: `INSERT`, `UPDATE`, `DELETE` vào nó đều báo lỗi, chỉ `REFRESH` mới đổi nội dung.
+
+`REFRESH` thường dựng một file mới hoàn toàn rồi tráo với file cũ khi xong (giống `VACUUM FULL` ở bài 16), nên sau đó không có phiên bản chết. `CONCURRENTLY` chạy câu gốc vào một bảng tạm (temporary table), nối bảng tạm với nội dung hiện tại theo index `UNIQUE` để tìm hàng khác nhau, rồi áp các thay đổi bằng câu ghi thường (`DELETE` hàng cũ rồi `INSERT` hàng mới): đó là lý do nó cần index đó, để lại phiên bản chết, và giữ `RowExclusiveLock`.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Đọc materialized view chưa có dữ liệu.** `CREATE MATERIALIZED VIEW … WITH NO DATA` tạo vỏ rỗng mà không chạy câu gốc (hữu ích khi tạo cấu trúc lúc triển khai, chạy câu nặng sau). Đọc nó trước lần `REFRESH` đầu tiên báo `materialized view "…" has not been populated`, và lần `REFRESH` đầu tiên không được dùng `CONCURRENTLY`.
+</Callout>
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE MATERIALIZED VIEW don_theo_trang_thai AS
+SELECT status,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY status
+WITH NO DATA;
+
+SELECT status, so_don
+FROM don_theo_trang_thai;
+```
+</Playground>
+
+Câu tạo chạy được, nhưng câu `SELECT` báo `materialized view "don_theo_trang_thai" has not been populated`. Chạy `REFRESH MATERIALIZED VIEW don_theo_trang_thai;` trước khi đọc thì hết lỗi.
+
+<Callout type="warn">
+**Đóng băng `CURRENT_DATE` trong câu gốc.** Materialized view `don_30_ngay` lọc `ordered_on >= CURRENT_DATE - 30` tính `CURRENT_DATE` lúc `REFRESH`, không phải lúc đọc. Làm mới mỗi đêm thì ban ngày nó đếm theo hôm qua; quên làm mới một tuần thì "30 ngày gần đây" là của tuần trước. Với câu phụ thuộc thời điểm, hoặc lưu đủ dữ liệu để lọc lúc đọc (lưu theo ngày, đọc thì `WHERE ngay >= CURRENT_DATE - 30`), hoặc dùng view thường.
+</Callout>
+
+<Callout type="warn">
+**Quên rằng dữ liệu đã cũ.** Người dùng thấy số trên trang quản trị không khớp với đơn vừa giao và báo lỗi. Ghi rõ thời điểm cập nhật trên giao diện (ví dụ thêm cột `NOW() AS cap_nhat_luc` vào câu gốc: mỗi lần `REFRESH` ghi lại thời điểm; nhưng nếu làm mới bằng `CONCURRENTLY`, cột này làm mọi hàng đổi nên mọi hàng bị xóa rồi thêm lại, khi đó lưu thời điểm ở một bảng nhỏ riêng thì hơn), và đừng dùng materialized view cho dữ liệu người dùng vừa tự thay đổi.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Materialized view | `CREATE MATERIALIZED VIEW`, `REFRESH` | không có | không có |
+| Cách làm thay thế | | bảng thường, tự `DELETE` rồi `INSERT … SELECT` | bảng thường, cập nhật bằng event hoặc trigger |
+| Làm mới không chặn đọc | `REFRESH … CONCURRENTLY` (cần index `UNIQUE`) | tự làm trong transaction (giao dịch); chỉ không chặn người đọc ở chế độ WAL | tự làm, ví dụ dựng bảng mới rồi `RENAME TABLE` |
+
+## Tóm tắt
+
+- `CREATE MATERIALIZED VIEW tên AS SELECT …` chạy câu gốc ngay và lưu kết quả như một bảng; đọc bằng `SELECT` như bảng thường, có thể tạo index. View thường thì chạy lại câu gốc mỗi lần đọc.
+- Materialized view không tự cập nhật: `REFRESH MATERIALIZED VIEW tên` chạy lại toàn bộ câu gốc; lịch làm mới do bên ngoài (cron, ứng dụng, `pg_cron`) đảm nhận.
+- `REFRESH` thường giữ `AccessExclusiveLock`, chặn cả `SELECT`; `REFRESH … CONCURRENTLY` chỉ giữ `ExclusiveLock` nên người đọc không bị chặn, nhưng cần index `UNIQUE` trên cột thường, cần đã có dữ liệu, chậm hơn và để lại phiên bản chết.
+- `WITH NO DATA` tạo vỏ rỗng, đọc trước lần `REFRESH` đầu báo `has not been populated`; `CURRENT_DATE`, `NOW()` trong câu gốc bị đóng băng ở lúc làm mới.
+- Chọn view khi cần luôn mới hoặc câu gốc nhanh; materialized view khi câu nặng, đọc nhiều và chấp nhận cũ; bảng tổng hợp khi cần vừa mới vừa nhanh và chịu được logic cập nhật.
+
+## Bài tập
+
+<Exercise engine="postgres" starter={"CREATE MATERIALIZED VIEW so_mon_danh_muc AS\nSELECT p.category,\n       SUM(oi.quantity) AS so_mon\nFROM order_items AS oi\nINNER JOIN products AS p\n  ON p.id = oi.product_id\nGROUP BY p.category;\nCREATE INDEX so_mon_danh_muc_idx ON so_mon_danh_muc (category);\n\n-- Khách sỉ thêm 30 hộp Trà sen vào đơn 20\nINSERT INTO order_items (order_id, product_id, quantity, unit_price)\nVALUES (20, 7, 30, 390000);\n\nREFRESH MATERIALIZED VIEW CONCURRENTLY so_mon_danh_muc;\n\nSELECT category, so_mon\nFROM so_mon_danh_muc\nORDER BY category;\n"} hint="Đọc kỹ điều kiện của CONCURRENTLY: index phải thế nào? Giữ nguyên CONCURRENTLY và tên index.">
+Trang quản trị có thống kê số món đã đặt theo danh mục (mọi trạng thái đơn), đọc từ materialized view `so_mon_danh_muc`; số liệu cũ vài giờ không sao, nhưng việc làm mới không được chặn người đang xem trang. Ô có sẵn tạo materialized view, thêm 30 hộp Trà sen vào đơn 20, rồi làm mới bằng `CONCURRENTLY`, nhưng báo lỗi. Sửa câu tạo index (giữ tên `so_mon_danh_muc_idx`, giữ `CONCURRENTLY`) để ô chạy được; kết quả là số món theo danh mục sau khi làm mới, 2 cột `category`, `so_mon`, sắp theo danh mục. (Trình chấm chỉ so kết quả; xóa `CONCURRENTLY` cũng ra cùng số, nên hãy tự giữ nó. Muốn xem index của mình, chạy thử `SELECT indexdef FROM pg_indexes WHERE indexname = 'so_mon_danh_muc_idx';` rồi xóa câu đó trước khi bấm Kiểm tra.)
+
+```sql
+CREATE MATERIALIZED VIEW so_mon_danh_muc AS
+SELECT p.category,
+       SUM(oi.quantity) AS so_mon
+FROM order_items AS oi
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+GROUP BY p.category;
+CREATE UNIQUE INDEX so_mon_danh_muc_idx ON so_mon_danh_muc (category);
+
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (20, 7, 30, 390000);
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY so_mon_danh_muc;
+
+SELECT category, so_mon
+FROM so_mon_danh_muc
+ORDER BY category;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Tiền hàng tính từ order_items (số lượng × đơn giá lúc bán), nối products để lấy danh mục, orders để lọc trạng thái.">
+Tạo materialized view tên `doanh_thu_danh_muc` lưu, cho mỗi danh mục sản phẩm, tổng tiền hàng (số lượng × đơn giá lúc bán) của các đơn **đã giao** trên dataset `shop`, với 2 cột `category`, `doanh_thu`. Sau đó đọc từ materialized view: 2 cột theo thứ tự `category`, `doanh_thu`, sắp theo doanh thu giảm dần. (Trình chấm chỉ so kết quả; muốn chắc mình đã tạo materialized view, chạy thử `SELECT matviewname FROM pg_matviews;` rồi xóa câu đó trước khi bấm Kiểm tra.)
+
+```sql
+CREATE MATERIALIZED VIEW doanh_thu_danh_muc AS
+SELECT p.category,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM order_items AS oi
+INNER JOIN orders AS o
+  ON o.id = oi.order_id
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.status = 'đã giao'
+GROUP BY p.category;
+
+SELECT category, doanh_thu
+FROM doanh_thu_danh_muc
+ORDER BY doanh_thu DESC;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"-- Hôm qua, lúc tạo materialized view, đơn 4 và 12 còn chờ xác nhận.\nUPDATE orders\nSET status = 'chờ xác nhận'\nWHERE id IN (4, 12);\n\nCREATE MATERIALIZED VIEW don_theo_trang_thai AS\nSELECT status,\n       COUNT(*) AS so_don\nFROM orders\nGROUP BY status;\n\n-- Hôm nay: đơn 4 và 12 bị hủy, ba đơn chờ còn lại được duyệt.\nUPDATE orders\nSET status = 'đã hủy'\nWHERE id IN (4, 12);\nUPDATE orders\nSET status = 'đang giao'\nWHERE id IN (17, 18, 20);\n\n-- Viết câu so sánh ở đây\n"} hint="Tính số đơn thật theo trạng thái (CTE), nối với materialized view theo status bằng FULL JOIN để không mất trạng thái chỉ có ở một bên, giữ những trạng thái có số khác nhau. Đừng REFRESH.">
+Ô có sẵn dựng lại tình huống: materialized view `don_theo_trang_thai` (số đơn theo trạng thái) được tạo hôm qua, khi đơn 4 và 12 còn chờ xác nhận; hôm nay hai đơn đó bị hủy và ba đơn chờ còn lại được duyệt. Giữ nguyên các câu có sẵn. Viết câu kiểm tra **materialized view đã lệch với dữ liệu thật ở đâu** (không làm mới nó): liệt kê những trạng thái mà số đơn trong materialized view khác số đơn thật trong `orders`, gồm 3 cột theo thứ tự: trạng thái, số đơn theo materialized view, số đơn thật; sắp theo trạng thái. Trạng thái chỉ có ở một bên thì bên kia tính là 0.
+
+```sql
+UPDATE orders
+SET status = 'chờ xác nhận'
+WHERE id IN (4, 12);
+
+CREATE MATERIALIZED VIEW don_theo_trang_thai AS
+SELECT status,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY status;
+
+UPDATE orders
+SET status = 'đã hủy'
+WHERE id IN (4, 12);
+UPDATE orders
+SET status = 'đang giao'
+WHERE id IN (17, 18, 20);
+
+WITH that AS (
+  SELECT status,
+         COUNT(*) AS so_don
+  FROM orders
+  GROUP BY status
+)
+SELECT COALESCE(mv.status, t.status) AS trang_thai,
+       COALESCE(mv.so_don, 0) AS theo_mv,
+       COALESCE(t.so_don, 0) AS thuc_te
+FROM don_theo_trang_thai AS mv
+FULL JOIN that AS t
+  ON t.status = mv.status
+WHERE COALESCE(mv.so_don, 0) <> COALESCE(t.so_don, 0)
+ORDER BY trang_thai;
+```
+</Exercise>
+
+
+Materialized view chỉ lưu kết quả của một câu `SELECT`. Muốn đặt logic phức tạp hơn vào database (biến, điều kiện, vòng lặp, kiểm tra rồi báo lỗi), bạn cần function: bài tiếp theo dạy viết function bằng SQL và PL/pgSQL.

@@ -1,0 +1,297 @@
+---
+title: Tìm kiếm toàn văn
+description: "Tìm sản phẩm theo từ khóa người dùng gõ bằng tìm kiếm toàn văn của PostgreSQL: tsvector, tsquery và toán tử @@, nhận chuỗi tìm kiếm của người dùng an toàn, xử lý tiếng Việt có dấu bằng unaccent, xếp hạng bằng ts_rank, và tăng tốc bằng index GIN."
+order: 21
+---
+
+Trang cửa hàng có một ô tìm kiếm trên bảng (table) `products`. Khách gõ "pha phin", "cà phê đá", hay "tra sen" (không dấu, vì gõ trên điện thoại). Bài cơ bản 6 đã có công cụ quen thuộc: `LIKE '%…%'`. Nhưng `LIKE` tìm một **đoạn chữ**, không tìm **từ**: "phin pha" không khớp "pha phin", "tra sen" không khớp "Trà sen", và kết quả (result set) không có thứ tự "khớp nhiều hay khớp ít". Với bảng lớn, `LIKE '%…%'` còn phải đọc từng hàng (row), vì index (chỉ mục) B-tree không giúp được mẫu bắt đầu bằng `%` (bài 15).
+
+PostgreSQL có sẵn **tìm kiếm toàn văn (full-text search)**: tách văn bản thành các từ, so theo từ, xếp hạng kết quả, và có index riêng. Bài này dùng cột (column) `description` (mô tả sản phẩm) của dataset `shop+fts-pg`; mỗi sản phẩm có một đến hai câu mô tả.
+
+## tsvector và tsquery
+
+Tìm kiếm toàn văn so hai thứ:
+
+- **`TSVECTOR`**: văn bản đã được tách thành danh sách các từ (gọi là lexeme), mỗi từ kèm vị trí xuất hiện. Hàm `TO_TSVECTOR(cấu_hình, văn_bản)` tạo ra nó.
+- **`TSQUERY`**: điều kiện (condition) tìm kiếm, gồm các từ nối bằng toán tử. Hàm `TO_TSQUERY(cấu_hình, chuỗi)` tạo ra nó.
+
+Toán tử **`@@`** trả lời: tsvector này có khớp tsquery kia không.
+
+<Playground engine="postgres" dataset="shop+fts-pg">
+```sql
+SELECT TO_TSVECTOR('simple', description) AS cac_tu
+FROM products
+WHERE id = 2;
+
+SELECT TO_TSVECTOR('english', 'The grinders were grinding coffee beans') AS tieng_anh;
+
+SELECT 'trà & quà'::TSQUERY AS cau_tim;
+```
+</Playground>
+
+Mô tả của Cà phê Robusta 500g ("Cà phê Robusta Đắk Lắk rang đậm, vị đắng mạnh, hậu ngọt. Hợp pha phin hoặc pha cà phê sữa đá.") thành một danh sách từ viết thường, sắp theo thứ tự byte (vì vậy các từ bắt đầu bằng `đ` như `đá`, `đắng` dồn xuống cuối, sau `vị`), không còn dấu câu: `'cà':1,18 … 'pha':14,17 'phin':15 'phê':2,19 …`. Con số là vị trí của từ trong văn bản (đánh số liên tục qua các câu): "pha" ở vị trí 14 và 17, "phin" ở 15.
+
+Tham số (parameter) đầu là **cấu hình (configuration)**, quyết định cách tách và chuẩn hóa từ. Cấu hình `english` biết tiếng Anh: bỏ các từ quá phổ biến như "the", "were", và đưa từ về gốc ("grinding" thành `grind`, "beans" thành `bean`, "coffee" thành `coffe`). PostgreSQL không có cấu hình tiếng Việt, nên bài dùng `simple`: chỉ viết thường và tách theo dấu cách, dấu câu. Tiếng Việt viết mỗi âm tiết cách nhau, nên mỗi âm tiết ("cà", "phê") là một từ.
+
+Bảng cuối ép một chuỗi sang kiểu `TSQUERY` bằng `::` (bài 2): `'trà' & 'quà'`, hai từ nối bằng toán tử "và". Cách ép này không qua cấu hình nào (không viết thường, không chuẩn hóa), nên trong truy vấn thật bạn sẽ dùng `TO_TSQUERY` ngay dưới đây.
+
+Tìm bằng `@@`:
+
+<Playground engine="postgres" dataset="shop+fts-pg">
+```sql
+SELECT id, name
+FROM products
+WHERE TO_TSVECTOR('simple', description)
+      @@ TO_TSQUERY('simple', 'trà & quà')
+ORDER BY id;
+
+SELECT id, name
+FROM products
+WHERE TO_TSVECTOR('simple', description)
+      @@ TO_TSQUERY('simple', 'pha <-> phin')
+ORDER BY id;
+```
+</Playground>
+
+Trong `TO_TSQUERY`, các từ nối bằng toán tử: `&` (và), `|` (hoặc), `!` (không), `<->` (từ sau đứng **ngay sau** từ trước). Bảng đầu: ba sản phẩm có cả "trà" lẫn "quà" trong mô tả, là Ly sứ men lam ("quà tặng … cà phê và trà"), Trà sen Tây Hồ và Trà shan tuyết ("hộp quà tặng"). Thứ tự của hai từ không quan trọng. Bảng sau: chỉ Cà phê Robusta ("pha phin") và Máy xay cà phê tay ("cho pha phin") có "pha" đứng ngay trước "phin". Cà phê phin nhôm có cả hai từ nhưng không liền nhau ("Phin nhôm … để pha") nên không khớp.
+
+## Nhận chuỗi người dùng gõ
+
+`TO_TSQUERY` đòi chuỗi đúng cú pháp toán tử. Khách không gõ `cà & phê`; họ gõ `cà phê`, và hai từ cách nhau bằng dấu cách mà không có toán tử là lỗi:
+
+<Playground engine="postgres" dataset="shop+fts-pg" expect="error">
+```sql
+SELECT id, name
+FROM products
+WHERE TO_TSVECTOR('simple', description)
+      @@ TO_TSQUERY('simple', 'cà phê');
+```
+</Playground>
+
+Thông báo `syntax error in tsquery: "cà phê"`. Để nhận chuỗi người dùng gõ, có hai hàm không bao giờ báo lỗi cú pháp:
+
+- `PLAINTO_TSQUERY(cấu_hình, chuỗi)`: nối mọi từ bằng `&`.
+- `WEBSEARCH_TO_TSQUERY(cấu_hình, chuỗi)`: hiểu cú pháp quen thuộc của máy tìm kiếm: cụm trong nháy kép là các từ liền nhau, dấu `-` trước từ là loại trừ, chữ `or` là "hoặc".
+
+<Playground engine="postgres" dataset="shop+fts-pg">
+```sql
+SELECT PLAINTO_TSQUERY('simple', 'cà phê đá') AS plain,
+       WEBSEARCH_TO_TSQUERY('simple', '"cà phê" đá -sữa') AS web;
+
+SELECT id, name
+FROM products
+WHERE TO_TSVECTOR('simple', description)
+      @@ WEBSEARCH_TO_TSQUERY('simple', '"cà phê" đá -sữa')
+ORDER BY id;
+```
+</Playground>
+
+Bảng đầu cho thấy chuỗi được dịch ra sao: `'cà' & 'phê' & 'đá'` và `'cà' <-> 'phê' & 'đá' & !'sữa'`. Bảng sau: hai sản phẩm có cụm "cà phê", có "đá" mà không có "sữa": Bình giữ nhiệt ("cà phê hay trà đá") và Cà phê Culi ("cà phê đen đá"). Robusta và phin nhôm bị loại vì mô tả có "sữa đá". Ô tìm kiếm thật nên dùng `WEBSEARCH_TO_TSQUERY`.
+
+## Tiếng Việt có dấu: UNACCENT
+
+Khách gõ "tra sen" thì `simple` không khớp "trà sen": với nó, `tra` và `trà` là hai từ khác nhau. Extension **`unaccent`** có hàm `UNACCENT(chuỗi)` bỏ dấu (`Đặng` thành `Dang`) và một bộ từ điển (dictionary) dùng được trong tìm kiếm toàn văn. Extension là phần mở rộng đi kèm PostgreSQL, bật cho từng database bằng `CREATE EXTENSION`.
+
+Ta tạo một cấu hình riêng tên `vi`: chép từ `simple`, rồi cho mọi từ đi qua `unaccent` trước:
+
+<Playground engine="postgres" dataset="shop+fts-pg">
+```sql
+CREATE EXTENSION unaccent;
+CREATE TEXT SEARCH CONFIGURATION vi (COPY = simple);
+ALTER TEXT SEARCH CONFIGURATION vi
+  ALTER MAPPING FOR word, hword, hword_part
+  WITH unaccent, simple;
+
+SELECT UNACCENT('Đặng Gia Linh mua trà sen') AS bo_dau;
+
+SELECT id, name
+FROM products
+WHERE TO_TSVECTOR('vi', name || ' ' || description)
+      @@ WEBSEARCH_TO_TSQUERY('vi', 'tra sen')
+ORDER BY id;
+
+SELECT id, name
+FROM products
+WHERE TO_TSVECTOR('vi', name || ' ' || description)
+      @@ WEBSEARCH_TO_TSQUERY('vi', 'tây')
+ORDER BY id;
+```
+</Playground>
+
+`ALTER MAPPING FOR word, hword, hword_part` nói: các loại từ có chữ ngoài bảng ASCII (từ có dấu như `trà`, từ ghép có gạch nối và phần của nó) đi qua từ điển `unaccent` rồi `simple`. Từ chỉ gồm chữ ASCII như `robusta` không có dấu để bỏ, nên giữ cách xử lý của `simple`. Từ đó, cả văn bản lẫn chuỗi tìm kiếm dùng cấu hình `vi` đều bị bỏ dấu, nên "tra sen" khớp Trà sen Tây Hồ. Lần này ta tìm trên tên **và** mô tả, nối bằng `||`.
+
+Cái giá hiện ra ở bảng cuối: tìm "tây" (ý là Tây Hồ) ra cả Ly sứ men lam ("vẽ tay") và Máy xay cà phê tay, vì bỏ dấu thì "tây" và "tay" là một. Tiếng Việt có nhiều cặp như vậy (đá/da, đậm/dầm…). Một cách làm phổ biến là lưu cả hai dạng, ưu tiên kết quả khớp có dấu khi người dùng gõ có dấu; bài này giữ cách đơn giản.
+
+Chạy lại ô sẽ báo `extension "unaccent" already exists`; bấm Khôi phục trước. Trên server thật, `CREATE EXTENSION unaccent` cần quyền phù hợp (bài 22) và chỉ chạy một lần cho mỗi database. Ô thực hành có database riêng, nên ô nào cần cấu hình `vi` thì tạo lại.
+
+## Xếp hạng: TS_RANK
+
+`@@` chỉ trả lời có hay không. `TS_RANK(tsvector, tsquery)` cho một điểm số: từ khớp càng nhiều lần, càng gần nhau, điểm càng cao. Ta muốn khớp ở **tên** quan trọng hơn khớp ở mô tả; `SETWEIGHT(tsvector, 'A')` gắn trọng số (weight) cho từng phần (`A` cao nhất, rồi `B`, `C`, `D`), và `TS_RANK` tính theo trọng số đó.
+
+<Playground engine="postgres" dataset="shop+fts-pg">
+```sql
+CREATE EXTENSION unaccent;
+CREATE TEXT SEARCH CONFIGURATION vi (COPY = simple);
+ALTER TEXT SEARCH CONFIGURATION vi
+  ALTER MAPPING FOR word, hword, hword_part
+  WITH unaccent, simple;
+
+SELECT p.id,
+       p.name,
+       ROUND(TS_RANK(v.tai_lieu, q)::NUMERIC, 4) AS diem
+FROM products AS p
+CROSS JOIN LATERAL (
+  SELECT SETWEIGHT(TO_TSVECTOR('vi', p.name), 'A')
+         || SETWEIGHT(TO_TSVECTOR('vi', p.description), 'B') AS tai_lieu
+) AS v
+CROSS JOIN WEBSEARCH_TO_TSQUERY('vi', 'ca phe da') AS q
+WHERE v.tai_lieu @@ q
+ORDER BY diem DESC, p.id;
+```
+</Playground>
+
+`CROSS JOIN LATERAL` (bài 13) đặt bí danh (alias) cho tsvector có trọng số một lần để dùng ở cả `SELECT` lẫn `WHERE`; `CROSS JOIN WEBSEARCH_TO_TSQUERY(…) AS q` làm tương tự cho câu tìm kiếm: hàm trả về một giá trị đặt trong `FROM` thành một bảng một hàng, một cột, và cột đó mang luôn tên bí danh `q`. Bốn sản phẩm khớp "ca phe da". Ba sản phẩm (Robusta, Culi, phin nhôm) có "cà phê" ngay trong **tên** (trọng số A) nên điểm gần 1 (0.9998, 0.9998, 0.9996); Bình giữ nhiệt chỉ khớp trong mô tả nên thấp hơn hẳn (0.7719). Con số tuyệt đối không có ý nghĩa riêng; chỉ thứ tự là đáng tin. Robusta và Culi hòa điểm sau khi làm tròn (`ORDER BY` dùng bí danh `diem` đã làm tròn), nên cần tiêu chí phụ `p.id`.
+
+## Index GIN cho tìm kiếm
+
+Viết `TO_TSVECTOR(…)` trong `WHERE` nghĩa là mỗi lần tìm, PostgreSQL tách từ cho **mọi hàng** rồi mới so. Cách làm chuẩn là lưu sẵn tsvector trong một cột sinh tự động (generated column) `GENERATED ALWAYS AS (…) STORED` (bài 8), và tạo index `GIN` (bài 15) trên cột đó. GIN của mảng và JSONB ánh xạ từng phần tử tới các hàng chứa nó; GIN của tsvector làm đúng như vậy với từng từ.
+
+<Playground engine="postgres" dataset="shop+fts-pg">
+```sql
+CREATE EXTENSION unaccent;
+CREATE TEXT SEARCH CONFIGURATION vi (COPY = simple);
+ALTER TEXT SEARCH CONFIGURATION vi
+  ALTER MAPPING FOR word, hword, hword_part
+  WITH unaccent, simple;
+
+ALTER TABLE products ADD COLUMN tim_kiem TSVECTOR
+  GENERATED ALWAYS AS (
+    SETWEIGHT(TO_TSVECTOR('vi', name), 'A')
+    || SETWEIGHT(TO_TSVECTOR('vi', description), 'B')
+  ) STORED;
+CREATE INDEX products_tim_kiem_idx ON products USING GIN (tim_kiem);
+
+SET enable_seqscan = off;
+EXPLAIN
+SELECT id
+FROM products
+WHERE tim_kiem @@ WEBSEARCH_TO_TSQUERY('vi', 'tra');
+```
+</Playground>
+
+Kế hoạch thực thi (execution plan) dùng `Bitmap Index Scan on products_tim_kiem_idx` với `Index Cond: (tim_kiem @@ '''tra'''::tsquery)`. Bảng `products` chỉ có 12 hàng nên bình thường PostgreSQL chọn `Seq Scan` (bài 14); `SET enable_seqscan = off` cấm nó quét tuần tự khi còn cách khác, một mẹo chỉ dùng để thử xem index **có thể** được dùng hay không, không bao giờ để trên server thật. Như các ô trước, chạy lại cần bấm Khôi phục.
+
+Cột sinh tự động đòi biểu thức (expression) `IMMUTABLE` (bài 19). `TO_TSVECTOR('vi', …)` có ghi rõ cấu hình nên được khai báo `IMMUTABLE`; bản một tham số `TO_TSVECTOR(văn_bản)` dùng cấu hình mặc định của phiên (session), có thể đổi bằng `SET`, nên chỉ là `STABLE`, và PostgreSQL từ chối nó với lỗi `generation expression is not immutable`. Hàm `UNACCENT(…)` cũng chỉ là `STABLE` (nó đọc một từ điển có thể bị sửa), nên muốn bỏ dấu trong cột sinh tự động hay index thì cách gọn nhất là đi qua cấu hình tìm kiếm như `vi`, không gọi `UNACCENT` trực tiếp.
+
+`IMMUTABLE` ở đây là một lời hứa: nếu sau này bạn `ALTER TEXT SEARCH CONFIGURATION vi`, các giá trị đã lưu trong cột và index không tự tính lại. Khi sửa cấu hình, phải tính lại cột (ví dụ xóa rồi thêm lại cột) và tạo lại index.
+
+Tsvector cũng có index `GIST` (bài 15 đã hẹn): nhỏ hơn và ghi nhanh hơn GIN, nhưng chỉ lưu dạng tóm tắt nên phải kiểm lại nhiều hàng hơn khi đọc. Với tìm kiếm, GIN là lựa chọn thường dùng.
+
+## Bên trong database
+
+Tách từ có hai bước. **Parser** cắt văn bản thành các token và gán loại (`asciiword` từ chỉ có chữ ASCII, `word` từ có chữ ngoài ASCII, `hword` từ có gạch nối có chữ ngoài ASCII, số, email, URL…). Rồi mỗi token đi qua **danh sách từ điển** cấu hình cho loại của nó: `english` dùng từ điển gốc từ (stemmer) và danh sách từ dừng (stop word); cấu hình `vi` của bài cho token qua `unaccent` (bỏ dấu) rồi `simple` (viết thường). Từ điển thường trả về kết quả thì dừng ở đó; riêng từ điển lọc (filtering dictionary) như `unaccent` chỉ biến đổi token rồi chuyển cho từ điển kế tiếp, vì vậy `unaccent, simple` vừa bỏ dấu vừa viết thường. Token bị mọi từ điển bỏ qua thì không vào tsvector.
+
+Index GIN lưu cho mỗi từ một danh sách các hàng chứa nó. Tìm `tra & sen` là lấy hai danh sách rồi giao nhau, không cần đọc văn bản. `<->` cần vị trí của từ, mà GIN không lưu vị trí, nên PostgreSQL lấy các hàng có đủ từ rồi kiểm lại trên chính tsvector. Dòng `Recheck Cond` bạn đã gặp ở bài 14: với `<->`, việc kiểm lại thật sự xảy ra vì index không lưu vị trí; với `&`, `|` đơn thuần thì như bài 14, dòng đó chỉ được in ra.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Đưa chuỗi người dùng gõ thẳng vào `TO_TSQUERY`.** Chuỗi có dấu cách, dấu nháy, dấu `!` hay `&` đặt sai chỗ đều làm câu lệnh (statement) báo `syntax error in tsquery`. Dùng `WEBSEARCH_TO_TSQUERY` (hoặc `PLAINTO_TSQUERY`) cho dữ liệu người dùng; chỉ dùng `TO_TSQUERY` khi chính bạn viết toán tử.
+</Callout>
+
+<Callout type="warn">
+**Văn bản và câu tìm dùng hai cấu hình khác nhau.** `TO_TSVECTOR('vi', …) @@ TO_TSQUERY('simple', 'trà')` không khớp gì: tsvector chứa `tra` (đã bỏ dấu), câu tìm chứa `trà`. Cùng một cột thì luôn dùng cùng một cấu hình ở cả hai phía; tốt nhất ghi rõ cấu hình thay vì dựa vào mặc định của phiên.
+</Callout>
+
+<Callout type="warn">
+**Tạo index mà câu truy vấn (query) không dùng được.** Index GIN trên cột `tim_kiem` chỉ giúp câu viết `WHERE tim_kiem @@ …`. Câu viết lại `TO_TSVECTOR('vi', name || ' ' || description) @@ …` là một biểu thức khác, không dùng index đó (như index trên biểu thức ở bài 15). Khi đã có cột lưu sẵn, mọi truy vấn tìm kiếm nên đọc từ cột đó.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Cách bật | có sẵn: `TSVECTOR`, `TSQUERY`, `@@` | extension FTS5: bảng ảo `CREATE VIRTUAL TABLE … USING fts5` | index `FULLTEXT` trên cột chữ |
+| Câu tìm | `cột @@ WEBSEARCH_TO_TSQUERY(…)` | `bảng MATCH 'chuỗi'` | `MATCH (cột) AGAINST ('chuỗi')` |
+| Xếp hạng | `TS_RANK` | `bm25()`, cột ảo `rank` | giá trị trả về của `MATCH … AGAINST` |
+| Bỏ dấu | extension `unaccent` | tùy chọn `remove_diacritics` của bộ tách từ | tùy collation của cột |
+
+## Tóm tắt
+
+- `TO_TSVECTOR(cấu_hình, văn_bản)` tách văn bản thành từ kèm vị trí; `TO_TSQUERY(cấu_hình, '…')` tạo câu tìm với `&`, `|`, `!`, `<->` (liền nhau); `tsvector @@ tsquery` cho biết có khớp không. Tiếng Việt dùng cấu hình `simple` (mỗi âm tiết là một từ).
+- Chuỗi người dùng gõ đi qua `WEBSEARCH_TO_TSQUERY` (nháy kép, `-`, `or`) hoặc `PLAINTO_TSQUERY`, không qua `TO_TSQUERY` (báo `syntax error in tsquery`).
+- `CREATE EXTENSION unaccent` + một cấu hình riêng (`COPY = simple`, `ALTER MAPPING … WITH unaccent, simple`) cho tìm "tra sen" ra "Trà sen"; cái giá là các cặp như tây/tay trùng nhau.
+- `TS_RANK` cho điểm để `ORDER BY`; `SETWEIGHT(…, 'A')` cho khớp ở tên nặng hơn khớp ở mô tả; chỉ thứ tự điểm là có ý nghĩa.
+- Lưu tsvector trong cột `GENERATED ALWAYS AS (…) STORED` (biểu thức phải `IMMUTABLE`: ghi rõ cấu hình) và tạo index `GIN` trên cột đó; truy vấn phải đọc đúng cột ấy.
+
+## Bài tập
+
+<Exercise engine="postgres" dataset="shop+fts-pg" hint="Một toán tử của TO_TSQUERY cho phép khớp một trong hai từ. Cấu hình simple, tìm trong description.">
+Khách hỏi những sản phẩm có vị **đắng** hoặc vị **chát**. Tìm các sản phẩm mà mô tả có ít nhất một trong hai từ đó, dùng cấu hình `simple`. Lấy 2 cột mã, tên; sắp theo mã.
+
+```sql
+SELECT id, name
+FROM products
+WHERE TO_TSVECTOR('simple', description)
+      @@ TO_TSQUERY('simple', 'đắng | chát')
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+fts-pg" starter={"SELECT id, name\nFROM products\nWHERE TO_TSVECTOR('simple', description)\n      @@ TO_TSQUERY('simple', 'sữa đá')\nORDER BY id;\n"} hint="Chuỗi khách gõ không có toán tử. Hàm nào nối các từ bằng & cho bạn?">
+Khách gõ "sữa đá" vào ô tìm kiếm và câu lệnh có sẵn báo lỗi. Sửa câu lệnh (vẫn tìm trong mô tả, vẫn dùng cấu hình `simple`, vẫn nhận nguyên chuỗi `'sữa đá'` khách gõ) để tìm các sản phẩm có cả hai từ đó trong mô tả; giữ 2 cột mã, tên, sắp theo mã.
+
+```sql
+SELECT id, name
+FROM products
+WHERE TO_TSVECTOR('simple', description)
+      @@ PLAINTO_TSQUERY('simple', 'sữa đá')
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+fts-pg" hint="WEBSEARCH_TO_TSQUERY hiểu cụm trong nháy kép và dấu - . Nối order_items bằng LEFT JOIN để giữ sản phẩm chưa ai đặt, COALESCE (bài cơ bản 7) cho số 0.">
+Khách gõ `"quà tặng" -cà` (muốn quà tặng, trừ những gì nói tới cà phê). Tìm trong **mô tả** với cấu hình `simple`, nhận nguyên chuỗi khách gõ, và kèm **tổng số lượng đã được đặt** của mỗi sản phẩm khớp (cộng `quantity` trong `order_items`, mọi trạng thái đơn; sản phẩm chưa ai đặt thì là 0). Lấy 3 cột theo thứ tự mã, tên, tổng số lượng; sắp theo mã.
+
+```sql
+SELECT p.id,
+       p.name,
+       COALESCE(SUM(oi.quantity), 0) AS da_dat
+FROM products AS p
+LEFT JOIN order_items AS oi
+  ON oi.product_id = p.id
+WHERE TO_TSVECTOR('simple', p.description)
+      @@ WEBSEARCH_TO_TSQUERY('simple', '"quà tặng" -cà')
+GROUP BY p.id, p.name
+ORDER BY p.id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+fts-pg" hint="Tạo extension, cấu hình vi, cột tim_kiem GENERATED … STORED (tên trọng số A, mô tả trọng số B) và index GIN như bài, rồi tìm trên cột tim_kiem.">
+Cửa hàng muốn ô tìm kiếm chạy trên cột lưu sẵn. Tạo cấu hình `vi` có bỏ dấu và cột `tim_kiem` (tên trọng số `A` nối với mô tả trọng số `B`) kèm index GIN như trong bài. Khách gõ không dấu `tra`: tìm trên cột `tim_kiem` bằng `WEBSEARCH_TO_TSQUERY` với cấu hình `vi`. (Trình chấm chỉ so kết quả, không thấy cột lưu sẵn hay index; tự chạy `EXPLAIN` kèm `SET enable_seqscan = off` để xem index được dùng, rồi xóa hai câu đó trước khi bấm Kiểm tra.) Lấy 3 cột theo thứ tự mã, tên, điểm `TS_RANK` (trên `tim_kiem`) làm tròn 4 chữ số (ép sang `NUMERIC`); sắp theo điểm giảm dần, hòa thì theo mã.
+
+```sql
+CREATE EXTENSION unaccent;
+CREATE TEXT SEARCH CONFIGURATION vi (COPY = simple);
+ALTER TEXT SEARCH CONFIGURATION vi
+  ALTER MAPPING FOR word, hword, hword_part
+  WITH unaccent, simple;
+
+ALTER TABLE products ADD COLUMN tim_kiem TSVECTOR
+  GENERATED ALWAYS AS (
+    SETWEIGHT(TO_TSVECTOR('vi', name), 'A')
+    || SETWEIGHT(TO_TSVECTOR('vi', description), 'B')
+  ) STORED;
+CREATE INDEX products_tim_kiem_idx ON products USING GIN (tim_kiem);
+
+SELECT p.id,
+       p.name,
+       ROUND(TS_RANK(p.tim_kiem, q)::NUMERIC, 4) AS diem
+FROM products AS p
+CROSS JOIN WEBSEARCH_TO_TSQUERY('vi', 'tra') AS q
+WHERE p.tim_kiem @@ q
+ORDER BY diem DESC, p.id;
+```
+</Exercise>
+
+Tìm kiếm cho khách xem dữ liệu, nhưng không phải ai cũng được xem mọi thứ. Bài tiếp theo dạy role và quyền trong PostgreSQL, và Row Level Security để mỗi người chỉ thấy những hàng của mình.

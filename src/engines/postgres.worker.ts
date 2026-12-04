@@ -2,6 +2,7 @@
 // PostgreSQL thật (PGlite) chạy trong Web Worker. Chỉ trang thuộc lộ trình
 // PostgreSQL mới tạo worker này, nên các trang khác không tải ~3 MB của nó.
 import { PGlite } from '@electric-sql/pglite';
+import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
 import { fetchDataset, type Request, type Response } from './protocol';
 
 let db: PGlite | null = null;
@@ -22,19 +23,25 @@ const parsers = Object.fromEntries(TEXT_OIDS.map((oid) => [oid, asText]));
 async function reset(dataset: string) {
   const seed = await fetchDataset(dataset);
   await db?.close();
-  db = await PGlite.create();
+  // unaccent (13 KB) cho bài tìm kiếm toàn văn; bài học vẫn phải CREATE EXTENSION như trên server thật.
+  db = await PGlite.create({ extensions: { unaccent } });
   await db.exec(seed);
 }
+
+// Thông báo (RAISE NOTICE, WARNING…) của lần chạy hiện tại, hiện trong ô như psql in ra.
+let notices: string[] = [];
+const onNotice = (n: { severity?: string; message?: string }) => notices.push(`${n.severity ?? 'NOTICE'}: ${n.message ?? ''}`);
 
 async function exec(sql: string) {
   if (!db) throw new Error('Database chưa sẵn sàng');
   let out;
   try {
-    out = await db.exec(sql, { rowMode: 'array', parsers });
+    out = await db.exec(sql, { rowMode: 'array', parsers, onNotice });
   } catch (err) {
     if (!(err instanceof Error && NO_TX.test(err.message))) throw err;
     out = [];
-    for (const stmt of splitStatements(sql)) out.push(...(await db.exec(stmt, { rowMode: 'array', parsers })));
+    notices = [];
+    for (const stmt of splitStatements(sql)) out.push(...(await db.exec(stmt, { rowMode: 'array', parsers, onNotice })));
   }
   let changes = 0;
   const results = out
@@ -55,11 +62,12 @@ self.onmessage = async (e: MessageEvent<Request>) => {
       await reset(msg.dataset);
       reply = { id: msg.id, ok: true, results: [], changes: 0, ms: performance.now() - t0 };
     } else {
+      notices = [];
       const { results, changes } = await exec(msg.sql);
-      reply = { id: msg.id, ok: true, results, changes, ms: performance.now() - t0 };
+      reply = { id: msg.id, ok: true, results, changes, ms: performance.now() - t0, notices };
     }
   } catch (err) {
-    reply = { id: msg.id, ok: false, error: err instanceof Error ? err.message : String(err) };
+    reply = { id: msg.id, ok: false, error: err instanceof Error ? err.message : String(err), notices };
   }
   self.postMessage(reply);
 };

@@ -127,6 +127,7 @@ async function runSqlite(ds, sql) {
 // PostgreSQL: một instance cho mỗi dataset; mỗi câu chạy trong BEGIN … ROLLBACK
 // (PostgreSQL hỗ trợ DDL trong transaction). Câu tự quản lý transaction thì dùng instance riêng.
 let PGlite = null;
+let pgExt = null; // giống postgres.worker.ts: nạp sẵn unaccent
 // Giống src/engines/postgres.worker.ts: ngày giờ trả về đúng dạng chữ của PostgreSQL.
 const asText = (v) => v;
 // ngày giờ, json/jsonb, mảng: giữ dạng chữ của PostgreSQL
@@ -151,8 +152,9 @@ async function execAll(db, sql, opts) {
 }
 async function runPostgres(ds, sql) {
   PGlite ??= (await import(require.resolve('@electric-sql/pglite'))).PGlite;
+  pgExt ??= { unaccent: (await import(require.resolve('@electric-sql/pglite/contrib/unaccent'))).unaccent };
   if (/\b(BEGIN|COMMIT|ROLLBACK|VACUUM|SAVEPOINT)\b/i.test(sql)) {
-    const db = await PGlite.create();
+    const db = await PGlite.create({ extensions: pgExt });
     try {
       await db.exec(dataset(ds));
       return toRows(await execAll(db, sql, { rowMode: 'array', parsers: pgParsers }));
@@ -161,7 +163,7 @@ async function runPostgres(ds, sql) {
     }
   }
   if (!pgCache.has(ds)) {
-    const db = await PGlite.create();
+    const db = await PGlite.create({ extensions: pgExt });
     await db.exec(dataset(ds));
     pgCache.set(ds, db);
   }

@@ -70,11 +70,12 @@ async function execAll(db, sql, opts) {
 try {
   if (pg) {
     const { PGlite } = await import(require.resolve('@electric-sql/pglite'));
-    const db = await PGlite.create();
+    const { unaccent } = await import(require.resolve('@electric-sql/pglite/contrib/unaccent'));
+    const db = await PGlite.create({ extensions: { unaccent } });
     await db.exec(seed);
     const asText = (v) => v;
     const parsers = Object.fromEntries([1082, 1083, 1114, 1184, 1186, 1266, 114, 3802, 1000, 1005, 1007, 1009, 1014, 1015, 1016, 1021, 1022, 1115, 1182, 1185, 1187, 1231, 2951, 199, 3807].map((oid) => [oid, asText]));
-    const out = await execAll(db, sql, { rowMode: 'array', parsers });
+    const out = await execAll(db, sql, { rowMode: 'array', parsers, onNotice: (n) => console.log(`${n.severity}: ${n.message}`) });
     let any = false;
     for (const r of out) {
       if (r.fields.length) { any = true; show(r.fields.map((f) => f.name), r.rows); }

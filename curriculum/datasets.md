@@ -86,6 +86,10 @@ Dùng cho: `postgres/06` trở đi, khi bài cần kiểu dữ liệu riêng c�
 | `employees (id, name, title, manager_id)` (bài 11) | 9 nhân viên, sâu 4 cấp: 1 Phan Minh Đức (chủ) → 2 Vũ Thị Hằng (kho: 4, 5), 3 Lâm Quốc Bảo (bán hàng: 6 Kiều Anh Thư → 8, 9; 7). Chuỗi đi lên từ 9: 9 → 6 → 3 → 1 |
 | `categories (id, name, parent_id)` (bài 11) | 1 Tất cả sản phẩm → 2 Đồ uống (3 Cà phê, 4 Trà), 5 Đồ ăn (6 Bánh), 7 Dụng cụ. Tên lá trùng `products.category` |
 
+## `fts-pg`: mô tả sản phẩm cho tìm kiếm toàn văn (dùng kèm `shop`)
+
+Dùng cho: `postgres/21`. Ghi `dataset="shop+fts-pg"`. Thêm cột `products.description TEXT`: 1–2 câu tiếng Việt cho cả 12 sản phẩm. Các từ đáng dùng: "cà phê" (1, 2, 3, 4, 5, 10, 11), "trà" (4, 5, 6, 7, 8, 9, 12), "quà tặng" (4, 7, 12), "pha phin" liền nhau (2, 10), "sữa đá" (1, 2), "hương … thơm" (3, 6, 7; liền nhau chỉ 3), "đậm" (2, 7, 11), "tay" (4 "vẽ tay", 10) trùng "tây" (7) khi bỏ dấu. Ô thực hành, validator và `scripts/sql.mjs` nạp sẵn gói extension `unaccent` (bài vẫn `CREATE EXTENSION unaccent`).
+
 ## `shop-big-pg`: bảng đơn hàng lớn cho PostgreSQL (dùng kèm `shop`)
 
 Dùng cho: `postgres/14`, `postgres/15`. Ghi `dataset="shop+shop-big-pg"`. Bảng `orders_big (id, customer_id, ordered_on, status, total)` 200000 hàng, cùng công thức với `shop-big` (nên các con số của `shop-big` đúng ở đây), chỉ có index của khóa chính. Nạp mất khoảng 1 giây.

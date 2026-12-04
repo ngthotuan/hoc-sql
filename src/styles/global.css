@@ -358,6 +358,15 @@ code, kbd, pre { font-family: var(--font-code); }
 }
 .pg-grid + .pg-foot { border-top: 0; }
 .pg-ms { color: var(--ink-faint); }
+.pg-notices {
+  border-top: 1px solid var(--rule);
+  padding: var(--space-2) 0.9rem;
+  font-family: var(--font-code);
+  font-size: var(--step--1);
+  color: var(--ink-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .pg-error {
   border-top: 1px solid var(--rule);
   padding: var(--space-3) 0.9rem;

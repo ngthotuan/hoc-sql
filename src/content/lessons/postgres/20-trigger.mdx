@@ -1,0 +1,421 @@
+---
+title: Trigger
+description: "Cho PostgreSQL tự chạy một function mỗi khi hàng được thêm, sửa, xóa: trigger BEFORE để sửa hoặc chặn hàng trước khi ghi (tự cập nhật thời điểm sửa), trigger AFTER để ghi nhật ký và giữ bảng tổng hợp, cùng những rủi ro của trigger."
+order: 20
+---
+
+Bài 19 đặt quy tắc vào function (hàm), nhưng function chỉ chạy khi có ai gọi. Có những việc phải xảy ra **mỗi lần** dữ liệu đổi, bất kể ai đổi: ghi lại thời điểm sửa sản phẩm; lưu giá cũ mỗi lần đổi giá; cộng số món đã bán vào bảng tổng hợp (summary table) mà bài 18 nói tới. Nếu giao cho từng chương trình tự làm, chỉ cần một chương trình (hay một người sửa tay bằng psql) quên là dữ liệu lệch.
+
+**Trigger** là function được PostgreSQL **tự gọi** khi một sự kiện xảy ra trên một bảng (table): thêm, sửa hay xóa hàng (row). Bài này dạy cách tạo trigger, khác nhau giữa `BEFORE` và `AFTER`, ba ứng dụng thường gặp, và vì sao nên dùng trigger dè dặt.
+
+Các ô có `CREATE` hay `ALTER TABLE` không chạy lại được; bấm Khôi phục trước khi chạy lại.
+
+## Trigger chạy khi nào
+
+Tạo trigger gồm hai bước: một function PL/pgSQL (bài 19) **trả về kiểu `TRIGGER`**, rồi câu `CREATE TRIGGER` gắn function đó vào một bảng và một sự kiện. Ô dưới đây tạo hai trigger chỉ để in thông báo, cho bạn thấy chúng chạy lúc nào:
+
+<Playground engine="postgres">
+```sql
+CREATE FUNCTION ghi_vet()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE NOTICE '% % hàng id=%', TG_WHEN, TG_OP, NEW.id;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER products_truoc
+BEFORE UPDATE ON products
+FOR EACH ROW
+EXECUTE FUNCTION ghi_vet();
+
+CREATE TRIGGER products_sau
+AFTER UPDATE ON products
+FOR EACH ROW
+EXECUTE FUNCTION ghi_vet();
+
+UPDATE products
+SET price = price + 1000
+WHERE category = 'Trà';
+```
+</Playground>
+
+Câu `CREATE TRIGGER` đọc gần như câu tiếng Anh: trước (`BEFORE`) hoặc sau (`AFTER`) mỗi lần `UPDATE` trên `products`, **cho từng hàng** (`FOR EACH ROW`), chạy function `ghi_vet()`. Sự kiện có thể là `INSERT`, `UPDATE`, `DELETE`, hoặc ghép bằng `OR` (`INSERT OR UPDATE`).
+
+Bên trong function trigger có sẵn vài biến:
+
+- `NEW`: hàng **sau** khi đổi (có ở `INSERT`, `UPDATE`). `NEW.id`, `NEW.price` đọc từng cột (column).
+- `OLD`: hàng **trước** khi đổi (có ở `UPDATE`, `DELETE`), giống `old.` trong `RETURNING` của bài 9.
+- `TG_WHEN` là `BEFORE` hay `AFTER`; `TG_OP` là `INSERT`, `UPDATE` hay `DELETE`.
+
+Câu `UPDATE` sửa ba loại trà (6, 7, 12), và ô hiện sáu dòng `NOTICE`. Câu `UPDATE` không trả về bảng kết quả (result set) nào. Trong sáu dòng đó, **ba dòng `BEFORE` trước, rồi mới tới ba dòng `AFTER`**. Trigger `BEFORE` chạy ngay khi từng hàng sắp được ghi; trigger `AFTER` của từng hàng được ghi vào một danh sách chờ và chạy khi **cả câu lệnh** (statement) đã ghi xong mọi hàng. Đó cũng là lúc khóa ngoại (foreign key) được kiểm (bài 10): khóa ngoại của PostgreSQL thật ra được cài bằng trigger `AFTER` nội bộ.
+
+## BEFORE: sửa hàng trước khi ghi
+
+Trigger `BEFORE … FOR EACH ROW` nhận `NEW` và **trả về hàng sẽ thật sự được ghi**. Nó có thể sửa `NEW` trước khi trả về. Ứng dụng kinh điển: cột thời điểm cập nhật luôn đúng, dù câu `UPDATE` có nhớ đặt nó hay không.
+
+<Playground engine="postgres">
+```sql
+ALTER TABLE products ADD COLUMN cap_nhat_luc TIMESTAMPTZ;
+
+CREATE FUNCTION dat_cap_nhat_luc()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.cap_nhat_luc := NOW();
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER products_cap_nhat_luc
+BEFORE UPDATE ON products
+FOR EACH ROW
+EXECUTE FUNCTION dat_cap_nhat_luc();
+
+UPDATE products
+SET price = 400000
+WHERE id = 7;
+
+SELECT id,
+       price,
+       cap_nhat_luc = NOW() AS vua_sua
+FROM products
+WHERE category = 'Trà'
+ORDER BY id;
+```
+</Playground>
+
+`:=` là phép gán trong PL/pgSQL. Câu `UPDATE` chỉ đặt `price`, nhưng hàng Trà sen (7) có `cap_nhat_luc` bằng đúng `NOW()` (`vua_sua` là `true`). Cả ô chạy trong một transaction (giao dịch), nên `NOW()` trong trigger và trong `SELECT` là cùng một giá trị (bài 5). Hai loại trà còn lại chưa bị sửa nên `cap_nhat_luc` vẫn NULL, và phép so sánh ra NULL.
+
+Hai điều nữa một trigger `BEFORE` làm được:
+
+- **Chuẩn hóa** dữ liệu trước khi ghi, ví dụ bỏ dấu cách thừa ở tên: `NEW.name := TRIM(NEW.name);`.
+- **Chặn**: `RAISE EXCEPTION` (bài 19) hủy cả câu lệnh; còn `RETURN NULL` lặng lẽ **bỏ qua hàng đó** mà không báo lỗi (phần Lỗi hay gặp cho thấy cái bẫy này).
+
+## AFTER: ghi nhật ký thay đổi
+
+Trigger `AFTER` chạy khi hàng đã được ghi, nên không đổi được hàng đó nữa (giá trị trả về bị bỏ qua, thường viết `RETURN NULL`). Nó hợp với những việc **phụ thuộc vào thay đổi đã xảy ra**: ghi nhật ký, cập nhật bảng khác.
+
+Nhật ký đổi giá: mỗi lần `price` đổi, lưu giá cũ và giá mới.
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE nhat_ky_gia (
+  product_id INTEGER,
+  gia_cu INTEGER,
+  gia_moi INTEGER
+);
+
+CREATE FUNCTION ghi_nhat_ky_gia()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  INSERT INTO nhat_ky_gia (product_id, gia_cu, gia_moi)
+  VALUES (OLD.id, OLD.price, NEW.price);
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER products_doi_gia
+AFTER UPDATE OF price ON products
+FOR EACH ROW
+WHEN (OLD.price IS DISTINCT FROM NEW.price)
+EXECUTE FUNCTION ghi_nhat_ky_gia();
+
+UPDATE products
+SET price = price * 2
+WHERE id IN (1, 2);
+
+UPDATE products
+SET stock = stock + 1
+WHERE id = 3;
+
+SELECT product_id,
+       gia_cu,
+       gia_moi
+FROM nhat_ky_gia
+ORDER BY product_id;
+```
+</Playground>
+
+Hai chi tiết mới trong `CREATE TRIGGER`:
+
+- `UPDATE OF price`: chỉ chạy khi câu `UPDATE` có đặt cột `price`.
+- `WHEN (điều_kiện)`: chỉ gọi function khi điều kiện (condition) đúng. `IS DISTINCT FROM` là phép "khác" có tính tới NULL: `NULL IS DISTINCT FROM 5` là `true`, `NULL IS DISTINCT FROM NULL` là `false`, trong khi `<>` với NULL ra NULL.
+
+Nhật ký có hai hàng: Cà phê phin nhôm 45000 thành 90000, Cà phê Robusta 120000 thành 240000. Câu sửa tồn kho của sản phẩm 3 không đặt `price`, nên trigger không chạy. Bài 10 đã ghi nhật ký đổi giá bằng CTE với `old`/`new`; trigger khác ở chỗ nó bắt **mọi** câu `UPDATE` từ mọi nơi, không phụ thuộc người viết câu lệnh có nhớ hay không.
+
+<Callout type="try">
+Bấm Khôi phục, thêm `UPDATE products SET price = price WHERE id = 3;` trước câu `SELECT` cuối rồi chạy. Câu này có đặt `price` nên qua được `UPDATE OF price`, nhưng giá không đổi nên `WHEN` chặn lại: nhật ký vẫn chỉ có hai hàng. Bỏ `WHEN (…)` khỏi `CREATE TRIGGER` thì sản phẩm 3 xuất hiện với giá cũ bằng giá mới.
+</Callout>
+
+## Trigger giữ bảng tổng hợp
+
+Bài 18 nêu lựa chọn thứ ba: bảng tổng hợp cập nhật từng phần thay vì tính lại cả khối. Trigger là cách giữ nó đúng. Bảng `da_ban` lưu tổng số món đã đặt của từng sản phẩm; mỗi hàng `order_items` mới cộng vào đó bằng upsert của bài 9:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE da_ban (
+  product_id INTEGER PRIMARY KEY,
+  so_luong INTEGER NOT NULL
+);
+
+INSERT INTO da_ban (product_id, so_luong)
+SELECT product_id,
+       SUM(quantity)
+FROM order_items
+GROUP BY product_id;
+
+CREATE FUNCTION cong_da_ban()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  INSERT INTO da_ban (product_id, so_luong)
+  VALUES (NEW.product_id, NEW.quantity)
+  ON CONFLICT (product_id)
+  DO UPDATE SET so_luong = da_ban.so_luong + EXCLUDED.so_luong;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER order_items_da_ban
+AFTER INSERT ON order_items
+FOR EACH ROW
+EXECUTE FUNCTION cong_da_ban();
+
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (20, 7, 1, 390000),
+       (20, 12, 2, 260000);
+
+SELECT product_id, so_luong
+FROM da_ban
+WHERE product_id IN (7, 9, 12)
+ORDER BY product_id;
+```
+</Playground>
+
+Trà sen Tây Hồ (7) từ 2 lên 3. Trà shan tuyết (12) chưa từng được đặt nên chưa có hàng trong `da_ban`: upsert thêm hàng mới với 2. Bánh đậu xanh (9) không đổi, vẫn 15. Câu `INSERT` không biết gì về `da_ban`, nhưng bảng tổng hợp vẫn đúng.
+
+Trigger này mới lo `INSERT`. Một bảng tổng hợp thật còn cần xử lý `UPDATE` (đổi số lượng) và `DELETE` (bỏ món), tức là thêm trigger hoặc mở rộng function với `TG_OP`. Đó là cái giá của bảng tổng hợp mà bài 18 nói: logic cập nhật phải đúng ở mọi đường ghi.
+
+## Rủi ro của trigger
+
+- **Logic ẩn.** Người đọc câu `INSERT INTO order_items …` không thấy rằng nó còn ghi vào `da_ban`. Khi có lỗi lạ, trigger là chỗ cuối cùng người ta nghĩ tới. Đặt tên trigger rõ việc nó làm, và ghi chúng vào tài liệu của dự án.
+- **Hiệu năng.** `FOR EACH ROW` gọi function **một lần cho mỗi hàng**. Ô dưới đây gắn một trigger không làm gì vào `orders_big` (bài 14) và dùng `EXPLAIN ANALYZE` cho một câu sửa 10000 đơn:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE FUNCTION khong_lam_gi()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER orders_big_kiem
+BEFORE UPDATE ON orders_big
+FOR EACH ROW
+EXECUTE FUNCTION khong_lam_gi();
+
+BEGIN;
+EXPLAIN ANALYZE
+UPDATE orders_big
+SET total = total
+WHERE status = 'chờ xác nhận';
+ROLLBACK;
+```
+</Playground>
+
+Gần cuối kế hoạch thực thi (execution plan) có dòng `Trigger orders_big_kiem: time=… calls=10000`: function được gọi 10000 lần, một lần cho mỗi đơn chờ xác nhận. Thời gian cụ thể tùy máy; một trigger rỗng đã tốn một phần đáng kể của cả câu lệnh, và một trigger có câu `INSERT` bên trong thì nhân thêm 10000 câu ghi.
+
+- **Dây chuyền.** Trigger ghi vào bảng khác có thể kích hoạt trigger của bảng đó; trigger sửa chính bảng của nó có thể tự gọi lại mình mãi; trên server PostgreSQL, việc đó dừng ở lỗi `stack depth limit exceeded`. Đừng thử trong ô thực hành: ô không có giới hạn thời gian và có thể treo.
+- **Thứ tự.** Nhiều trigger cùng sự kiện trên một bảng chạy theo **thứ tự tên** (bảng chữ cái), không theo thứ tự tạo.
+
+Khi nạp hàng triệu hàng, người ta thường tạm tắt trigger (`ALTER TABLE … DISABLE TRIGGER tên`) rồi tự tính lại bảng tổng hợp một lần. Ngoài `FOR EACH ROW`, còn `FOR EACH STATEMENT`: gọi một lần cho cả câu lệnh, dù câu đó chạm bao nhiêu hàng.
+
+## Bên trong database
+
+Trigger được lưu trong bảng hệ thống `pg_trigger`, kèm tên function, bảng, sự kiện và thời điểm. Khóa ngoại cũng nằm ở đó: mỗi khóa ngoại sinh ra vài trigger nội bộ (`tgisinternal = true`) trên bảng con và bảng cha. Bảng `order_items` có hai khóa ngoại (tới `orders` và `products`), nên có bốn trigger nội bộ tên dạng `RI_ConstraintTrigger_c_…`, kiểm tra hàng cha khi thêm hay sửa hàng con.
+
+Với trigger `AFTER … FOR EACH ROW`, PostgreSQL ghi mỗi sự kiện vào một **hàng đợi** trong bộ nhớ trong lúc câu lệnh chạy, rồi gọi các function khi câu lệnh xong. Vì vậy `AFTER` thấy trạng thái của bảng sau khi **mọi** hàng đã đổi, còn `BEFORE` của hàng thứ hai chạy khi hàng thứ ba chưa đổi. Một câu `UPDATE` hàng triệu hàng có trigger `AFTER` sẽ giữ hàng triệu sự kiện trong hàng đợi đó.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Trigger `BEFORE` trả về NULL hoặc quên `RETURN`.** `RETURN NULL` trong trigger `BEFORE … FOR EACH ROW` nghĩa là "bỏ qua hàng này": câu lệnh chạy xong, không báo lỗi, mà không hàng nào bị sửa. Quên hẳn `RETURN` thì báo lỗi lúc chạy. Trigger `BEFORE` gần như luôn kết thúc bằng `RETURN NEW;` (với `DELETE`: `RETURN OLD;`).
+</Callout>
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE FUNCTION quen_return()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.name := TRIM(NEW.name);
+END;
+$$;
+
+CREATE TRIGGER products_quen_return
+BEFORE UPDATE ON products
+FOR EACH ROW
+EXECUTE FUNCTION quen_return();
+
+UPDATE products
+SET price = 400000
+WHERE id = 7;
+```
+</Playground>
+
+Lỗi `control reached end of trigger procedure without RETURN`: function chạy tới `END` mà chưa trả về hàng nào. Lỗi này hiện ngay, còn `RETURN NULL` thì không; phần Bài tập có một ví dụ của trường hợp lặng lẽ.
+
+<Callout type="warn">
+**Sửa `NEW` trong trigger `AFTER`.** Hàng đã được ghi trước khi trigger `AFTER` chạy, nên gán `NEW.cap_nhat_luc := NOW()` ở đó không có tác dụng gì. Việc sửa hàng đang ghi thuộc về `BEFORE`.
+</Callout>
+
+<Callout type="warn">
+**Dùng trigger cho logic nghiệp vụ lớn.** Quy trình đặt hàng (trừ kho, tính khuyến mãi, gửi thông báo) viết rải trong nhiều trigger rất khó đọc, khó thử và khó đổi. Trigger hợp với những việc nhỏ, máy móc, phải luôn đúng (thời điểm sửa, nhật ký, bảng tổng hợp đơn giản); logic nghiệp vụ nên nằm ở function được gọi rõ ràng (bài 19) hoặc trong ứng dụng.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Thân trigger | gọi một function riêng (`EXECUTE FUNCTION`) | viết thẳng các câu SQL trong `BEGIN … END` | viết thẳng trong `BEGIN … END` |
+| `NEW` / `OLD` | có | có | có |
+| Mức câu lệnh | `FOR EACH STATEMENT` | không (chỉ `FOR EACH ROW`) | không |
+| `BEFORE` sửa được hàng | gán vào `NEW` | không, phải `UPDATE` lại sau | `SET NEW.cột = …` |
+
+## Tóm tắt
+
+- Trigger = function `RETURNS TRIGGER` + `CREATE TRIGGER tên BEFORE|AFTER INSERT|UPDATE|DELETE ON bảng FOR EACH ROW EXECUTE FUNCTION f();`, PostgreSQL tự gọi mỗi khi sự kiện xảy ra, bất kể ai ghi.
+- Trong function: `NEW` (hàng sau), `OLD` (hàng trước), `TG_OP`, `TG_WHEN`. `UPDATE OF cột` và `WHEN (OLD.x IS DISTINCT FROM NEW.x)` giới hạn khi nào trigger chạy.
+- `BEFORE` chạy trước khi ghi từng hàng: sửa `NEW` (thời điểm cập nhật, chuẩn hóa), `RAISE EXCEPTION` để chặn; phải `RETURN NEW`, `RETURN NULL` lặng lẽ bỏ hàng.
+- `AFTER` chạy khi cả câu lệnh đã ghi xong: ghi nhật ký, cập nhật bảng tổng hợp; giá trị trả về bị bỏ qua.
+- Rủi ro: logic ẩn, gọi một lần mỗi hàng (`calls=` trong `EXPLAIN ANALYZE`), dây chuyền và đệ quy, thứ tự theo tên. Khóa ngoại cũng là trigger nội bộ.
+
+## Bài tập
+
+<Exercise engine="postgres" starter={"-- Viết function và trigger ở đây, trước các câu INSERT\n\nINSERT INTO customers (id, name, city, email, joined_on)\nVALUES (13, 'Phan Thảo', 'Hà Nội', '  Phan.Thao@Gmail.com ', '2025-11-20');\nINSERT INTO customers (id, name, city, email, joined_on)\nVALUES (14, 'Lâm Tuấn', 'Huế', 'LAM.TUAN@YAHOO.COM  ', '2025-11-21');\n\nSELECT id,\n       name,\n       city,\n       email,\n       joined_on\nFROM customers\nWHERE id >= 13\nORDER BY id;\n"} hint="Trigger BEFORE INSERT trên customers, sửa NEW.email bằng LOWER và TRIM rồi RETURN NEW.">
+Khách hay gõ email có chữ hoa và dấu cách thừa. Tạo trigger `BEFORE INSERT` trên `customers` để email luôn được lưu ở dạng chữ thường, không có dấu cách ở hai đầu. Giữ nguyên hai câu `INSERT` và câu `SELECT` có sẵn (chúng chạy sau trigger của bạn); kết quả là 5 cột mã, tên, thành phố, email, ngày tham gia của hai khách mới, sắp theo mã. (Trình chấm chỉ so kết quả: đừng sửa email trong câu `INSERT`, hãy để trigger làm.)
+
+```sql
+CREATE FUNCTION chuan_hoa_email()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.email := LOWER(TRIM(NEW.email));
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER customers_email
+BEFORE INSERT ON customers
+FOR EACH ROW
+EXECUTE FUNCTION chuan_hoa_email();
+
+INSERT INTO customers (id, name, city, email, joined_on)
+VALUES (13, 'Phan Thảo', 'Hà Nội', '  Phan.Thao@Gmail.com ', '2025-11-20');
+INSERT INTO customers (id, name, city, email, joined_on)
+VALUES (14, 'Lâm Tuấn', 'Huế', 'LAM.TUAN@YAHOO.COM  ', '2025-11-21');
+
+SELECT id,
+       name,
+       city,
+       email,
+       joined_on
+FROM customers
+WHERE id >= 13
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Trigger AFTER DELETE trên order_items, đọc OLD. Tạo bảng nhật ký trước, rồi xóa các món của các đơn có trạng thái đã hủy bằng truy vấn con. Cột con_lai là một truy vấn con COUNT(*).">
+Khi xóa món khỏi đơn, cửa hàng muốn giữ lại dấu vết. Tạo bảng `mon_da_xoa (order_id INTEGER, product_id INTEGER, quantity INTEGER)` và một trigger `AFTER DELETE` trên `order_items` ghi mỗi món bị xóa vào bảng đó. Sau đó xóa mọi món của **các đơn đã hủy** (lấy theo trạng thái, không ghi cứng mã đơn). Kết quả lấy từ `mon_da_xoa`, gồm 4 cột theo thứ tự `order_id`, `product_id`, `quantity`, và `con_lai`: số **hàng** còn lại trong `order_items` thuộc các đơn đã hủy, đếm hàng bằng `COUNT(*)` chứ không cộng `quantity` (để thấy món đã thật sự bị xóa); sắp theo `order_id`, rồi `product_id`.
+
+```sql
+CREATE TABLE mon_da_xoa (
+  order_id INTEGER,
+  product_id INTEGER,
+  quantity INTEGER
+);
+
+CREATE FUNCTION ghi_mon_da_xoa()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  INSERT INTO mon_da_xoa (order_id, product_id, quantity)
+  VALUES (OLD.order_id, OLD.product_id, OLD.quantity);
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER order_items_xoa
+AFTER DELETE ON order_items
+FOR EACH ROW
+EXECUTE FUNCTION ghi_mon_da_xoa();
+
+DELETE FROM order_items
+WHERE order_id IN (
+  SELECT id
+  FROM orders
+  WHERE status = 'đã hủy'
+);
+
+SELECT order_id,
+       product_id,
+       quantity,
+       (
+         SELECT COUNT(*)
+         FROM order_items AS oi
+         INNER JOIN orders AS o
+           ON o.id = oi.order_id
+         WHERE o.status = 'đã hủy'
+       ) AS con_lai
+FROM mon_da_xoa
+ORDER BY order_id, product_id;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"CREATE FUNCTION gioi_han_tang_gia()\nRETURNS TRIGGER\nLANGUAGE plpgsql\nAS $$\nBEGIN\n  IF NEW.price > OLD.price * 3 / 2 THEN\n    NEW.price := OLD.price * 3 / 2;\n  END IF;\n  RETURN NULL;\nEND;\n$$;\n\nCREATE TRIGGER products_gioi_han_gia\nBEFORE UPDATE ON products\nFOR EACH ROW\nEXECUTE FUNCTION gioi_han_tang_gia();\n\nUPDATE products\nSET price = price * 2\nWHERE category = 'Trà';\n\nSELECT id, price\nFROM products\nWHERE category IN ('Trà', 'Bánh')\nORDER BY id;\n"} hint="Câu UPDATE chạy không lỗi mà giá không đổi chút nào. Một trigger BEFORE trả về gì thì hàng mới được ghi?">
+Quy định mới: mỗi lần sửa giá không được tăng quá 50%; tăng quá thì giá mới bị hạ xuống đúng mức +50%. Trigger trong ô có sẵn được viết cho việc đó, nhưng khi tăng giá gấp đôi cho nhóm Trà thì giá **không đổi chút nào**, và không có lỗi nào. Sửa function (giữ nguyên tên, quy tắc, trigger và câu `UPDATE`) để giá được ghi đúng; kết quả là 2 cột `id`, `price` của nhóm Trà và nhóm Bánh (nhóm Bánh không được tăng giá, để thấy câu `UPDATE` chỉ chạm nhóm Trà), sắp theo mã.
+
+```sql
+CREATE FUNCTION gioi_han_tang_gia()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.price > OLD.price * 3 / 2 THEN
+    NEW.price := OLD.price * 3 / 2;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER products_gioi_han_gia
+BEFORE UPDATE ON products
+FOR EACH ROW
+EXECUTE FUNCTION gioi_han_tang_gia();
+
+UPDATE products
+SET price = price * 2
+WHERE category = 'Trà';
+
+SELECT id, price
+FROM products
+WHERE category IN ('Trà', 'Bánh')
+ORDER BY id;
+```
+</Exercise>
+
+Trigger, function, view đều là đối tượng trong database, và ai được tạo, đọc hay sửa chúng là một câu hỏi về quyền. Trước khi tới đó, bài tiếp theo giải quyết một nhu cầu khác của cửa hàng: tìm sản phẩm theo từ khóa người dùng gõ, bằng tìm kiếm toàn văn.

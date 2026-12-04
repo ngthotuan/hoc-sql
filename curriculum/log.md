@@ -14,6 +14,18 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-04: postgres/16–21 (đồng thời, đối tượng trong database, tìm kiếm)
+- Đã làm (done, reviewer PASS): 16 MVCC và mức cô lập (vòng 5), 17 khóa và deadlock (vòng 3), 18 materialized view (vòng 2), 19 function và PL/pgSQL (vòng 4), 20 trigger (vòng 3), 21 tìm kiếm toàn văn (vòng 3).
+- Vượt quy tắc 3 vòng ở 16 và 19 (21 PASS vòng 3 sau khi thay bài tập chép playground): mỗi vòng sau chỉ còn 1–2 khẳng định cơ chế sai cụ thể (xmax còn ghi khóa hàng; đọc-tính-ghi cần cùng transaction; function SQL nhúng với đối số; SELECT INTO lấy hàng đầu; tham số trùng tên cột trong function SQL lặng lẽ thành cột = cột) hoặc bài tập chưa loại được lời giải sai, sửa dứt điểm nên tiếp tục.
+- Công cụ:
+  - Ô PostgreSQL hiện NOTICE/WARNING (onNotice của PGlite) phía trên bảng kết quả; `scripts/sql.mjs` in cả chúng. Đã quét mọi ô cũ: chỉ một ô (bài 17, cố ý) có cảnh báo.
+  - Trình chấm (`Exercise.tsx`): khôi phục database trước mỗi lần chấm khi lời giải có BEGIN/COMMIT/ROLLBACK/SET/REFRESH/VACUUM/ANALYZE/hàm *ADVISORY* (trước đây chỉ câu ghi và DDL), để khóa tư vấn, SET không rò giữa các lần chấm.
+  - Worker, validator, `sql.mjs` nạp sẵn gói extension `unaccent` của PGlite (13 KB, bài vẫn `CREATE EXTENSION`). Dataset mới `fts-pg` (products.description).
+- syllabus: 17 thêm PG_TRY_ADVISORY_LOCK, PG_ADVISORY_UNLOCK, PG_ADVISORY_XACT_LOCK; 19 bỏ PLPGSQL (tên ngôn ngữ viết thường như tên thiết lập), thêm RETURNS TABLE, RETURN QUERY, RECORD, FOUND; 20 thêm RETURNS TRIGGER, EXECUTE FUNCTION, IS DISTINCT FROM, TG_OP; 21 thêm PLAINTO_TSQUERY, WEBSEARCH_TO_TSQUERY, SETWEIGHT, CREATE EXTENSION, TEXT SEARCH CONFIGURATION. glossary thêm mức cô lập, ảnh chụp, phiên, phiên bản hàng, khóa, deadlock, khóa tư vấn, function, tham số, biến, trigger.
+- Quyết định nội dung: tình huống hai phiên viết bằng bảng dòng thời gian (một kết nối), mỗi phiên có BEGIN; khóa nhìn qua xmax và pg_locks; mọi hàng shop có xmax 752 do khóa FOR KEY SHARE của khóa ngoại lúc nạp (trừ hàng không có hàng con). Tiếng Việt tìm kiếm bằng cấu hình `vi` (COPY simple + unaccent), nêu cái giá tây/tay.
+- Cố ý giữ: bài 16 bài tập 3 không phân biệt `>` với `>=` (đơn 20 chỉ có hai món); bài 17/18 trình chấm không thấy mức khóa, SKIP LOCKED, CONCURRENTLY (đề ghi rõ giới hạn và cách tự kiểm). Bài 16 dài (~4700 từ) vì phủ 4 mục tiêu lớn.
+- Bài tiếp theo: postgres/22 role và RLS (PGlite một người dùng: CREATE ROLE, SET ROLE vẫn chạy được, cần khảo sát).
+
 ## 2026-12-04: postgres/06–15 (kiểu dữ liệu mạnh, ghi dữ liệu, truy vấn nâng cao, hiệu năng)
 - Đã làm (done, reviewer PASS): 06 mảng (vòng 2), 07 JSONB cơ bản (vòng 4), 08 JSONB nâng cao (vòng 1), 09 UPSERT/RETURNING (vòng 3), 10 CTE ghi dữ liệu và MATERIALIZED (vòng 3), 11 CTE đệ quy (vòng 5), 12 window chuyên sâu (vòng 2), 13 LATERAL (vòng 4), 14 EXPLAIN (vòng 7).
 - 15 các loại index: PASS vòng 6 (vòng 5 còn 1 BLOCKER: bài tập cần ghi "không chạy ANALYZE" vì ANALYZE lấy mẫu làm đổi chuỗi kế hoạch; thêm bài tập thứ tự cột). Bài tiếp theo: postgres/16 MVCC.

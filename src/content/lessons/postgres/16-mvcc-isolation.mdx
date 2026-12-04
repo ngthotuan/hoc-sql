@@ -1,0 +1,482 @@
+---
+title: MVCC và mức cô lập
+description: "Hiểu cách PostgreSQL cho nhiều người cùng đọc và ghi: mỗi hàng có nhiều phiên bản (MVCC), mỗi transaction đọc một ảnh chụp dữ liệu, ba mức cô lập READ COMMITTED, REPEATABLE READ, SERIALIZABLE chặn được hiện tượng nào, và vì sao bảng phình ra nếu không có VACUUM."
+order: 16
+---
+
+Tối thứ sáu, cửa hàng chạy khuyến mãi. Hai khách cùng bấm mua hộp Trà sen Tây Hồ cuối cùng; nhân viên kế toán chạy báo cáo doanh thu trong lúc đơn mới vẫn đổ về; quản trị viên tăng giá một nhóm sản phẩm. Tất cả cùng lúc, trên cùng các bảng (table). Báo cáo có bị lệch vì đơn mới chen vào giữa chừng không? Hai khách có cùng mua được một hộp không? Người đọc có phải chờ người ghi không?
+
+Bài cơ bản 30 đã nói chữ **I** (cô lập) trong ACID là chủ đề lớn sẽ học ở lộ trình PostgreSQL và MySQL. Bài 8 hẹn giải thích vì sao hai câu `UPDATE` cùng sửa một hàng (row) không làm mất thay đổi của nhau, và bài 15 hẹn giải thích "phiên bản của hàng" mà `VACUUM` dọn. Bài này trả lời cả ba: cơ chế nhiều phiên bản (MVCC), ảnh chụp dữ liệu (snapshot), các mức cô lập (isolation level), và `VACUUM`.
+
+<Callout type="note">
+Ô thực hành chỉ có **một kết nối**, nên không chạy được hai người dùng song song. Những gì nhìn được từ một kết nối (phiên bản hàng, ROLLBACK, kích thước bảng) bạn sẽ chạy thật; những gì cần hai người dùng cùng lúc được trình bày bằng **dòng thời gian** từng bước, đúng như trên một server PostgreSQL thật. Các ô có `CREATE TABLE` không chạy lại được; bấm Khôi phục trước khi chạy lại.
+</Callout>
+
+## Mỗi hàng có nhiều phiên bản
+
+PostgreSQL không ghi đè một hàng khi bạn sửa nó. `UPDATE` **thêm một phiên bản mới** của hàng (row version, trong tài liệu PostgreSQL gọi là tuple) vào bảng, và đánh dấu phiên bản cũ là "đã bị thay bởi transaction (giao dịch) số X". `DELETE` không xóa gì khỏi đĩa: nó chỉ đánh dấu phiên bản hiện tại là "đã bị xóa bởi transaction số X". Cách làm này gọi là **MVCC** (multiversion concurrency control, điều khiển đồng thời bằng nhiều phiên bản).
+
+Mỗi phiên bản mang theo vài cột (column) ẩn mà `SELECT *` không hiện, nhưng bạn gọi tên được:
+
+- `xmin`: mã của transaction đã **tạo** phiên bản này (bằng `INSERT` hoặc `UPDATE`).
+- `xmax`: mã của transaction đã **xóa hoặc thay** phiên bản này; `0` nghĩa là chưa ai đụng tới. `xmax` còn được dùng để ghi **khóa hàng** (row lock, bài 17): khi đó nó mang thêm một dấu "chỉ khóa", và hàng không bị coi là đã xóa. Vì vậy nếu bạn xem `xmax` của bảng `products`, bạn sẽ thấy phần lớn các hàng có `xmax` 752 (bằng `xmin`) mà hàng vẫn hiện bình thường; bài 17 giải thích con số đó.
+- `ctid`: vị trí vật lý của phiên bản, dạng `(trang, ô)`: trang 0, ô thứ 2 là `(0,2)`.
+
+Mỗi transaction được cấp một mã tăng dần, xem bằng `PG_CURRENT_XACT_ID()`. Ô dưới đây tạo bảng `kho` nhỏ chép tồn kho của ba loại trà, rồi bán một hộp Trà sen trong một transaction riêng.
+
+<Playground engine="postgres">
+```sql
+BEGIN;
+CREATE TABLE kho (
+  id INTEGER PRIMARY KEY,
+  ten TEXT,
+  so_luong INTEGER
+);
+INSERT INTO kho
+SELECT id,
+       name,
+       stock
+FROM products
+WHERE category = 'Trà';
+COMMIT;
+
+SELECT ctid,
+       xmin,
+       xmax,
+       id,
+       ten,
+       so_luong
+FROM kho
+ORDER BY id;
+
+BEGIN;
+UPDATE kho
+SET so_luong = so_luong - 1
+WHERE id = 7;
+SELECT PG_CURRENT_XACT_ID() AS ma_transaction;
+COMMIT;
+
+SELECT ctid,
+       xmin,
+       xmax,
+       id,
+       ten,
+       so_luong
+FROM kho
+ORDER BY id;
+```
+</Playground>
+
+Bảng kết quả (result set) đầu tiên: ba hàng nằm ở `(0,1)`, `(0,2)`, `(0,3)` của trang 0, cùng `xmin` 753 (transaction đã tạo bảng và chép dữ liệu), `xmax` 0. Con số cụ thể tùy số transaction database đã chạy trước đó (trên server thật, nó có thể là hàng triệu); điều đáng chú ý là quan hệ giữa các con số.
+
+Transaction bán hàng có mã 754. Sau khi nó chốt, hàng Trà sen Tây Hồ có `so_luong` 7, `xmin` 754, và nằm ở **`(0,4)`**, một chỗ mới. Phiên bản cũ (8 hộp) vẫn nằm ở `(0,2)`, với `xmax` 754; nó không hiện ra vì đã bị transaction 754 thay. Hai hàng còn lại giữ nguyên `ctid` và `xmin`.
+
+Vì `ctid` đổi mỗi lần sửa, đừng dùng nó làm mã của hàng: đó là việc của khóa chính (primary key).
+
+## Ảnh chụp: transaction thấy phiên bản nào
+
+Khi một câu truy vấn (query) chạy, PostgreSQL cầm một **ảnh chụp dữ liệu**, thứ bài 10 đã gặp khi các CTE ghi không thấy thay đổi của nhau trong cùng một câu lệnh (statement). Ảnh chụp là danh sách những transaction đã chốt tính tới thời điểm đó. Với mỗi phiên bản hàng gặp trên đường đọc, PostgreSQL hỏi hai câu:
+
+- Transaction `xmin` đã chốt và nằm trong ảnh chụp chưa? Chưa (đang chạy, đã hủy, hoặc chốt sau khi chụp) thì phiên bản này **chưa tồn tại** với người đọc.
+- Có `xmax` của một transaction đã **xóa hoặc thay** hàng không (không tính dấu khóa), và transaction đó đã chốt trong ảnh chụp chưa? Nếu rồi thì phiên bản này **đã bị xóa** với người đọc.
+
+Chỉ phiên bản qua được cả hai câu hỏi mới hiện ra. Riêng thay đổi của các câu lệnh **trước đó** trong chính transaction đang đọc thì luôn thấy được. Ô dưới đây xóa Trà shan tuyết và đặt tồn kho Trà sen về 0 trong một transaction, đọc lại, rồi `ROLLBACK`.
+
+<Playground engine="postgres">
+```sql
+BEGIN;
+CREATE TABLE kho (
+  id INTEGER PRIMARY KEY,
+  ten TEXT,
+  so_luong INTEGER
+);
+INSERT INTO kho
+SELECT id,
+       name,
+       stock
+FROM products
+WHERE category = 'Trà';
+COMMIT;
+
+BEGIN;
+DELETE FROM kho
+WHERE id = 12;
+UPDATE kho
+SET so_luong = 0
+WHERE id = 7;
+SELECT ctid,
+       xmin,
+       xmax,
+       id,
+       so_luong
+FROM kho
+ORDER BY id;
+ROLLBACK;
+
+SELECT ctid,
+       xmin,
+       xmax,
+       id,
+       so_luong
+FROM kho
+ORDER BY id;
+```
+</Playground>
+
+Bảng đầu đọc **bên trong** transaction 754 (chưa chốt): chỉ còn hai hàng. Hàng 12 biến mất vì chính transaction này đã xóa nó; hàng 7 là phiên bản mới ở `(0,4)` với `so_luong` 0 và `xmin` 754. Một người dùng khác đọc cùng lúc sẽ không thấy những thay đổi này, vì 754 chưa chốt.
+
+Bảng sau, sau `ROLLBACK`: hàng 12 hiện lại, hàng 7 quay về 8 hộp, cả hai ở đúng chỗ cũ `(0,2)` và `(0,3)` (hàng 6 không bị đụng tới, `xmax` vẫn 0). Điều thú vị là `xmax` của hai hàng 7 và 12 bây giờ là **754**, không phải 0. PostgreSQL không quay lại xóa dấu đó: transaction 754 được ghi nhận là **đã hủy**, nên khi trả lời câu hỏi thứ hai, nó coi như `xmax` không có. Phiên bản mới ở `(0,4)` cũng có `xmin` của một transaction đã hủy, nên vô hình với mọi người.
+
+Đây là lý do `ROLLBACK` trên PostgreSQL rất rẻ, đúng như bài cơ bản 30 đã kể: không phải chép lại gì, chỉ cần ghi "754 đã hủy". Cái giá là bảng còn lại những phiên bản không ai nhìn thấy, phần cuối bài sẽ nói tới.
+
+**Người đọc không chờ người ghi, người ghi không chờ người đọc.** Một transaction đang sửa hàng Trà sen không khóa (lock) người khác đọc hàng đó: người đọc chỉ đơn giản lấy phiên bản cũ đã chốt. Đây là ưu điểm lớn nhất của MVCC. Với các câu đọc và ghi dữ liệu thông thường, chỉ hai người cùng **ghi** một hàng mới phải chờ nhau (bài 17 nói đủ về khóa).
+
+## Chuyện gì xảy ra khi hai phiên chạy cùng lúc
+
+Mỗi kết nối tới server là một **phiên (session)**; dưới đây gọi hai phiên là A và B, mỗi phiên chạy transaction của mình. Chuẩn SQL đặt tên cho ba hiện tượng có thể xảy ra khi các transaction chạy đan xen:
+
+- **Đọc bẩn (dirty read)**: đọc được thay đổi **chưa chốt** của phiên khác. Phiên kia `ROLLBACK` thì bạn đã đọc một thứ chưa từng tồn tại.
+- **Đọc không lặp lại (non-repeatable read)**: trong cùng một transaction, đọc lại một hàng thì thấy giá trị khác, vì phiên khác đã sửa và chốt ở giữa.
+- **Hàng ma (phantom)**: chạy lại cùng một điều kiện (condition) thì thấy thêm hoặc bớt hàng, vì phiên khác đã thêm hoặc xóa hàng thỏa điều kiện đó.
+
+Ngoài ba hiện tượng đó, còn một lỗi rất hay gặp trong ứng dụng, được đặt tên trong các nghiên cứu về transaction (không nằm trong chuẩn SQL):
+
+- **Mất cập nhật (lost update)**: hai phiên cùng đọc một giá trị, cùng tính giá trị mới, cùng ghi; thay đổi của phiên ghi trước bị đè mất.
+
+Tài liệu PostgreSQL còn nói tới **lệch tuần tự (serialization anomaly)**: kết quả của các transaction chạy đồng thời không khớp với bất kỳ thứ tự chạy lần lượt nào. Phần sau có một ví dụ cụ thể.
+
+Dòng thời gian đầu tiên: phiên A sửa giá Trà sen, phiên B đọc. Mỗi hàng của bảng là một thời điểm, theo thứ tự từ trên xuống.
+
+| Bước | Phiên A | Phiên B |
+|---|---|---|
+| 1 | `BEGIN;` | `BEGIN;` |
+| 2 | `UPDATE products SET price = 420000 WHERE id = 7;` | |
+| 3 | | `SELECT price FROM products WHERE id = 7;` ra **390000**, không phải chờ |
+| 4 | `COMMIT;` | |
+| 5 | | `SELECT price FROM products WHERE id = 7;` ra **420000** |
+| 6 | | `COMMIT;` |
+
+Bước 3: PostgreSQL không bao giờ cho đọc bẩn. B thấy phiên bản cũ đã chốt, và không phải chờ A. Bước 5: cùng câu truy vấn, trong cùng transaction của B, nay ra giá khác. Đó là đọc không lặp lại, và ở mức cô lập mặc định của PostgreSQL thì điều này **được phép**. Có hợp lý không tùy việc B đang làm: một trang hiển thị giá thì không sao; một báo cáo đọc tổng tiền ở câu đầu rồi đọc chi tiết ở câu sau thì hai con số có thể không khớp nhau.
+
+## Ba mức cô lập của PostgreSQL
+
+Mức cô lập quyết định **ảnh chụp được cầm khi nào**, và từ đó những hiện tượng nào có thể xảy ra. PostgreSQL có ba mức (viết `READ UNCOMMITTED` cũng được chấp nhận, nhưng chạy như `READ COMMITTED`):
+
+| Mức | Ảnh chụp | Đọc bẩn | Đọc không lặp lại | Hàng ma | Lệch tuần tự |
+|---|---|---|---|---|---|
+| `READ COMMITTED` (mặc định) | mới cho **mỗi câu lệnh** | không | có thể | có thể | có thể |
+| `REPEATABLE READ` | một ảnh cho **cả transaction** | không | không | không | có thể |
+| `SERIALIZABLE` | một ảnh, kèm theo dõi phụ thuộc | không | không | không | không |
+
+Chuẩn SQL cho phép hàng ma ở `REPEATABLE READ`; PostgreSQL chặt hơn chuẩn: ảnh chụp cố định cả transaction thì hàng mới của người khác cũng không lọt vào.
+
+Đặt mức cho một transaction theo một trong hai cách: viết ngay trong `BEGIN ISOLATION LEVEL …`, hoặc `SET TRANSACTION ISOLATION LEVEL …` làm câu lệnh **đầu tiên** sau `BEGIN`. `SHOW transaction_isolation` (hay hàm `CURRENT_SETTING('transaction_isolation')` khi cần đặt trong `SELECT`) cho biết mức đang dùng.
+
+<Playground engine="postgres">
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SHOW transaction_isolation;
+COMMIT;
+
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SELECT CURRENT_SETTING('transaction_isolation') AS muc_co_lap,
+       COUNT(*) AS so_don
+FROM orders;
+COMMIT;
+
+SHOW transaction_isolation;
+```
+</Playground>
+
+Ba bảng lần lượt ra `repeatable read`, rồi `serializable` cùng 20 đơn, rồi `read committed`. Mức đặt bằng `BEGIN ISOLATION LEVEL` hay `SET TRANSACTION` chỉ áp cho **một** transaction đó; câu `SHOW` cuối chạy ngoài transaction nào bạn mở, nên quay về mức mặc định.
+
+### READ COMMITTED: mỗi câu một ảnh chụp
+
+Ở mức mặc định, mỗi câu lệnh cầm ảnh chụp mới lúc nó bắt đầu, nên thấy mọi thứ đã chốt trước đó (bước 5 ở dòng thời gian trên). Câu hỏi bài 8 để lại: hai phiên cùng `UPDATE` một hàng thì sao?
+
+| Bước | Phiên A | Phiên B |
+|---|---|---|
+| 1 | `BEGIN;` | `BEGIN;` |
+| 2 | `UPDATE products SET stock = stock - 1 WHERE id = 7;` (8 thành 7) | |
+| 3 | | `UPDATE products SET stock = stock - 1 WHERE id = 7;` **chờ** |
+| 4 | `COMMIT;` | (hết chờ) đọc lại phiên bản mới nhất: 7 thành **6** |
+| 5 | | `COMMIT;` |
+
+Ở bước 3, B tìm thấy hàng 7 nhưng phiên bản đó đang bị A thay (có `xmax` của một transaction đang chạy). B không thể sửa một phiên bản sắp cũ, nên nó **chờ** A kết thúc. A chốt, B không làm lại từ đầu mà lấy **phiên bản mới nhất** của hàng, kiểm lại điều kiện `WHERE` trên phiên bản đó, rồi tính `stock - 1` từ 7. Kết quả 6: cả hai lần bán đều được tính. Nếu A `ROLLBACK`, B dùng lại phiên bản cũ như không có gì xảy ra.
+
+Việc kiểm lại `WHERE` là điều giúp bán **hộp cuối cùng** đúng: nếu cả hai phiên viết `UPDATE products SET stock = stock - 1 WHERE id = 7 AND stock >= 1;` khi chỉ còn 1 hộp, thì sau khi A chốt (còn 0), B kiểm lại `stock >= 1` trên phiên bản mới, thấy sai, và sửa **0 hàng**. Ứng dụng nhìn số hàng bị sửa (hoặc `RETURNING` của bài 9) để báo "hết hàng" cho khách thứ hai.
+
+Ô dưới đây chạy câu bán hàng đó cho hai sản phẩm trong một transaction ghi rõ mức `READ COMMITTED` (viết hay không thì cũng là mức này): Trà sen Tây Hồ (còn 8) và Bình giữ nhiệt 500ml (đã hết).
+
+<Playground engine="postgres">
+```sql
+BEGIN ISOLATION LEVEL READ COMMITTED;
+UPDATE products
+SET stock = stock - 1
+WHERE id IN (5, 7)
+  AND stock >= 1
+RETURNING id,
+          old.stock AS ton_truoc,
+          new.stock AS ton_sau;
+COMMIT;
+```
+</Playground>
+
+Chỉ hàng của Trà sen trở về (8 thành 7). Bình giữ nhiệt có `stock` 0, không thỏa `stock >= 1`, nên không bị sửa và không có trong `RETURNING`: ứng dụng biết món đó hết hàng mà không cần đọc trước. Trên server thật, nếu một phiên khác vừa mua hộp Trà sen cuối cùng, chính điều kiện này (được kiểm lại sau khi chờ) sẽ loại Trà sen theo cùng cách. Chạy lại ô sẽ trừ thêm một hộp; bấm Khôi phục để thấy đúng số trên.
+
+Nhưng nếu ứng dụng tự đọc rồi tự tính, cơ chế trên không cứu được:
+
+| Bước | Phiên A | Phiên B |
+|---|---|---|
+| 1 | `SELECT stock FROM products WHERE id = 7;` ra 8 | |
+| 2 | | `SELECT stock FROM products WHERE id = 7;` ra 8 |
+| 3 | ứng dụng tính 8 − 1 = 7, `UPDATE products SET stock = 7 WHERE id = 7;` | |
+| 4 | | ứng dụng tính 8 − 1 = 7, `UPDATE products SET stock = 7 WHERE id = 7;` |
+
+Bán hai hộp, tồn kho chỉ giảm một: **mất cập nhật**. Ở đây mỗi câu tự chốt nên `UPDATE` của B không phải chờ ai; nhưng kể cả khi A còn trong một transaction chưa chốt, B có chờ rồi đọc phiên bản mới nhất, con số 7 vẫn đã được ứng dụng tính sẵn từ một lần đọc cũ, nên kết quả vẫn sai. Cách sửa: để database tính (`SET stock = stock - 1`), hoặc đặt câu đọc và câu ghi trong **cùng một transaction** rồi khóa hàng ngay khi đọc (bài 17) hoặc dùng mức `REPEATABLE READ` trở lên (phần sau). Chỉ nâng mức cô lập mà mỗi câu vẫn tự chốt riêng thì không chặn được gì.
+
+### REPEATABLE READ: một ảnh chụp cho cả transaction
+
+Ở mức này, ảnh chụp được cầm ở câu lệnh đầu tiên của transaction (không phải lúc `BEGIN`) và giữ tới hết. Báo cáo đọc nhiều câu sẽ thấy cùng một trạng thái dữ liệu, dù đơn mới đổ về liên tục. Còn khi ghi vào một hàng mà phiên khác đã sửa và chốt **sau** khi ảnh chụp được cầm, PostgreSQL không lặng lẽ đọc lại phiên bản mới như `READ COMMITTED`, mà báo lỗi:
+
+| Bước | Phiên A | Phiên B |
+|---|---|---|
+| 1 | `BEGIN ISOLATION LEVEL REPEATABLE READ;` | |
+| 2 | `SELECT stock FROM products WHERE id = 7;` ra 8 (ảnh chụp được cầm ở đây) | |
+| 3 | | `UPDATE products SET stock = stock - 1 WHERE id = 7;` (tự chốt, còn 7) |
+| 4 | `SELECT stock FROM products WHERE id = 7;` vẫn ra **8** | |
+| 5 | `UPDATE products SET stock = stock - 1 WHERE id = 7;` báo `ERROR: could not serialize access due to concurrent update` | |
+| 6 | `ROLLBACK;` rồi chạy lại cả transaction từ đầu | |
+
+A không bao giờ ghi đè dựa trên một giá trị đã cũ, nên không có mất cập nhật, kể cả khi ứng dụng tự tính, miễn là câu đọc và câu ghi nằm trong cùng một transaction như ở đây. Cái giá: ứng dụng phải **bắt lỗi này và chạy lại cả transaction** (lần chạy lại cầm ảnh chụp mới, thấy 7).
+
+### SERIALIZABLE: như thể chạy lần lượt
+
+`REPEATABLE READ` vẫn để lọt một kiểu lệch: hai transaction cùng đọc một điều kiện chung, rồi mỗi bên sửa **một hàng khác nhau** dựa trên điều đã đọc. Không ai sửa hàng của ai, nên không có lỗi ở trên. Ví dụ với một bảng ca trực tưởng tượng `ca_truc (nhan_vien, dang_truc)`, quy định "luôn phải còn ít nhất một người trực", hiện có Lan và Minh cùng trực:
+
+| Bước | Phiên A (Lan) | Phiên B (Minh) |
+|---|---|---|
+| 1 | `BEGIN ISOLATION LEVEL REPEATABLE READ;` | `BEGIN ISOLATION LEVEL REPEATABLE READ;` |
+| 2 | đếm người đang trực: 2, vậy Lan nghỉ được | đếm người đang trực: 2, vậy Minh nghỉ được |
+| 3 | `UPDATE ca_truc SET dang_truc = false WHERE nhan_vien = 'Lan';` | `UPDATE ca_truc SET dang_truc = false WHERE nhan_vien = 'Minh';` |
+| 4 | `COMMIT;` | `COMMIT;` |
+
+Cả hai chốt thành công, và cửa hàng không còn ai trực: không thứ tự lần lượt nào cho ra kết quả đó (ai chạy sau cũng sẽ đếm được 1 và không được nghỉ). Đây là lệch tuần tự. Ở mức `SERIALIZABLE`, PostgreSQL theo dõi ai đã đọc những gì mà người khác ghi; khi phát hiện vòng phụ thuộc như trên, nó hủy một trong hai transaction (thường ở `COMMIT` của bên sau, có khi ngay ở câu `UPDATE`) với lỗi `could not serialize access due to read/write dependencies among transactions`. Bên bị hủy (ví dụ Minh) chạy lại, đếm được 1, và không được nghỉ.
+
+`SERIALIZABLE` an toàn nhất nhưng tốn công theo dõi hơn, và có khi hủy cả những transaction thật ra không xung đột (báo nhầm). Phần lớn ứng dụng chạy `READ COMMITTED` và viết câu lệnh cho đúng (tính trong database, điều kiện trong `UPDATE`, khóa hàng ở bài 17); những chỗ có quy tắc trải trên nhiều hàng như ca trực thì dùng `SERIALIZABLE` kèm chạy lại.
+
+## VACUUM: dọn phiên bản chết
+
+Mỗi `UPDATE` để lại một phiên bản cũ, mỗi `DELETE` để lại phiên bản đã xóa, mỗi `ROLLBACK` để lại phiên bản của transaction đã hủy. Khi không còn transaction nào có thể cần chúng nữa, chúng là **phiên bản chết (dead tuple)**: vẫn chiếm chỗ trên đĩa, vẫn bị đọc lướt qua khi quét bảng. `VACUUM` (bài 15) tìm các phiên bản chết và đánh dấu chỗ của chúng là **dùng lại được** cho các phiên bản mới.
+
+Ô dưới đây tạo bảng `nhat_ky` 10000 hàng, rồi ghi lại số trang (mỗi trang 8192 byte) sau từng bước vào bảng `kich_thuoc`. Ô có `VACUUM` nên chạy từng câu một (bài 15), mỗi câu tự chốt.
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE nhat_ky (
+  id INTEGER PRIMARY KEY,
+  luot_xem INTEGER
+);
+INSERT INTO nhat_ky (id, luot_xem)
+SELECT i, 0
+FROM GENERATE_SERIES(1, 10000) AS i;
+CREATE TABLE kich_thuoc (
+  buoc TEXT,
+  so_trang BIGINT
+);
+INSERT INTO kich_thuoc (buoc, so_trang)
+SELECT '1. sau khi nạp',
+       PG_RELATION_SIZE('nhat_ky') / 8192;
+
+UPDATE nhat_ky
+SET luot_xem = luot_xem + 1;
+INSERT INTO kich_thuoc (buoc, so_trang)
+SELECT '2. sau UPDATE lần 1',
+       PG_RELATION_SIZE('nhat_ky') / 8192;
+UPDATE nhat_ky
+SET luot_xem = luot_xem + 1;
+INSERT INTO kich_thuoc (buoc, so_trang)
+SELECT '3. sau UPDATE lần 2',
+       PG_RELATION_SIZE('nhat_ky') / 8192;
+
+VACUUM nhat_ky;
+INSERT INTO kich_thuoc (buoc, so_trang)
+SELECT '4. sau VACUUM',
+       PG_RELATION_SIZE('nhat_ky') / 8192;
+UPDATE nhat_ky
+SET luot_xem = luot_xem + 1;
+INSERT INTO kich_thuoc (buoc, so_trang)
+SELECT '5. sau UPDATE lần 3',
+       PG_RELATION_SIZE('nhat_ky') / 8192;
+
+VACUUM FULL nhat_ky;
+INSERT INTO kich_thuoc (buoc, so_trang)
+SELECT '6. sau VACUUM FULL',
+       PG_RELATION_SIZE('nhat_ky') / 8192;
+
+SELECT buoc, so_trang
+FROM kich_thuoc
+ORDER BY buoc;
+```
+</Playground>
+
+Đọc kết quả từng bước:
+
+- **45 → 89 → 133 trang** sau hai lần `UPDATE` cả bảng: mỗi lần thêm 10000 phiên bản mới, gần 45 trang nữa. Bảng vẫn có 10000 hàng nhưng to gấp ba. Đây là hiện tượng **bảng phình (bloat)**.
+- **133 sau `VACUUM`**: `VACUUM` không trả dung lượng cho hệ điều hành (trừ các trang trống hẳn ở **cuối** bảng); nó chỉ đánh dấu 20000 phiên bản chết là chỗ trống.
+- **133 sau `UPDATE` lần 3**: 10000 phiên bản mới nằm gọn vào chỗ trống vừa được dọn, bảng không to thêm. Một bảng được `VACUUM` đều đặn sẽ giữ kích thước ổn định dù bị sửa liên tục.
+- **45 sau `VACUUM FULL`**: lệnh này chép các phiên bản còn sống sang một file mới rồi bỏ file cũ, nên trả lại dung lượng. Cái giá: trong lúc chép, nó khóa cả bảng, không ai đọc hay ghi được, và cần thêm chỗ trên đĩa bằng bảng mới. Chỉ dùng khi bảng đã phình quá mức, không dùng như việc bảo trì thường ngày.
+
+<Callout type="try">
+Bấm Khôi phục, thay hai câu `UPDATE` đầu bằng `DELETE FROM nhat_ky WHERE id > 1000;` (giữ các câu ghi kích thước). Sau `VACUUM`, bảng chỉ còn 5 trang: 9000 hàng bị xóa nằm ở cuối bảng, các trang đó trống hẳn nên `VACUUM` cắt bỏ được.
+</Callout>
+
+Trên server thật, bạn hiếm khi gõ `VACUUM` bằng tay: tiến trình nền **autovacuum** (bài 14, 15) tự chạy `VACUUM` cho bảng nào có đủ nhiều phiên bản chết, mặc định khi số phiên bản chết vượt khoảng 20% số hàng của bảng (nó cũng tự chạy `ANALYZE` của bài 14, theo ngưỡng riêng).
+
+Có một điều autovacuum không tự giải quyết được: một phiên bản chỉ "chết" khi **không transaction nào còn chạy** có ảnh chụp cũ tới mức còn thấy nó. Một transaction đã ghi dữ liệu mà quên `COMMIT` (ai đó chạy một câu `UPDATE` trong công cụ quản trị rồi đi ăn trưa), một transaction `REPEATABLE READ` mở cả buổi, hay một câu truy vấn chạy hàng giờ, giữ lại mọi phiên bản chết sinh ra sau khi nó lấy mã transaction hoặc ảnh chụp, ở **mọi bảng**. `VACUUM` chạy đều mà bảng vẫn phình. Đây là lý do thứ hai sau bài cơ bản 30 để giữ transaction thật ngắn.
+
+## Bên trong database
+
+- **Trạng thái của transaction** được ghi trong một vùng riêng gọi là commit log (thư mục `pg_xact`), mỗi transaction 2 bit: đang chạy, đã chốt, đã hủy. `COMMIT` và `ROLLBACK` chỉ cần ghi 2 bit này (cùng bản ghi WAL của bài cơ bản 30). Lần đầu đọc một phiên bản, PostgreSQL tra commit log rồi ghi kết quả vào chính phiên bản đó (hint bit), để lần sau khỏi tra lại.
+- **Ảnh chụp** thực chất là ba thông tin: mã transaction nhỏ nhất còn đang chạy, mã sẽ cấp tiếp theo, và danh sách các mã đang chạy ở giữa. Hàm `PG_CURRENT_SNAPSHOT()` in ba phần đó cách nhau bằng dấu hai chấm, ví dụ `753:753:`; trong ô thực hành chỉ có một kết nối nên danh sách đang chạy luôn trống.
+- **Mã transaction có 32 bit** (khoảng 4 tỷ số) nên phải quay vòng; `VACUUM` còn **đóng băng (freeze)** các phiên bản đủ cũ để mã cũ không bị nhầm thành mã "tương lai".
+- **Index cũng có phiên bản chết.** Mỗi phiên bản mới của hàng thường cần thêm một mục trong mỗi index của bảng, và `VACUUM` dọn cả các mục trỏ tới phiên bản chết. Mục index không chứa `xmin`/`xmax`, nên khi đọc qua index, PostgreSQL phải ghé bảng để biết phiên bản nào nhìn thấy được, trừ khi bản đồ hàng nhìn thấy được (visibility map, bài 15), do `VACUUM` cập nhật, báo trang đó chỉ toàn hàng ai cũng thấy: đây là lý do `Index Only Scan` ở bài 14 vẫn có `Heap Fetches` khi chưa `VACUUM`. PostgreSQL có một tối ưu tên HOT (heap-only tuple): khi `UPDATE` không đổi cột nào có index và trang còn chỗ, phiên bản mới nằm cùng trang và index không cần thêm mục.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Đặt mức cô lập sau khi đã chạy câu truy vấn.** Mức cô lập quyết định cách cầm ảnh chụp, nên phải đặt trước câu đọc hay ghi đầu tiên của transaction. Câu `SET TRANSACTION` đứng sau một `SELECT` báo lỗi như ô dưới đây. Sửa: đưa nó lên ngay sau `BEGIN`, hoặc viết gộp `BEGIN ISOLATION LEVEL …`.
+</Callout>
+
+<Playground engine="postgres" expect="error">
+```sql
+BEGIN;
+SELECT COUNT(*) AS so_don
+FROM orders;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+COMMIT;
+```
+</Playground>
+
+Thông báo `SET TRANSACTION ISOLATION LEVEL must be called before any query` nói đúng điều đó.
+
+<Callout type="warn">
+**Đọc ở ứng dụng, tính ở ứng dụng, rồi ghi con số cố định.** `SELECT stock` rồi `UPDATE … SET stock = 7` làm mất cập nhật ở mức mặc định. Viết phép tính và điều kiện vào chính câu `UPDATE` (`SET stock = stock - 1 WHERE id = 7 AND stock >= 1`), rồi kiểm số hàng bị sửa. Ràng buộc `CHECK (stock >= 0)` của bảng `products` là lưới an toàn cuối cùng, nhưng nó báo lỗi thay vì trả lời "hết hàng" một cách tử tế.
+</Callout>
+
+<Callout type="warn">
+**Dùng REPEATABLE READ hay SERIALIZABLE mà không chạy lại.** Ở hai mức này, lỗi `could not serialize access …` là chuyện bình thường khi có tranh chấp, không phải sự cố. Ứng dụng phải bắt lỗi đó, `ROLLBACK`, rồi chạy lại **toàn bộ** transaction (kể cả các câu đọc), không chỉ câu lệnh báo lỗi.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL (InnoDB) |
+|---|---|---|---|
+| Mức mặc định | `READ COMMITTED` | luôn tuần tự (mỗi lúc một người ghi cả database) | `REPEATABLE READ` |
+| Phiên bản cũ nằm ở đâu | ngay trong bảng, `VACUUM` dọn | không giữ phiên bản hàng (ở chế độ WAL, người đọc thấy ảnh chụp lúc bắt đầu đọc) | sửa tại chỗ, phiên bản cũ nằm trong undo log, tiến trình purge dọn |
+| `READ UNCOMMITTED` | chạy như `READ COMMITTED` | không có mức cô lập để chọn (trừ chế độ shared-cache) | cho phép đọc bẩn |
+| Đặt mức | `BEGIN ISOLATION LEVEL …` hoặc `SET TRANSACTION` ngay sau `BEGIN` | không có | `SET TRANSACTION …` **trước** `START TRANSACTION`, áp cho transaction kế tiếp |
+
+Cùng tên `REPEATABLE READ` nhưng PostgreSQL và MySQL xử lý câu ghi khác nhau; lộ trình MySQL sẽ nói kỹ phần của MySQL.
+
+## Tóm tắt
+
+- MVCC: `UPDATE` thêm phiên bản mới và đánh dấu phiên bản cũ, `DELETE` chỉ đánh dấu; cột ẩn `xmin`, `xmax`, `ctid` cho biết ai tạo, ai xóa, nằm ở đâu. `ROLLBACK` chỉ cần ghi transaction là đã hủy.
+- Mỗi câu đọc dùng một ảnh chụp: chỉ thấy phiên bản của transaction đã chốt trong ảnh (và thay đổi của chính mình). Người đọc không chờ người ghi; với đọc ghi thông thường, chỉ hai người cùng ghi một hàng mới chờ nhau.
+- `READ COMMITTED` (mặc định): ảnh chụp mới mỗi câu; `UPDATE` trùng hàng thì chờ rồi kiểm lại `WHERE` trên phiên bản mới nhất, nên `SET stock = stock - 1 WHERE … AND stock >= 1` an toàn, còn đọc-tính-ghi ở ứng dụng thì mất cập nhật.
+- `REPEATABLE READ`: một ảnh chụp cho cả transaction, ghi vào hàng đã bị người khác sửa thì báo `could not serialize access due to concurrent update`. `SERIALIZABLE` chặn thêm lệch tuần tự (ví dụ ca trực). Cả hai cần chạy lại transaction khi gặp lỗi.
+- Đặt mức bằng `BEGIN ISOLATION LEVEL …` hoặc `SET TRANSACTION ISOLATION LEVEL …` trước mọi câu truy vấn; xem bằng `SHOW transaction_isolation`.
+- Phiên bản chết làm bảng phình; `VACUUM` (autovacuum) cho dùng lại chỗ, `VACUUM FULL` trả lại dung lượng nhưng khóa cả bảng; transaction mở lâu cản `VACUUM` dọn.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="Đặt mức ngay trong BEGIN; trong SELECT, mức cô lập lấy bằng CURRENT_SETTING. Tiền hàng tính từ order_items, và một đơn có nhiều món.">
+Kế toán cần một hàng gồm 3 cột theo thứ tự: mức cô lập của transaction đang chạy (`CURRENT_SETTING('transaction_isolation')`), số đơn đã giao, và tổng tiền hàng (số lượng × đơn giá lúc bán) của các đơn đã giao. Báo cáo này sau này sẽ có thêm nhiều câu đọc khác, nên phải chạy trong một transaction ở mức **REPEATABLE READ**; kết thúc transaction bằng `COMMIT`.
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT CURRENT_SETTING('transaction_isolation') AS muc_co_lap,
+       COUNT(DISTINCT o.id) AS so_don,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao';
+COMMIT;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Dùng GENERATE_SERIES (bài 5) để nạp, INSERT … SELECT để ghi kích thước sau mỗi bước, mỗi câu kết thúc bằng ; ở cuối dòng vì có VACUUM. Hàng bị xóa nằm ở đầu bảng, nên VACUUM không cắt được trang nào.">
+Bảng nhật ký chỉ cần giữ dữ liệu mới. Tạo bảng `nhat_ky (id INTEGER PRIMARY KEY, luot_xem INTEGER)` với 10000 hàng (`id` từ 1 tới 10000, `luot_xem` 0). Xóa 9000 hàng cũ nhất (`id` từ 1 tới 9000), chạy `VACUUM nhat_ky`, rồi thêm 5000 hàng mới (`id` từ 10001 tới 15000, `luot_xem` 0). Trả về bảng 2 cột `buoc`, `so_trang` (số trang = `PG_RELATION_SIZE('nhat_ky') / 8192`) gồm đúng 3 hàng với nhãn `'sau DELETE'`, `'sau VACUUM'`, `'sau INSERT'`, đo ngay sau bước tương ứng; không cần sắp xếp. Đoán con số ở hàng cuối trước khi chạy (đáp án ở dưới các bài tập).
+
+```sql
+CREATE TABLE nhat_ky (
+  id INTEGER PRIMARY KEY,
+  luot_xem INTEGER
+);
+INSERT INTO nhat_ky (id, luot_xem)
+SELECT i, 0
+FROM GENERATE_SERIES(1, 10000) AS i;
+CREATE TABLE kich_thuoc (
+  buoc TEXT,
+  so_trang BIGINT
+);
+DELETE FROM nhat_ky
+WHERE id <= 9000;
+INSERT INTO kich_thuoc (buoc, so_trang)
+SELECT 'sau DELETE',
+       PG_RELATION_SIZE('nhat_ky') / 8192;
+VACUUM nhat_ky;
+INSERT INTO kich_thuoc (buoc, so_trang)
+SELECT 'sau VACUUM',
+       PG_RELATION_SIZE('nhat_ky') / 8192;
+INSERT INTO nhat_ky (id, luot_xem)
+SELECT i, 0
+FROM GENERATE_SERIES(10001, 15000) AS i;
+INSERT INTO kich_thuoc (buoc, so_trang)
+SELECT 'sau INSERT',
+       PG_RELATION_SIZE('nhat_ky') / 8192;
+SELECT buoc, so_trang
+FROM kich_thuoc;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"-- Bánh pía sầu riêng vừa nhập về 2 hộp (giữ nguyên câu này).\nUPDATE products\nSET stock = 2\nWHERE id = 8;\n\n-- Một khách khác vừa mua 1 hộp Bánh đậu xanh (giữ nguyên câu này).\nUPDATE products\nSET stock = stock - 1\nWHERE id = 9;\n\n-- Ứng dụng đã đọc tồn kho từ trước đó (Bánh đậu xanh còn 150)\n-- rồi tự tính số mới cho đơn 20.\nUPDATE products\nSET stock = 148\nWHERE id = 9;\n"} hint="Lấy số lượng của từng món bằng truy vấn con tương quan trên order_items (như bài cơ bản 25), đặt cả phép trừ lẫn điều kiện 'còn đủ hàng' vào câu UPDATE. old/new ở bài 9.">
+Đơn 20 (chờ xác nhận) được duyệt. Hai câu đầu trong ô ghi nhận Bánh pía sầu riêng vừa nhập về 2 hộp và một khách khác vừa mua 1 hộp Bánh đậu xanh; giữ nguyên chúng. Câu thứ ba ghi một con số do ứng dụng tính từ lần đọc **trước** khi khách kia mua, nên làm mất lần bán đó. Viết lại câu thứ ba thành **một** câu `UPDATE` trên `products`: trừ tồn kho của mọi món trong đơn 20 theo số lượng trong `order_items`, với phép tính nằm trong câu lệnh, và **chỉ trừ món còn đủ hàng** (món không đủ thì giữ nguyên để nhân viên xử lý). Dùng `RETURNING` trả về 3 cột theo thứ tự: mã sản phẩm, tồn kho trước, tồn kho sau.
+
+```sql
+UPDATE products
+SET stock = 2
+WHERE id = 8;
+
+UPDATE products
+SET stock = stock - 1
+WHERE id = 9;
+
+UPDATE products
+SET stock = stock - (
+  SELECT oi.quantity
+  FROM order_items AS oi
+  WHERE oi.order_id = 20
+    AND oi.product_id = products.id
+)
+WHERE stock >= (
+  SELECT oi.quantity
+  FROM order_items AS oi
+  WHERE oi.order_id = 20
+    AND oi.product_id = products.id
+)
+RETURNING id,
+          old.stock AS ton_truoc,
+          new.stock AS ton_sau;
+```
+</Exercise>
+
+<details>
+<summary>Đáp án câu đoán ở bài tập 2: hàng `sau INSERT` ra bao nhiêu trang, và vì sao?</summary>
+
+45 trang, như lúc đầu. `VACUUM` không cắt được trang nào vì chỗ trống nằm ở đầu bảng (hàng còn sống nằm ở cuối), nhưng nó đánh dấu chỗ của 9000 hàng đã xóa là dùng lại được, và 5000 hàng mới lấp vào đó. Bỏ câu `VACUUM` đi thì bảng lên 67 trang: hàng mới phải nằm ở các trang mới thêm vào cuối.
+</details>
+
+MVCC cho người đọc và người ghi đi song song, nhưng hai người cùng ghi một hàng vẫn phải xếp hàng. Bài tiếp theo nói về khóa: khóa hàng ngay khi đọc bằng `SELECT … FOR UPDATE`, bỏ qua hàng đang bị khóa để chia việc, và deadlock (khóa chết) xảy ra thế nào.
