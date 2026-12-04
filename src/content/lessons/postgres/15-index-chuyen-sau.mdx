@@ -1,0 +1,374 @@
+---
+title: Các loại index
+description: Chọn đúng index cho từng câu hỏi trên PostgreSQL, gồm index nhiều cột và thứ tự cột, index một phần, index trên biểu thức, INCLUDE cho index-only scan, GIN cho mảng và JSONB, GiST cho khoảng thời gian, và BRIN cho bảng lớn ghi theo thời gian.
+order: 15
+---
+
+Hầu hết index (chỉ mục) bạn tạo trên các bảng (table) ở bài trước là loại mặc định: B-tree trên một cột (column). Nó trả lời tốt câu hỏi "tìm đúng giá trị này" hay "tìm trong khoảng này". Nhưng cửa hàng còn những câu hỏi khác: đánh giá nào có nhãn "hàng lỗi" (trong một mảng)? Đơn nào đang chờ xác nhận (một phần rất nhỏ của bảng)? Lượt xem trang nào trong ngày 1/2 (trên bảng ghi liên tục theo thời gian)? Mỗi câu hợp với một kiểu index khác.
+
+Bài này đi qua các lựa chọn đó, và với mỗi loại, bạn sẽ dùng `EXPLAIN` (bài 14) để xem kế hoạch thực thi (execution plan) của câu truy vấn (query) có dùng nó hay không. Các bài 6 và 7 đã hẹn index GIN cho mảng và JSONB; bài này thực hiện lời hẹn đó.
+
+Các ví dụ dùng dataset `shop` kèm hai phần dữ liệu lớn (`shop+shop-big-pg+index-big-pg`): bảng `orders_big` 200000 đơn của bài 14, bảng `reviews_big` 100000 đánh giá có cột mảng `tags` và cột JSONB `meta`, và bảng `visits` 200000 lượt xem trang ghi theo thời gian. Ô thực hành mất khoảng hai giây để nạp ở lần bấm Chạy đầu tiên. Các ô có `CREATE INDEX` hay `CREATE TABLE` không chạy lại được; bấm Khôi phục trước khi chạy lại.
+
+## Index nhiều cột và thứ tự cột
+
+Bài cơ bản 31 đã nói: trong index nhiều cột, cột so sánh bằng đặt trước cột so sánh khoảng. Lý do nằm ở cách B-tree sắp xếp: index trên `(customer_id, ordered_on)` sắp theo `customer_id` trước, cùng khách thì mới sắp theo ngày, giống danh bạ sắp theo họ rồi mới tới tên.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg+index-big-pg">
+```sql
+CREATE INDEX orders_big_cust_date_idx ON orders_big (customer_id, ordered_on);
+
+EXPLAIN
+SELECT id
+FROM orders_big
+WHERE customer_id = 4242
+  AND ordered_on >= DATE '2025-01-01';
+
+EXPLAIN
+SELECT id
+FROM orders_big
+WHERE ordered_on = DATE '2025-01-01';
+```
+</Playground>
+
+- Câu đầu dùng index (`Bitmap Index Scan on orders_big_cust_date_idx`), và `Index Cond` chứa **cả hai** điều kiện (condition): PostgreSQL đi thẳng tới phần của khách 4242, rồi trong phần đó tới các ngày từ 1/1/2025. Ước tính 3 đơn.
+- Câu thứ hai chỉ lọc theo ngày, và PostgreSQL quay về `Seq Scan` dù index có chứa `ordered_on`. Trong index, 193 đơn ngày 1/1/2025 nằm rải rác trong phần của 193 khách khác nhau, khắp index của 20000 khách, giống tìm mọi người tên "Lan" trong danh bạ sắp theo họ: phải lật cả cuốn.
+
+Quy tắc: index nhiều cột giúp tốt nhất các câu lọc theo **cột đầu**, hoặc cột đầu cùng các cột tiếp theo; câu chỉ lọc cột thứ hai thường cần index riêng có cột đó đứng đầu. Ngoại lệ: từ PostgreSQL 18, khi cột đầu chỉ có ít giá trị khác nhau, PostgreSQL có thể "nhảy" qua từng giá trị của cột đầu (skip scan). Với index `(status, ordered_on)` (`status` chỉ có 4 giá trị), câu chỉ lọc `ordered_on = DATE '2025-01-01'` vẫn dùng được index (`Index Scan using …`, `Index Cond: (ordered_on = …)`); còn `customer_id` có 20000 giá trị nên câu ở trên vẫn là `Seq Scan`.
+
+<Callout type="try">
+Bấm Khôi phục, thêm câu `CREATE INDEX orders_big_status_date_idx ON orders_big (status, ordered_on);` vào **ngay trước** câu `EXPLAIN` thứ hai (câu chỉ lọc ngày), rồi chạy. Kế hoạch thành `Index Scan using orders_big_status_date_idx` với `Index Cond: (ordered_on = '2025-01-01'::date)`: skip scan của PostgreSQL 18.
+</Callout>
+
+## Index một phần
+
+Trang quản trị cần liệt kê các đơn **chờ xác nhận** gần đây. Đơn chờ xác nhận chỉ chiếm 5% bảng, nhưng index thường trên `ordered_on` chứa cả 200000 đơn. **Index một phần** (partial index) chỉ chứa các hàng (row) thỏa một điều kiện `WHERE`:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg+index-big-pg">
+```sql
+CREATE INDEX orders_big_pending_idx ON orders_big (ordered_on)
+WHERE status = 'chờ xác nhận';
+
+CREATE INDEX orders_big_date_idx ON orders_big (ordered_on);
+
+SELECT PG_SIZE_PRETTY(PG_RELATION_SIZE('orders_big_pending_idx')) AS mot_phan,
+       PG_SIZE_PRETTY(PG_RELATION_SIZE('orders_big_date_idx')) AS ca_bang;
+
+DROP INDEX orders_big_date_idx;
+
+EXPLAIN
+SELECT id
+FROM orders_big
+WHERE status = 'chờ xác nhận'
+  AND ordered_on >= DATE '2025-10-01';
+
+EXPLAIN
+SELECT id
+FROM orders_big
+WHERE status = 'đã giao'
+  AND ordered_on >= DATE '2025-10-01';
+```
+</Playground>
+
+Bảng kết quả (result set) đầu so kích thước: `PG_RELATION_SIZE` trả về số byte của một bảng hay index, `PG_SIZE_PRETTY` đổi ra đơn vị dễ đọc. Sau đó `DROP INDEX` xóa index trên cả bảng: nếu còn nó, câu "đã giao" bên dưới sẽ dùng nó rồi lọc trạng thái, thay vì `Seq Scan`.
+
+- Index một phần chỉ 112 kB, index trên cả bảng 1400 kB, khoảng 12 lần. (Index ngày nhỏ hơn index khóa chính (primary key) 4408 kB vì chỉ có 1036 ngày khác nhau, và B-tree gộp các mục trùng.) Index nhỏ hơn thì nằm vừa bộ nhớ hơn, và mỗi lần thêm hay sửa một đơn **không** chờ xác nhận, PostgreSQL không phải cập nhật nó.
+- Câu lọc `status = 'chờ xác nhận'` dùng index một phần (`Bitmap Index Scan on orders_big_pending_idx`). Để ý `Index Cond` chỉ còn điều kiện ngày: index không cần tra theo trạng thái vì mọi mục của nó đều là đơn chờ xác nhận (`Recheck Cond` vẫn liệt kê đủ điều kiện của câu truy vấn).
+- Câu lọc `'đã giao'` không dùng được nó (index không chứa đơn đã giao), nên là `Seq Scan`.
+
+PostgreSQL chỉ dùng index một phần khi nó **chứng minh được** điều kiện của câu truy vấn nằm trong điều kiện của index. Viết `status = 'chờ xác nhận'` thì được; viết `status IN ('chờ xác nhận', 'đang giao')` hay `status <> 'đã giao'` thì không, vì các điều kiện đó còn gồm cả hàng ngoài index.
+
+## Index trên biểu thức
+
+Báo cáo theo năm lọc bằng `EXTRACT(YEAR FROM ordered_on) = 2023` (bài 5). Bài cơ bản 31 khuyên viết lại thành khoảng ngày (`ordered_on >= '2023-01-01' AND ordered_on < '2024-01-01'`) để dùng index thường; nhưng không phải lúc nào cũng viết lại được (câu do chương trình khác sinh ra, `LOWER(email)`, key JSONB). Index trên cột `ordered_on` không giúp câu `EXTRACT`: PostgreSQL phải tính `EXTRACT` cho từng hàng rồi mới so. **Index trên biểu thức** (expression index) lưu sẵn kết quả của biểu thức (expression) cho mọi hàng.
+
+Biểu thức không phải lời gọi hàm (như `visited_at::DATE`, `meta ->> 'spam'`) phải nằm trong **hai lớp ngoặc**; lời gọi hàm như `EXTRACT(…)`, `LOWER(email)` chỉ cần một lớp. Viết hai lớp luôn đúng, nên bài viết hai lớp cho mọi biểu thức:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg+index-big-pg">
+```sql
+CREATE INDEX orders_big_year_idx ON orders_big ((EXTRACT(YEAR FROM ordered_on)));
+
+EXPLAIN
+SELECT COUNT(*)
+FROM orders_big
+WHERE EXTRACT(YEAR FROM ordered_on) = 2023;
+
+EXPLAIN
+SELECT COUNT(*)
+FROM orders_big
+WHERE EXTRACT(MONTH FROM ordered_on) = 3;
+```
+</Playground>
+
+Câu lọc theo năm dùng index (`Index Cond: (EXTRACT(year FROM ordered_on) = '2023'::numeric)`). Câu lọc theo tháng thì không: index chỉ biết biểu thức `EXTRACT(YEAR …)`, và câu truy vấn phải viết **đúng** biểu thức đó thì index mới dùng được.
+
+Để ý ước tính `rows=1000` trong khi năm 2023 thật có khoảng 70000 đơn: index trên biểu thức chưa có thống kê riêng cho tới khi `ANALYZE` bảng (bài 14); sau `ANALYZE orders_big` kế hoạch vẫn dùng index, với ước tính đúng hơn.
+
+Ví dụ hay gặp hơn là tìm email không phân biệt hoa thường: `CREATE INDEX … ON customers ((LOWER(email)))` rồi `WHERE LOWER(email) = LOWER('Ha.Nguyen@example.com')`. Với JSONB, bài 7 đã hẹn so index GIN với index trên biểu thức `->>`; phần GIN bên dưới sẽ làm việc đó.
+
+## Index-only scan và INCLUDE
+
+Bài 14 đã gặp `Index Only Scan`: khi index chứa đủ mọi cột câu truy vấn cần, PostgreSQL **có thể** không phải đọc bảng (điều kiện ở phần dưới). Câu "tổng tiền các đơn của khách 4242" cần `customer_id` và `total`. Thêm `total` vào index bằng `INCLUDE`: cột đó được lưu kèm trong index nhưng không tham gia sắp xếp.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg+index-big-pg">
+```sql
+CREATE INDEX orders_big_cust_total_idx ON orders_big (customer_id) INCLUDE (total);
+
+VACUUM orders_big;
+
+EXPLAIN
+SELECT customer_id, total
+FROM orders_big
+WHERE customer_id = 4242;
+```
+</Playground>
+
+Kế hoạch là `Index Only Scan using orders_big_cust_total_idx`, chi phí 4.59 (so với 42.03 của Bitmap Heap Scan ở bài 14). Mọi thứ cần đều nằm trong index.
+
+Câu `VACUUM orders_big` cần thiết ở đây (không cần `ANALYZE`: thống kê của bảng đã có sẵn). Index không biết một hàng có còn "nhìn thấy được" với transaction (giao dịch) hiện tại hay không (bài 16 sẽ giải thích vì sao một hàng có thể có nhiều phiên bản). PostgreSQL ghi thông tin đó trong một bản đồ riêng của bảng (bản đồ hàng nhìn thấy được, visibility map), và `VACUUM` là lệnh cập nhật bản đồ này. Bảng vừa nạp xong chưa có bản đồ, nên dù có index đủ cột, PostgreSQL vẫn phải ghé bảng để kiểm tra từng hàng (như `Heap Fetches` ở bài 14), và với câu này nó chọn Bitmap Heap Scan. Trên server thật, autovacuum tự chạy `VACUUM` định kỳ.
+
+<Callout type="try">
+Bấm Khôi phục, xóa câu `VACUUM orders_big;` rồi chạy. Kế hoạch thành `Bitmap Heap Scan` với chi phí 42.16, dù index đã chứa đủ cột.
+</Callout>
+
+<Callout type="note">
+`VACUUM` không chạy được bên trong một transaction. Ô thực hành vốn gửi cả ô trong một transaction ngầm (bài 3); khi gặp `VACUUM`, nó tự chạy từng câu một. Viết mỗi câu trên dòng riêng, kết thúc bằng `;` ở cuối dòng, để ô tách được.
+</Callout>
+
+## GIN cho mảng và JSONB
+
+B-tree sắp xếp **cả giá trị** của ô, nên không tìm được "mảng có chứa phần tử X" (bài 6). **GIN** (Generalized Inverted Index) làm ngược lại: với **mỗi phần tử** (mỗi nhãn trong mảng; với JSONB là mỗi key và mỗi giá trị, nên GIN trả lời được cả `?`), nó ghi danh sách các hàng chứa phần tử đó, như mục lục cuối sách liệt kê các trang có một từ.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg+index-big-pg">
+```sql
+CREATE INDEX reviews_big_tags_idx ON reviews_big USING GIN (tags);
+CREATE INDEX reviews_big_meta_idx ON reviews_big USING GIN (meta);
+
+EXPLAIN
+SELECT id
+FROM reviews_big
+WHERE tags @> ARRAY['hàng lỗi'];
+
+EXPLAIN
+SELECT id
+FROM reviews_big
+WHERE 'hàng lỗi' = ANY(tags);
+
+EXPLAIN
+SELECT id
+FROM reviews_big
+WHERE meta @> '{"spam": true}';
+
+EXPLAIN
+SELECT id
+FROM reviews_big
+WHERE meta ->> 'spam' = 'true';
+
+CREATE INDEX reviews_big_spam_idx ON reviews_big ((meta ->> 'spam'));
+
+EXPLAIN
+SELECT id
+FROM reviews_big
+WHERE meta ->> 'spam' = 'true';
+```
+</Playground>
+
+`USING GIN` chọn loại index (mặc định là `USING BTREE`). Năm kế hoạch:
+
+- `tags @> ARRAY['hàng lỗi']`: dùng GIN (`Bitmap Index Scan on reviews_big_tags_idx`), ước tính 100 hàng trong 100000. Đúng như bài 6 đã nói.
+- `'hàng lỗi' = ANY(tags)`: cùng ý nghĩa nhưng là `Seq Scan`. GIN cho mảng chỉ phục vụ các toán tử `@>`, `<@` (nằm trong), `&&` (có phần tử chung), `=`; `= ANY` không nằm trong số đó.
+- `meta @> '{"spam": true}'`: dùng GIN trên JSONB.
+- `meta ->> 'spam' = 'true'`: cùng ý nhưng là `Seq Scan`. Như bài 7 đã nói, GIN mặc định cho JSONB phục vụ `@>` và `?`, không phục vụ `->>`.
+- Sau khi tạo index trên biểu thức `(meta ->> 'spam')`, câu `->>` dùng nó (`Bitmap Index Scan on reviews_big_spam_idx`). Hai cách đều được: GIN phục vụ mọi key cho `@>`, index biểu thức chỉ phục vụ đúng một key nhưng dùng được với `=`, `<`, `ORDER BY`.
+
+GIN có giá: mỗi hàng thêm vào phải cập nhật danh sách của **mọi** phần tử của nó, nên ghi chậm hơn B-tree. Hợp với dữ liệu đọc nhiều hơn ghi.
+
+## GiST cho khoảng và BRIN cho bảng theo thời gian
+
+**GiST** (Generalized Search Tree) phục vụ những câu hỏi mà thứ tự tuyến tính của B-tree không trả lời được: giao nhau, chứa, gần nhất, trên khoảng thời gian, tọa độ, hình học. Ví dụ, mỗi đợt khuyến mãi có một khoảng ngày, kiểu `DATERANGE` (khoảng ngày của PostgreSQL, viết `[đầu, cuối)`: gồm ngày đầu, không gồm ngày cuối). Câu hỏi "đợt nào trùng với 5–9/10/2025" (khoảng `DATERANGE('2025-10-05', '2025-10-10')`, cận phải 10/10 không tính) dùng toán tử `&&` (giao nhau). Ô dưới sinh 5000 đợt khuyến mãi 7 ngày, mỗi ngày bắt đầu một đợt từ năm 2020, rồi `ANALYZE` để PostgreSQL có thống kê cho bảng vừa tạo (bài 14):
+
+<Playground engine="postgres" dataset="shop+shop-big-pg+index-big-pg">
+```sql
+CREATE TABLE promotions (
+  id     INTEGER PRIMARY KEY,
+  name   TEXT NOT NULL,
+  period DATERANGE NOT NULL
+);
+
+INSERT INTO promotions (id, name, period)
+SELECT i,
+       'Đợt ' || i,
+       DATERANGE(DATE '2020-01-01' + i, DATE '2020-01-01' + i + 7)
+FROM GENERATE_SERIES(1, 5000) AS i;
+
+CREATE INDEX promotions_period_idx ON promotions USING GIST (period);
+
+ANALYZE promotions;
+
+SELECT COUNT(*) AS so_dot
+FROM promotions
+WHERE period && DATERANGE('2025-10-05', '2025-10-10');
+
+EXPLAIN
+SELECT id, name
+FROM promotions
+WHERE period && DATERANGE('2025-10-05', '2025-10-10');
+```
+</Playground>
+
+Có 11 đợt trùng với khoảng 5–9/10: các đợt bắt đầu từ 29/9 tới 9/10. Kế hoạch dùng GiST (`Bitmap Index Scan on promotions_period_idx`, `Index Cond: (period && …)`), không phải so từng đợt. GiST còn là nền cho tìm kiếm văn bản (bài 21) và ràng buộc (constraint) "không được trùng khoảng" (bài 23).
+
+**BRIN** (Block Range Index) rất khác: nó không ghi từng hàng, mà với mỗi nhóm trang liên tiếp của bảng (mặc định 128 trang), chỉ ghi giá trị **nhỏ nhất và lớn nhất**. Bảng `visits` được ghi theo thời gian, nên các trang liền nhau chứa các lượt xem liền nhau về thời gian:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg+index-big-pg">
+```sql
+CREATE INDEX visits_time_btree_idx ON visits (visited_at);
+CREATE INDEX visits_time_brin_idx ON visits USING BRIN (visited_at);
+
+SELECT PG_SIZE_PRETTY(PG_RELATION_SIZE('visits')) AS bang,
+       PG_SIZE_PRETTY(PG_RELATION_SIZE('visits_time_btree_idx')) AS btree,
+       PG_SIZE_PRETTY(PG_RELATION_SIZE('visits_time_brin_idx')) AS brin;
+
+DROP INDEX visits_time_btree_idx;
+
+EXPLAIN
+SELECT COUNT(*)
+FROM visits
+WHERE visited_at >= TIMESTAMP '2025-02-01'
+  AND visited_at < TIMESTAMP '2025-02-02';
+```
+</Playground>
+
+- Bảng `visits` 11 MB; index B-tree 4408 kB; index BRIN chỉ **24 kB**, nhỏ hơn B-tree khoảng 180 lần.
+- Câu `DROP INDEX` bỏ B-tree đi, vì còn B-tree thì PostgreSQL chọn nó (chi phí khoảng 121, so với khoảng 1700 của BRIN): BRIN đổi tốc độ lấy dung lượng nhỏ và ghi rẻ. Sau khi bỏ B-tree, câu đếm lượt xem ngày 1/2 dùng BRIN (`Bitmap Index Scan on visits_time_brin_idx`). PostgreSQL loại những nhóm trang có khoảng [nhỏ nhất, lớn nhất] không chạm ngày 1/2, rồi đọc các nhóm còn lại và lọc lại từng hàng (`Recheck Cond`). Để ý ước tính ở nút BRIN là 16667 hàng trong khi chỉ cần 2880: BRIN chỉ khoanh vùng theo nhóm trang, không chính xác tới từng hàng.
+
+BRIN chỉ có tác dụng khi thứ tự lưu trên đĩa **khớp** với giá trị cột. Cột `ordered_on` của `orders_big` thì khác: mã đơn liền nhau không đi theo ngày (hệ số tương quan giữa thứ tự lưu và ngày gần 0), nên mỗi nhóm 128 trang (khoảng 17000 đơn) đều trải đủ 1036 ngày (1/1/2023 → 1/11/2025), và BRIN trên cột đó vô dụng. Bảng nhật ký, lượt xem, dữ liệu cảm biến được thêm theo thời gian là chỗ BRIN hợp nhất.
+
+## Bên trong database
+
+Mỗi loại index là một cấu trúc dữ liệu riêng trên đĩa, với một bộ toán tử nó phục vụ được:
+
+| Loại | Cấu trúc | Phục vụ | Hợp với |
+|---|---|---|---|
+| B-tree | Cây đã sắp xếp | `=`, `<`, `>`, `BETWEEN`, `ORDER BY`, `LIKE 'abc%'` (xem dưới) | Hầu hết cột số, chữ, ngày |
+| GIN | Danh sách hàng cho mỗi phần tử | `@>`, `<@`, `&&`, `?` | Mảng, JSONB, tìm kiếm văn bản |
+| GiST | Cây các vùng bao nhau | `&&`, `@>`, khoảng cách | Khoảng, hình học, văn bản |
+| BRIN | Nhỏ nhất, lớn nhất mỗi nhóm trang | `=`, `<`, `>` (thô) | Bảng rất lớn ghi theo thứ tự |
+
+Về `LIKE 'Cà%'` mà bài cơ bản 31 đã hẹn: B-tree phục vụ được mẫu có phần đầu cố định khi collation là C (như ô thực hành; collation ở bài cơ bản 8). Trên server dùng collation theo ngôn ngữ (thường gặp), cần tạo index riêng cho việc này: `CREATE INDEX … ON products (name text_pattern_ops)`. Mẫu bắt đầu bằng `%` thì B-tree không giúp được; đó là việc của tìm kiếm văn bản (bài 21).
+
+Mỗi index tăng tốc một số câu đọc nhưng làm **mọi** câu ghi chậm hơn và tốn chỗ: thêm một đơn vào `orders_big` có 5 index là ghi 6 chỗ. Vì vậy, chỉ tạo index cho câu truy vấn thật sự chậm và chạy thường xuyên, và kiểm bằng `EXPLAIN` rằng nó được dùng.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Index trên biểu thức có hàm không cố định.** `CREATE INDEX … ((DATE_TRUNC('month', ordered_on)))` báo `functions in index expression must be marked IMMUTABLE`. `DATE_TRUNC` trên `DATE` đi qua `TIMESTAMPTZ`, kết quả phụ thuộc múi giờ của phiên (bài 5), nên PostgreSQL không cho lưu sẵn vào index: đổi `SET timezone` là giá trị đã lưu sai. Chỉ hàm luôn cho cùng kết quả với cùng đầu vào (như `EXTRACT(YEAR FROM ngày)`, `LOWER`) mới dùng được (bài 19 sẽ giải thích các mức `IMMUTABLE`, `STABLE`, `VOLATILE`).
+</Callout>
+
+<Playground engine="postgres" dataset="shop+shop-big-pg+index-big-pg" expect="error">
+```sql
+CREATE INDEX orders_big_month_idx ON orders_big ((DATE_TRUNC('month', ordered_on)));
+```
+</Playground>
+
+Viết `DATE_TRUNC('month', ordered_on::TIMESTAMP)` (ép sang `TIMESTAMP` không múi giờ) thì tạo được index, nhưng câu truy vấn cũng phải viết đúng biểu thức đó.
+
+<Callout type="warn">
+**Thứ tự cột sai trong index nhiều cột.** Index `(ordered_on, customer_id)` cho câu `WHERE customer_id = 4242 AND ordered_on >= …` kém hơn hẳn `(customer_id, ordered_on)`: cột đầu là cột khoảng, nên PostgreSQL phải duyệt phần index của mọi ngày từ đó trở đi (PostgreSQL 18 có thể dùng skip scan nhảy qua từng ngày, nhưng với câu ở đầu bài, `ordered_on >= DATE '2025-01-01'`, chi phí vẫn khoảng 723 so với 16). Đặt cột so sánh bằng trước, cột khoảng sau.
+</Callout>
+
+<Callout type="warn">
+**Viết điều kiện khác với index.** Index một phần `WHERE status = 'chờ xác nhận'` không dùng cho câu `WHERE status <> 'đã giao' AND …`; index trên `EXTRACT(YEAR …)` không dùng cho `ordered_on >= '2023-01-01' AND ordered_on < '2024-01-01'` (câu này cần index thường trên `ordered_on`). Sau khi tạo index, luôn `EXPLAIN` chính câu truy vấn bạn sẽ chạy.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Index một phần | Có (`WHERE`) | Có (`WHERE`) | Không có |
+| Index trên biểu thức | Có | Có | Có (8.0.13+, "functional index") |
+| `INCLUDE` | Có | Không có (thêm cột vào khóa) | Không có (InnoDB tự kèm khóa chính) |
+| GIN, GiST, BRIN | Có | Không có | Không có (có index `FULLTEXT`, `SPATIAL`, và multi-valued index cho mảng JSON) |
+
+## Tóm tắt
+
+- Index nhiều cột `(a, b)` sắp theo `a` rồi `b`: giúp câu lọc theo `a` (hoặc `a` và `b`); câu chỉ lọc `b` thường không được giúp (trừ skip scan của PostgreSQL 18 khi `a` có ít giá trị). Cột so sánh bằng đặt trước cột khoảng.
+- Index một phần `CREATE INDEX … WHERE điều_kiện` nhỏ và rẻ khi chỉ cần một phần nhỏ của bảng; câu truy vấn phải có đúng điều kiện đó.
+- Index trên biểu thức (hai lớp ngoặc `((biểu_thức))`, bắt buộc với biểu thức không phải lời gọi hàm) dùng cho câu viết đúng biểu thức đó; hàm phải cố định (`IMMUTABLE`).
+- `INCLUDE (cột)` kèm thêm cột vào index để có `Index Only Scan`; cần `VACUUM` cập nhật bản đồ hàng nhìn thấy được để Index Only Scan thật sự không phải ghé bảng (và để PostgreSQL chọn nó trong ví dụ của bài).
+- `USING GIN` cho mảng và JSONB (`@>`, `?`, không phục vụ `= ANY` hay `->>`); `USING GIST` cho khoảng (`DATERANGE`, `&&`); `USING BRIN` rất nhỏ cho bảng lớn mà thứ tự lưu khớp giá trị (theo thời gian).
+- Mỗi index làm chậm câu ghi và tốn chỗ: chỉ tạo khi cần, và kiểm bằng `EXPLAIN`.
+
+## Bài tập
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg+index-big-pg" hint="Index một phần: khóa là cột dùng để tra, điều kiện WHERE của index giữ đúng nhóm hàng cần.">
+Đội chăm sóc khách hàng mỗi sáng xem các đánh giá **1 sao** của từng sản phẩm, bằng câu `SELECT id FROM reviews_big WHERE stars = 1 AND product_id = 7;`. Họ không bao giờ tra theo sản phẩm với các mức sao khác. Tạo một index **một phần** tên **`reviews_big_one_star_idx`** trên `reviews_big`, khóa là `product_id`, chỉ chứa các đánh giá 1 sao (viết điều kiện dạng `stars = 1`). Rồi lấy kế hoạch của đúng câu trên (không chạy `ANALYZE`: chấm theo kế hoạch ngay sau khi tạo index).
+
+```sql
+CREATE INDEX reviews_big_one_star_idx ON reviews_big (product_id)
+WHERE stars = 1;
+
+EXPLAIN
+SELECT id
+FROM reviews_big
+WHERE stars = 1
+  AND product_id = 7;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg+index-big-pg" hint="Index trên biểu thức cần hai lớp ngoặc, và biểu thức phải giống hệt điều kiện trong câu truy vấn.">
+Một báo cáo có sẵn (không sửa được câu truy vấn) đếm lượt xem theo ngày bằng `SELECT COUNT(*) FROM visits WHERE visited_at::DATE = DATE '2025-02-01';`, và đang phải đọc cả bảng `visits`. Tạo index B-tree (loại mặc định) tên **`visits_day_idx`** trên **biểu thức** `visited_at::DATE` để câu đó dùng được index, rồi lấy kế hoạch của đúng câu trên (không chạy `ANALYZE`: chấm theo kế hoạch ngay sau khi tạo index).
+
+```sql
+CREATE INDEX visits_day_idx ON visits ((visited_at::DATE));
+
+EXPLAIN
+SELECT COUNT(*)
+FROM visits
+WHERE visited_at::DATE = DATE '2025-02-01';
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg+index-big-pg" starter={"CREATE INDEX reviews_big_meta_idx ON reviews_big USING GIN (meta);\n\nEXPLAIN\nSELECT id\nFROM reviews_big\nWHERE meta ->> 'spam' IS NOT NULL;\n"} hint="GIN trên JSONB phục vụ @> và một toán tử kiểm tra có key hay không (bài 7).">
+Bộ phận kiểm duyệt cần các đánh giá có key `spam` trong `meta` (giá trị là gì cũng được). Câu lệnh (statement) có sẵn đã tạo index GIN trên `meta` nhưng kế hoạch là `Seq Scan`. Giữ nguyên index, viết lại **điều kiện** bằng toán tử kiểm tra key của bài 7 (dạng `meta … 'spam'`) để kế hoạch dùng index; kết quả là kế hoạch do `EXPLAIN` trả về (vẫn lấy cột `id`; không chạy `ANALYZE`).
+
+```sql
+CREATE INDEX reviews_big_meta_idx ON reviews_big USING GIN (meta);
+
+EXPLAIN
+SELECT id
+FROM reviews_big
+WHERE meta ? 'spam';
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg+index-big-pg" hint="Index phải chứa cả cột stars mà không đổi khóa. Bảng vừa nạp còn thiếu gì để PostgreSQL tin index? Không cần ANALYZE.">
+Trang sản phẩm cần số sao của mọi đánh giá cho một sản phẩm: `SELECT product_id, stars FROM reviews_big WHERE product_id = 7;`. Câu này chạy rất thường xuyên, nên cửa hàng muốn PostgreSQL trả kết quả **chỉ từ index**, không phải đọc bảng. Tạo index tên **`reviews_big_product_idx`** (khóa chỉ gồm `product_id`; `stars` không được nằm trong khóa) và làm những gì cần thiết để kế hoạch của câu đó là `Index Only Scan` (chỉ dùng `VACUUM`, không chạy `ANALYZE`: thống kê đã có sẵn); kết quả là kế hoạch do `EXPLAIN` trả về.
+
+```sql
+CREATE INDEX reviews_big_product_idx ON reviews_big (product_id) INCLUDE (stars);
+
+VACUUM reviews_big;
+
+EXPLAIN
+SELECT product_id, stars
+FROM reviews_big
+WHERE product_id = 7;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg+index-big-pg" hint="Cột so sánh bằng hay cột so sánh khoảng nên đứng trước?">
+Trang quản lý chất lượng hay chạy câu `SELECT id FROM reviews_big WHERE product_id = 7 AND stars <= 2;` (đánh giá thấp của một sản phẩm). Tạo **một** index B-tree hai cột tên **`reviews_big_prod_stars_idx`** trên `product_id` và `stars`, tự chọn thứ tự cột theo quy tắc của bài, rồi lấy kế hoạch của đúng câu trên (không chạy `ANALYZE`).
+
+```sql
+CREATE INDEX reviews_big_prod_stars_idx ON reviews_big (product_id, stars);
+
+EXPLAIN
+SELECT id
+FROM reviews_big
+WHERE product_id = 7
+  AND stars <= 2;
+```
+</Exercise>
+
+Index giúp đọc nhanh, nhưng bạn đã nghe nhiều lần về "phiên bản của hàng", "ảnh chụp dữ liệu" và `VACUUM`. Bài tiếp theo giải thích cơ chế đứng sau tất cả: MVCC, cách PostgreSQL cho nhiều người đọc ghi cùng lúc, và các mức cô lập của transaction.

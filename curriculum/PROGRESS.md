@@ -2,7 +2,7 @@
 
 > File này do `npm run validate` tự sinh từ `syllabus.json`. Đừng sửa tay.
 
-**Bài cần làm tiếp theo:** `postgres/06-array` (Mảng (ARRAY)), trạng thái: Chưa viết
+**Bài cần làm tiếp theo:** `postgres/15-index-chuyen-sau` (Các loại index), trạng thái: Đang viết
 
 ## SQL từ con số 0: 33/33 bài xong
 
@@ -42,7 +42,7 @@
 | 32 | Vận hành | View | Xong |
 | 33 | Tổng kết | Dự án: báo cáo bán hàng | Xong |
 
-## PostgreSQL chuyên sâu: 5/25 bài xong
+## PostgreSQL chuyên sâu: 14/25 bài xong
 
 | # | Module | Bài | Trạng thái |
 |---|---|---|---|
@@ -51,16 +51,16 @@
 | 3 | Nền tảng | Sinh khóa: IDENTITY, SEQUENCE, UUID | Xong |
 | 4 | Nền tảng | Schema và search_path | Xong |
 | 5 | Kiểu dữ liệu mạnh | Ngày giờ và múi giờ | Xong |
-| 6 | Kiểu dữ liệu mạnh | Mảng (ARRAY) | Chưa viết |
-| 7 | Kiểu dữ liệu mạnh | JSONB cơ bản | Chưa viết |
-| 8 | Kiểu dữ liệu mạnh | JSONB nâng cao | Chưa viết |
-| 9 | Ghi dữ liệu | UPSERT và RETURNING | Chưa viết |
-| 10 | Truy vấn nâng cao | CTE ghi dữ liệu và MATERIALIZED | Chưa viết |
-| 11 | Truy vấn nâng cao | CTE đệ quy | Chưa viết |
-| 12 | Truy vấn nâng cao | Window function chuyên sâu | Chưa viết |
-| 13 | Truy vấn nâng cao | LATERAL và top-N mỗi nhóm | Chưa viết |
-| 14 | Hiệu năng | Đọc kế hoạch thực thi với EXPLAIN | Chưa viết |
-| 15 | Hiệu năng | Các loại index | Chưa viết |
+| 6 | Kiểu dữ liệu mạnh | Mảng (ARRAY) | Xong |
+| 7 | Kiểu dữ liệu mạnh | JSONB cơ bản | Xong |
+| 8 | Kiểu dữ liệu mạnh | JSONB nâng cao | Xong |
+| 9 | Ghi dữ liệu | UPSERT và RETURNING | Xong |
+| 10 | Truy vấn nâng cao | CTE ghi dữ liệu và MATERIALIZED | Xong |
+| 11 | Truy vấn nâng cao | CTE đệ quy | Xong |
+| 12 | Truy vấn nâng cao | Window function chuyên sâu | Xong |
+| 13 | Truy vấn nâng cao | LATERAL và top-N mỗi nhóm | Xong |
+| 14 | Hiệu năng | Đọc kế hoạch thực thi với EXPLAIN | Xong |
+| 15 | Hiệu năng | Các loại index | Đang viết |
 | 16 | Đồng thời | MVCC và mức cô lập | Chưa viết |
 | 17 | Đồng thời | Khóa và deadlock | Chưa viết |
 | 18 | Đối tượng trong database | View và materialized view | Chưa viết |

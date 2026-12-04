@@ -1,0 +1,378 @@
+---
+title: CTE ghi dữ liệu và MATERIALIZED
+description: Đặt INSERT, UPDATE, DELETE … RETURNING vào CTE để thay đổi nhiều bảng trong một câu lệnh, hiểu vì sao các phần của câu lệnh cùng nhìn một ảnh chụp dữ liệu, và điều khiển việc PostgreSQL gộp hay tính riêng CTE bằng MATERIALIZED.
+order: 10
+---
+
+Cửa hàng muốn dọn các đơn đã hủy: chép chúng sang bảng (table) lưu trữ, xóa các món của chúng trong `order_items`, rồi xóa chính các đơn. Theo lộ trình cơ bản, đó là ba câu lệnh (statement) riêng, phải bọc trong transaction (giao dịch) để không dừng giữa chừng, và câu thứ hai, thứ ba phải lặp lại điều kiện (condition) "đơn đã hủy" của câu đầu.
+
+Bài trước, `RETURNING` cho câu lệnh ghi trả về các hàng (row) nó vừa ghi. PostgreSQL cho phép đặt câu ghi đó vào một CTE (common table expression, bài cơ bản 22), rồi dùng các hàng nó trả về ở phần còn lại của câu lệnh. Bài này dạy cách làm việc đó, cái bẫy "ảnh chụp dữ liệu" (snapshot) đi kèm, và phần thứ hai của câu chuyện CTE mà bài cơ bản 22 mới nhắc qua: khi nào PostgreSQL **gộp** CTE vào câu truy vấn (query) chính, khi nào tính nó **riêng**, và từ khóa (keyword) `MATERIALIZED` để tự quyết định.
+
+## CTE chứa câu lệnh ghi
+
+Một CTE ngoài `SELECT` có thể là `INSERT`, `UPDATE` hoặc `DELETE`. Kèm `RETURNING`, CTE đó trở thành một bảng tạm chứa các hàng vừa ghi, và câu chính đọc được nó như mọi CTE khác:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE orders_archive (
+  id          INTEGER PRIMARY KEY,
+  customer_id INTEGER,
+  ordered_on  DATE,
+  status      TEXT,
+  shipped_on  DATE
+);
+
+WITH xoa_mon AS (
+  DELETE FROM order_items
+  WHERE order_id IN (SELECT id FROM orders WHERE status = 'đã hủy')
+),
+xoa_don AS (
+  DELETE FROM orders
+  WHERE status = 'đã hủy'
+  RETURNING id,
+            customer_id,
+            ordered_on,
+            status,
+            shipped_on
+)
+INSERT INTO orders_archive (id, customer_id, ordered_on, status, shipped_on)
+SELECT id,
+       customer_id,
+       ordered_on,
+       status,
+       shipped_on
+FROM xoa_don
+RETURNING id,
+          customer_id,
+          status;
+
+SELECT COUNT(*) AS so_don_con_lai
+FROM orders;
+```
+</Playground>
+
+Bảng đầu là `RETURNING` của câu `INSERT` chính: 2 đơn đã hủy (mã 4 của khách 3 và mã 12 của khách 4) đã nằm trong `orders_archive`. Bảng thứ hai cho thấy `orders` còn 18 đơn (trước đó 20). Một câu lệnh đã làm cả ba việc:
+
+- `xoa_mon` xóa các món của đơn đã hủy. Nó không có `RETURNING` và câu chính không nhắc tới nó, nhưng **vẫn chạy**: CTE chứa câu ghi luôn được thực hiện đúng một lần, đến hết, dù có ai đọc nó hay không.
+- `xoa_don` xóa hai đơn và trả về đủ các cột (column) của chúng.
+- Câu chính chép đúng những hàng `xoa_don` trả về sang bảng lưu trữ. Không phải lặp lại điều kiện "đã hủy", và không thể có đơn nào bị xóa mà không được chép.
+
+Cả câu là **một** câu lệnh, nên lỗi ở bất kỳ phần nào hủy cả câu. Khóa ngoại (foreign key) từ `order_items` tới `orders` được kiểm ở cuối câu lệnh, khi các món đã bị xóa cùng lúc, nên việc xóa đơn không bị chặn. Chạy lại ô này sẽ báo bảng `orders_archive` đã tồn tại; bấm Khôi phục trước.
+
+Một tình huống khác: chốt giỏ hàng thành đơn. Đơn mới phải có trước, các món lấy mã đơn đó, rồi giỏ được dọn:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE cart_items (
+  customer_id INTEGER,
+  product_id  INTEGER,
+  quantity    INTEGER,
+  PRIMARY KEY (customer_id, product_id)
+);
+
+INSERT INTO cart_items (customer_id, product_id, quantity)
+VALUES (1, 2, 2),
+       (1, 9, 3),
+       (2, 4, 1);
+
+WITH don AS (
+  INSERT INTO orders (id, customer_id, ordered_on, status)
+  VALUES (21, 1, '2025-11-20', 'chờ xác nhận')
+  RETURNING id
+),
+xoa_gio AS (
+  DELETE FROM cart_items
+  WHERE customer_id = 1
+)
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+SELECT don.id,
+       c.product_id,
+       c.quantity,
+       p.price
+FROM don
+CROSS JOIN cart_items AS c
+INNER JOIN products AS p
+  ON p.id = c.product_id
+WHERE c.customer_id = 1
+RETURNING order_id,
+          product_id,
+          quantity,
+          unit_price;
+
+SELECT customer_id, product_id
+FROM cart_items;
+```
+</Playground>
+
+Đơn 21 của chị Hà có 2 món: 2 gói Robusta giá 120000 và 3 hộp Bánh đậu xanh giá 55000, giá lấy từ giá hiện tại trong `products`. `don` chỉ có một hàng (mã đơn mới), nên `CROSS JOIN` gắn mã đó vào từng món của giỏ. Bảng cuối cho thấy giỏ chỉ còn món của anh Khoa (khách 2): `xoa_gio` đã dọn giỏ của chị Hà. Chạy lại ô này sẽ báo bảng `cart_items` đã tồn tại; bấm Khôi phục trước.
+
+Để ý: câu chính vẫn đọc được 2 món của chị Hà trong `cart_items`, dù `xoa_gio` xóa chúng **trong cùng câu lệnh**. Phần tiếp theo giải thích vì sao.
+
+## Mọi phần cùng nhìn một ảnh chụp dữ liệu
+
+Mọi phần của một câu lệnh, cả các CTE lẫn câu chính, cùng đọc dữ liệu như nó đang có **lúc câu lệnh bắt đầu**. Thay đổi của một CTE không hiện ra khi phần khác đọc thẳng bảng; cách duy nhất để thấy chúng là đọc kết quả (result set) `RETURNING` của CTE đó.
+
+<Playground engine="postgres">
+```sql
+WITH tang_gia AS (
+  UPDATE products
+  SET price = price + 1000
+  WHERE id = 1
+  RETURNING id, price
+)
+SELECT (SELECT price FROM products WHERE id = 1) AS doc_tu_bang,
+       (SELECT price FROM tang_gia) AS doc_tu_cte;
+
+SELECT price
+FROM products
+WHERE id = 1;
+```
+</Playground>
+
+Trong cùng câu lệnh, đọc từ bảng `products` vẫn ra giá cũ 45000; đọc từ `tang_gia` ra giá mới 46000. Câu `SELECT` sau, là một câu lệnh khác, mới thấy giá đã thành 46000 (chạy lại ô này sẽ tăng giá thêm lần nữa; bấm Khôi phục trước). Đó cũng là lý do `xoa_gio` ở ô trước không làm câu chính mất các món: cả hai cùng nhìn giỏ hàng như lúc câu lệnh bắt đầu.
+
+Đọc `RETURNING` qua CTE còn có lợi thứ hai: sắp xếp được kết quả của câu ghi. `RETURNING` không có `ORDER BY` (bài 9), nhưng bọc câu ghi trong CTE rồi `SELECT … FROM cte ORDER BY …` ở câu chính thì được.
+
+Ảnh chụp chung còn kéo theo một điều cần cẩn thận: thứ tự giữa các CTE ghi là không xác định, và chúng không thấy thay đổi của nhau. Vì vậy hai CTE không được sửa **cùng một hàng**: chỉ một thay đổi được giữ, và không có cách chắc chắn biết là cái nào. Mỗi hàng chỉ nên do một phần của câu lệnh sửa.
+
+## Gộp hay tính riêng: MATERIALIZED
+
+Bài cơ bản 22 đã nói database tự chọn **gộp** CTE vào câu chính hay **tính riêng** rồi lưu tạm kết quả. Trên PostgreSQL (từ bản 12), quy tắc là:
+
+- CTE chỉ có `SELECT`, được nhắc tới **một lần**, không chứa hàm cho kết quả thay đổi mỗi lần gọi (như `CLOCK_TIMESTAMP()` ở bài 5, hay `RANDOM()`): được **gộp**. PostgreSQL coi nó như một truy vấn con (subquery), và có thể đẩy điều kiện của câu chính vào bên trong.
+- CTE được nhắc tới từ **hai lần** trở lên, CTE chứa câu ghi, hoặc CTE được viết kèm `AS MATERIALIZED`: được **tính riêng** một lần, không nhận điều kiện lọc của câu chính, rồi các nơi dùng đọc lại kết quả đó.
+- `AS NOT MATERIALIZED` yêu cầu gộp, kể cả khi CTE được nhắc tới nhiều lần (trừ CTE chứa câu ghi hoặc hàm như `CLOCK_TIMESTAMP()`, `RANDOM()`: luôn tính riêng).
+
+Thường bạn không thấy khác biệt nào ngoài tốc độ. Nhưng có trường hợp thấy rõ: khi một biểu thức (expression) trong CTE báo lỗi ở những hàng mà câu chính lọc bỏ. Cửa hàng muốn biết lượng đã đặt (tính mọi trạng thái đơn) bằng bao nhiêu phần trăm tồn kho hiện tại (số đã đặt nhân 100 chia tồn kho), chỉ với những sản phẩm còn hàng:
+
+<Playground engine="postgres">
+```sql
+WITH ty_le_ban AS (
+  SELECT p.id,
+         p.name,
+         p.stock,
+         COALESCE(SUM(oi.quantity), 0) AS da_ban,
+         COALESCE(SUM(oi.quantity), 0) * 100 / p.stock AS phan_tram
+  FROM products AS p
+  LEFT JOIN order_items AS oi
+    ON oi.product_id = p.id
+  GROUP BY p.id, p.name, p.stock
+)
+SELECT id,
+       name,
+       stock,
+       da_ban,
+       phan_tram
+FROM ty_le_ban
+WHERE stock > 0
+ORDER BY phan_tram DESC, id;
+```
+</Playground>
+
+Kết quả có 10 sản phẩm. Trà sen Tây Hồ đứng đầu: tồn 8, đã đặt 2, bằng 25% tồn kho. Trà shan tuyết chưa ai đặt nên là 0. Bình giữ nhiệt và Bánh pía (tồn kho 0) không có mặt.
+
+Nhưng nhìn kỹ: với hai sản phẩm hết hàng, `phan_tram` là một số chia cho 0. Câu lệnh không lỗi vì CTE chỉ được nhắc tới một lần nên được **gộp**: điều kiện `stock > 0` của câu chính được đẩy vào trong, loại hai sản phẩm đó **trước khi** phép chia được tính. Bắt PostgreSQL tính riêng CTE thì khác:
+
+<Playground engine="postgres" expect="error">
+```sql
+WITH ty_le_ban AS MATERIALIZED (
+  SELECT p.id,
+         p.stock,
+         COALESCE(SUM(oi.quantity), 0) * 100 / p.stock AS phan_tram
+  FROM products AS p
+  LEFT JOIN order_items AS oi
+    ON oi.product_id = p.id
+  GROUP BY p.id, p.stock
+)
+SELECT id, phan_tram
+FROM ty_le_ban
+WHERE stock > 0;
+```
+</Playground>
+
+Câu lệnh báo `division by zero`. Với `MATERIALIZED`, PostgreSQL tính CTE cho **mọi** sản phẩm rồi mới lọc, nên gặp phép chia cho tồn kho 0 (Bình giữ nhiệt, Bánh pía). Điều tương tự xảy ra nếu bỏ `MATERIALIZED` nhưng nhắc `ty_le_ban` hai lần (ví dụ nối nó với chính nó): CTE tự chuyển sang tính riêng.
+
+Bài học ở đây không phải "đừng dùng MATERIALIZED", mà là: đừng để tính đúng sai của câu lệnh phụ thuộc vào việc PostgreSQL gộp hay không. Viết biểu thức an toàn với mọi hàng. Hàm `NULLIF(a, b)` trả về NULL khi `a` bằng `b`, ngược lại trả về `a`; chia cho `NULLIF(p.stock, 0)` cho NULL (chia cho NULL ra NULL) thay vì lỗi khi tồn kho bằng 0.
+
+Vậy khi nào tự chọn?
+
+- **`MATERIALIZED`** khi CTE tốn công tính mà kết quả nhỏ, và bạn muốn chắc nó chỉ được tính một lần; hoặc khi muốn ngăn PostgreSQL trộn CTE vào câu chính theo cách cho kế hoạch thực thi (execution plan) tệ hơn.
+- **`NOT MATERIALIZED`** khi CTE được dùng hai lần, mỗi lần với một điều kiện lọc hẹp (ví dụ theo mã khách) trên bảng lớn: gộp vào thì mỗi lần dùng được index (chỉ mục), tính riêng thì phải đọc cả bảng rồi lưu tạm.
+
+Bài 14 sẽ dùng `EXPLAIN` để xem kế hoạch thực thi và thấy tận mắt sự khác nhau này.
+
+## Bên trong database
+
+Khi chạy một câu lệnh có CTE ghi, PostgreSQL:
+
+1. Lấy một **ảnh chụp** dữ liệu lúc câu lệnh bắt đầu. Mọi lần đọc bảng trong câu lệnh đều đọc theo ảnh chụp này.
+2. Chạy các CTE ghi và câu chính **đan xen**, theo thứ tự PostgreSQL tự chọn: CTE được câu chính đọc thì chạy khi câu chính cần hàng của nó; CTE không ai đọc được chạy nốt trước khi câu lệnh kết thúc. Mọi CTE ghi đều chạy tới hết. Thứ tự không làm đổi kết quả, miễn là không có hai phần cùng sửa một hàng (xem phần trên), vì mọi phần đọc cùng một ảnh chụp: hàng mới, hàng đã sửa được ghi thành phiên bản mới thuộc về "sau ảnh chụp", và chỉ hiện ra qua `RETURNING`.
+3. Ràng buộc (constraint) `CHECK`, `NOT NULL`, `UNIQUE` được kiểm ngay khi từng hàng được ghi. Khóa ngoại được kiểm ở cuối câu lệnh, trên trạng thái cuối cùng.
+
+Cơ chế ảnh chụp và phiên bản hàng này là nền tảng của cách PostgreSQL cho nhiều người đọc ghi cùng lúc; bài 16 sẽ giải thích nó đầy đủ.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Đọc lại bảng thay vì đọc CTE.** `WITH tang AS (UPDATE products … RETURNING id) SELECT price FROM products WHERE id IN (SELECT id FROM tang)` trả về **giá cũ**: câu chính đọc bảng theo ảnh chụp lúc câu lệnh bắt đầu. Muốn thấy giá trị mới, đưa cột vào `RETURNING` và đọc từ CTE, hoặc `SELECT` bằng một câu lệnh riêng sau đó.
+</Callout>
+
+<Callout type="warn">
+**Hai CTE cùng sửa một hàng.** Một CTE tăng giá sản phẩm 1, một CTE khác đặt giá sản phẩm 1 bằng giá khuyến mãi: câu lệnh không báo lỗi, nhưng chỉ một thay đổi được giữ và không có thứ tự chắc chắn. Gộp các thay đổi của cùng một hàng vào một câu `UPDATE`.
+</Callout>
+
+<Callout type="warn">
+**Câu lệnh chỉ chạy được nhờ CTE được gộp.** Như ví dụ chia cho 0 ở trên: thêm một lần nhắc tới CTE, hay một phiên bản PostgreSQL khác chọn cách tính khác, là câu lệnh đang chạy bỗng báo lỗi. Dùng `NULLIF` hoặc `CASE` để biểu thức đúng với mọi hàng.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| CTE chứa `INSERT`/`UPDATE`/`DELETE` | Có, kèm `RETURNING` | Không: CTE chỉ chứa `SELECT` (câu chính thì được là câu ghi) | Không: CTE chỉ chứa `SELECT` (câu chính được là `UPDATE`, `DELETE`) |
+| `MATERIALIZED` / `NOT MATERIALIZED` | Có (từ 12) | Có (từ 3.35) | Không có từ khóa này, tối ưu bằng thiết lập của optimizer |
+| CTE nhắc một lần | Gộp | Thường gộp | Thường gộp |
+
+Trên SQLite và MySQL, dọn đơn đã hủy như ô đầu bài vẫn cần nhiều câu lệnh trong một transaction.
+
+## Tóm tắt
+
+- CTE có thể là `INSERT`, `UPDATE`, `DELETE`; kèm `RETURNING`, các phần sau đọc được những hàng nó vừa ghi. Nhờ vậy nhiều thay đổi liên quan (chép rồi xóa, tạo đơn rồi thêm món) nằm trong một câu lệnh.
+- CTE ghi luôn chạy đúng một lần tới hết, kể cả khi không ai đọc nó. Khóa ngoại được kiểm ở cuối câu lệnh.
+- Mọi phần của câu lệnh đọc bảng theo cùng một ảnh chụp lúc bắt đầu: thay đổi của CTE chỉ thấy được qua `RETURNING`. Không để hai CTE sửa cùng một hàng.
+- PostgreSQL gộp CTE chỉ có `SELECT` và được nhắc một lần; nhắc từ hai lần, có câu ghi, hoặc `AS MATERIALIZED` thì tính riêng đủ mọi hàng; `AS NOT MATERIALIZED` yêu cầu gộp.
+- Đừng để câu lệnh đúng hay lỗi tùy vào cách tính CTE: dùng `NULLIF(mẫu_số, 0)` cho phép chia.
+
+## Bài tập
+
+<Exercise engine="postgres" starter={"WITH tang AS (\n  UPDATE products\n  SET price = price * 110 / 100\n  WHERE category = 'Bánh'\n  RETURNING id\n)\nSELECT id,\n       name,\n       price\nFROM products\nWHERE id IN (SELECT id FROM tang)\nORDER BY id;\n"} hint="Câu chính đọc bảng theo ảnh chụp lúc bắt đầu. Lấy giá mới từ RETURNING của CTE.">
+Câu lệnh có sẵn tăng giá bánh 10% và muốn hiện **giá mới**, nhưng lại hiện giá cũ. Sửa (vẫn trong **một** câu lệnh) để lấy 3 cột: mã sản phẩm, tên, giá mới của các sản phẩm vừa tăng giá; sắp theo mã sản phẩm.
+
+```sql
+WITH tang AS (
+  UPDATE products
+  SET price = price * 110 / 100
+  WHERE category = 'Bánh'
+  RETURNING id, name, price
+)
+SELECT id,
+       name,
+       price
+FROM tang
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"WITH ty_le_ban AS MATERIALIZED (\n  SELECT p.id,\n         COALESCE(SUM(oi.quantity), 0) * 100 / p.stock AS phan_tram\n  FROM products AS p\n  LEFT JOIN order_items AS oi\n    ON oi.product_id = p.id\n  GROUP BY p.id, p.stock\n)\nSELECT id, phan_tram\nFROM ty_le_ban\nORDER BY id;\n"} hint="NULLIF(x, 0) trả về NULL khi x bằng 0, và chia cho NULL ra NULL.">
+Câu lệnh có sẵn tính "lượng đã đặt (mọi trạng thái đơn) bằng bao nhiêu phần trăm tồn kho" cho **mọi** sản phẩm nhưng báo `division by zero`. Sửa phép chia (giữ `MATERIALIZED`) để sản phẩm có tồn kho 0 có giá trị NULL. Lấy 2 cột: mã sản phẩm, phần trăm (số nguyên); sắp theo mã sản phẩm.
+
+```sql
+WITH ty_le_ban AS MATERIALIZED (
+  SELECT p.id,
+         COALESCE(SUM(oi.quantity), 0) * 100 / NULLIF(p.stock, 0) AS phan_tram
+  FROM products AS p
+  LEFT JOIN order_items AS oi
+    ON oi.product_id = p.id
+  GROUP BY p.id, p.stock
+)
+SELECT id, phan_tram
+FROM ty_le_ban
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="CTE xóa món cần RETURNING để đếm được; câu chính xóa đơn và đếm số hàng của CTE bằng một truy vấn con.">
+Khách hủy đơn **18** (đang chờ xác nhận) và yêu cầu xóa hẳn. Viết **một** câu lệnh xóa đơn 18 cùng mọi món của nó, và trả về 4 cột: mã đơn, mã khách, trạng thái của đơn vừa xóa, và số hàng đã bị xóa khỏi `order_items`.
+
+```sql
+WITH xoa_mon AS (
+  DELETE FROM order_items
+  WHERE order_id = 18
+  RETURNING product_id
+)
+DELETE FROM orders
+WHERE id = 18
+RETURNING id,
+          customer_id,
+          status,
+          (SELECT COUNT(*) FROM xoa_mon) AS so_mon;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="CTE UPDATE … RETURNING id, old.price, new.price; câu chính INSERT INTO price_log … SELECT từ CTE. Sau đó một câu SELECT riêng.">
+Cửa hàng muốn ghi lại mọi lần đổi giá. Tạo bảng `price_log` gồm 3 cột số nguyên `product_id`, `old_price`, `new_price`. Rồi viết **một** câu lệnh giảm giá 10000 đồng cho mọi sản phẩm danh mục **Dụng cụ** có giá **trên 100000**, đồng thời ghi mỗi thay đổi vào `price_log`. Cuối cùng lấy 4 cột cho mỗi hàng của `price_log`: mã sản phẩm, giá cũ, giá mới (theo `price_log`), và giá hiện tại trong `products`; sắp theo mã sản phẩm.
+
+```sql
+CREATE TABLE price_log (
+  product_id INTEGER,
+  old_price  INTEGER,
+  new_price  INTEGER
+);
+
+WITH doi_gia AS (
+  UPDATE products
+  SET price = price - 10000
+  WHERE category = 'Dụng cụ'
+    AND price > 100000
+  RETURNING id,
+            old.price AS gia_cu,
+            new.price AS gia_moi
+)
+INSERT INTO price_log (product_id, old_price, new_price)
+SELECT id,
+       gia_cu,
+       gia_moi
+FROM doi_gia;
+
+SELECT l.product_id,
+       l.old_price,
+       l.new_price,
+       p.price AS gia_hien_tai
+FROM price_log AS l
+INNER JOIN products AS p
+  ON p.id = l.product_id
+ORDER BY l.product_id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="CTE INSERT INTO orders … RETURNING id; câu chính INSERT INTO order_items … SELECT với CROSS JOIN CTE, lấy món của đơn 1 và giá từ products.">
+Chị Nguyễn Thu Hà muốn **đặt lại** đơn 1 với giá hiện tại. Viết **một** câu lệnh tạo đơn **22** cho cùng khách của đơn 1, ngày đặt 2025-11-20, trạng thái `'chờ xác nhận'`, và thêm vào đơn 22 mọi món của đơn 1 với cùng số lượng và đơn giá bằng **giá hiện tại** của sản phẩm. Sau đó lấy 7 cột cho các món của đơn 22: mã đơn, mã khách, ngày đặt, trạng thái (của đơn), mã sản phẩm, số lượng, đơn giá; sắp theo mã sản phẩm.
+
+```sql
+WITH don_moi AS (
+  INSERT INTO orders (id, customer_id, ordered_on, status)
+  SELECT 22,
+         customer_id,
+         '2025-11-20',
+         'chờ xác nhận'
+  FROM orders
+  WHERE id = 1
+  RETURNING id
+)
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+SELECT d.id,
+       oi.product_id,
+       oi.quantity,
+       p.price
+FROM don_moi AS d
+CROSS JOIN order_items AS oi
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE oi.order_id = 1;
+
+SELECT o.id,
+       o.customer_id,
+       o.ordered_on,
+       o.status,
+       oi.product_id,
+       oi.quantity,
+       oi.unit_price
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.id = 22
+ORDER BY oi.product_id;
+```
+</Exercise>
+
+CTE ở bài này đọc bảng hoặc đọc các CTE trước nó. Bài tiếp theo cho CTE đọc **chính nó**: `WITH RECURSIVE` để đi theo chuỗi quan hệ cha–con, như ai giới thiệu ai, tới bất kỳ độ sâu nào.

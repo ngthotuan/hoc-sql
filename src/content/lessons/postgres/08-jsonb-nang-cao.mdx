@@ -1,0 +1,329 @@
+---
+title: JSONB nâng cao
+description: Sửa một phần JSONB bằng JSONB_SET, || và -, trải mảng và object JSON thành hàng bằng JSONB_ARRAY_ELEMENTS và JSONB_EACH, tìm sâu bằng đường dẫn JSON với JSONB_PATH_QUERY, và quyết định khi nào dùng JSONB, khi nào dùng cột thường.
+order: 8
+---
+
+Bài trước, bạn đã đọc và lọc cột `attrs` của bảng (table) `products`. Công việc hằng ngày của cửa hàng còn cần nhiều hơn thế: nơi trồng gửi thêm tên trang trại cho gói Robusta, ly sứ đổi dung tích, cần biết bao nhiêu sản phẩm bán dạng bột, và cần biết cột `attrs` đang có những key nào. Nếu mỗi lần sửa một thuộc tính lại phải viết lại cả object JSON, rất dễ xóa nhầm các key khác.
+
+Bài này dạy cách sửa **một phần** của JSONB (`JSONB_SET`, `||`, `-`), trải mảng và object JSON thành hàng (row) để gom nhóm (`JSONB_ARRAY_ELEMENTS`, `JSONB_EACH`), tìm sâu bằng đường dẫn JSON (`JSONB_PATH_QUERY`), và cuối cùng là câu hỏi thiết kế: thông tin nào nên nằm trong JSONB, thông tin nào nên là cột (column) thường.
+
+Các ví dụ dùng dataset `shop` kèm phần bổ sung cho PostgreSQL như hai bài trước (`dataset` ghép `shop+shop-pg`).
+
+## Sửa một key: JSONB_SET
+
+`JSONB_SET(giá_trị, đường_dẫn, giá_trị_mới)` trả về một bản JSONB mới, trong đó vị trí theo đường dẫn được thay bằng giá trị mới:
+
+- **Đường dẫn** là một mảng chữ theo cú pháp mảng của bài 6: `'{origin,farm}'` nghĩa là "key `origin`, rồi key `farm` bên trong nó".
+- **Giá trị mới** phải là JSONB: chữ thì có nháy kép bên trong nháy đơn (`'"Buôn Ma Thuột"'`), số thì viết thẳng (`'350'`).
+
+`JSONB_SET` không tự sửa bảng; muốn lưu lại, dùng nó trong `UPDATE … SET attrs = JSONB_SET(attrs, …)`:
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+UPDATE products
+SET attrs = JSONB_SET(attrs, '{origin,farm}', '"Buôn Ma Thuột"')
+WHERE id = 2;
+
+UPDATE products
+SET attrs = JSONB_SET(attrs, '{size_ml}', '350')
+WHERE id = 4;
+
+SELECT id, attrs
+FROM products
+WHERE id IN (2, 4)
+ORDER BY id;
+```
+</Playground>
+
+Bảng kết quả (result set) có 2 hàng:
+
+- Cà phê Robusta (mã 2): `origin` trước đó chỉ có `province`. Key `farm` chưa có nên `JSONB_SET` **thêm** nó vào: `{"farm": "Buôn Ma Thuột", "province": "Đắk Lắk"}`. Các key khác (`grind`, `roast`, `weight_g`) giữ nguyên.
+- Ly sứ men lam (mã 4): `size_ml` đã có nên được **thay** từ 300 thành 350. Vì giá trị mới viết là `'350'` (không nháy kép), nó là số JSON, giống giá trị cũ.
+
+`JSONB_SET` chỉ tạo được key **cuối** của đường dẫn. Nếu key ở giữa chưa có, ví dụ `JSONB_SET(attrs, '{origin,farm}', …)` trên Bánh pía (không có `origin`), câu lệnh (statement) vẫn chạy nhưng `attrs` giữ nguyên, không báo gì.
+
+## Gộp và xóa key: || và -
+
+Hai toán tử ngắn gọn khác để sửa JSONB:
+
+- `attrs || '{"gift_box": true, "weight_g": 120}'`: **gộp** hai object. Key chỉ có bên phải được thêm vào; key có ở cả hai bên lấy giá trị bên phải.
+- `attrs - 'dishwasher'`: **bỏ** một key ở cấp ngoài cùng.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+UPDATE products
+SET attrs = attrs || '{"gift_box": true, "weight_g": 120}'
+WHERE id = 12;
+
+UPDATE products
+SET attrs = attrs - 'dishwasher'
+WHERE id = 5;
+
+SELECT id, attrs
+FROM products
+WHERE id IN (5, 12)
+ORDER BY id;
+```
+</Playground>
+
+- Bình giữ nhiệt (mã 5) mất key `dishwasher`, còn `colors`, `size_ml`, `material`.
+- Trà shan tuyết (mã 12) vốn đã có `gift_box: true`, nên phần gộp chỉ đổi `weight_g` từ 100 thành 120; `origin` giữ nguyên.
+
+`||` tiện khi cần đặt nhiều key một lúc. Nhưng nó chỉ gộp ở **cấp ngoài cùng**: một key là object lồng bên trong bị thay **cả** object, không được gộp tiếp vào trong. Phần Lỗi hay gặp sẽ cho thấy hậu quả.
+
+## Trải mảng JSON thành hàng: JSONB_ARRAY_ELEMENTS
+
+Muốn biết bao nhiêu sản phẩm bán dạng hạt, dạng bột, bạn cần tách mảng `grind` thành từng hàng, giống `UNNEST` với mảng PostgreSQL ở bài 6. Với mảng JSON, có hai hàm:
+
+- `JSONB_ARRAY_ELEMENTS(mảng_json)`: mỗi phần tử một hàng, kiểu JSONB (chữ còn nháy kép).
+- `JSONB_ARRAY_ELEMENTS_TEXT(mảng_json)`: mỗi phần tử một hàng, kiểu chữ.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id,
+       name,
+       JSONB_ARRAY_ELEMENTS(attrs -> 'grind') AS dang_json,
+       JSONB_ARRAY_ELEMENTS_TEXT(attrs -> 'grind') AS dang
+FROM products
+ORDER BY id, dang;
+
+WITH dang_xay AS (
+  SELECT JSONB_ARRAY_ELEMENTS_TEXT(attrs -> 'grind') AS dang
+  FROM products
+)
+SELECT dang,
+       COUNT(*) AS so_san_pham
+FROM dang_xay
+GROUP BY dang
+ORDER BY so_san_pham DESC, dang;
+```
+</Playground>
+
+Bảng đầu có 5 hàng từ 3 sản phẩm cà phê: Robusta (2) và Culi (11) mỗi loại 2 hàng (`hạt`, `bột`), Arabica (3) 1 hàng. Cột `dang_json` hiện `"hạt"` có nháy kép vì là giá trị JSON; cột `dang` là chữ `hạt`. 9 sản phẩm còn lại không có key `grind`, nên `attrs -> 'grind'` là NULL và không sinh hàng nào, giống `UNNEST` của mảng NULL.
+
+Bảng thứ hai gom nhóm như với một bảng bình thường: `hạt` có 3 sản phẩm, `bột` có 2. Khi so sánh hay gom nhóm theo phần tử, dùng bản `_TEXT` để được giá trị kiểu chữ (`TEXT`), không còn nháy kép.
+
+## Trải object thành hàng: JSONB_EACH
+
+`JSONB_EACH(object)` trải một object thành các hàng gồm hai cột: `key` (chữ) và `value` (JSONB). Nó hữu ích khi bạn cần xem một object có những gì, hoặc xử lý mọi key như dữ liệu. `JSONB_EACH_TEXT` giống vậy nhưng cột `value` là chữ. `JSONB_OBJECT_KEYS(object)` chỉ trả về các key, mỗi key một hàng.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT key, value
+FROM JSONB_EACH((SELECT attrs FROM products WHERE id = 3))
+ORDER BY key;
+
+WITH cac_key AS (
+  SELECT JSONB_OBJECT_KEYS(attrs) AS ten_key
+  FROM products
+)
+SELECT ten_key,
+       COUNT(*) AS so_san_pham
+FROM cac_key
+GROUP BY ten_key
+ORDER BY so_san_pham DESC, ten_key;
+```
+</Playground>
+
+Câu đầu lấy `attrs` của Arabica (mã 3) bằng một truy vấn con (subquery) trong ngoặc, rồi trải ra 4 hàng: `grind` (`["hạt"]`), `origin` (cả object), `roast` (`"vừa"`), `weight_g` (`250`). Cột `value` là JSONB nên giữ nguyên dạng JSON của từng giá trị.
+
+Câu thứ hai là cách nhanh để **khảo sát** một cột JSONB: có 11 key khác nhau trên 12 sản phẩm. `weight_g` có ở 8 sản phẩm, `origin` ở 6, `material` ở 4; `colors` và `warranty_months` mỗi key chỉ có ở một sản phẩm. Khi nhận một cột JSONB do hệ thống khác ghi, câu này cho bạn biết ngay dữ liệu thật sự có gì, và bắt được những key gõ sai (một key hiếm gặp có tên gần giống key khác, ví dụ `weigth_g` bên cạnh `weight_g`).
+
+## Đường dẫn JSON: JSONB_PATH_QUERY
+
+PostgreSQL còn hiểu **đường dẫn JSON** (JSON path), một ngôn ngữ nhỏ theo chuẩn SQL để chỉ vào các phần của JSON:
+
+- `$` là cả giá trị; `$.origin.province` đi vào key `origin` rồi `province`.
+- `$.grind[*]` là mọi phần tử của mảng `grind`; `$.grind[0]` là phần tử đầu (đánh số từ 0, như `->` ở bài 7).
+- `? (điều_kiện)` lọc: `$.weight_g ? (@ >= 250)` giữ `weight_g` khi nó từ 250 trở lên; `@` là giá trị đang xét. Dấu `?` bên trong chuỗi đường dẫn là bộ lọc, khác toán tử `?` kiểm tra key ở bài 7.
+
+`JSONB_PATH_QUERY(giá_trị, 'đường_dẫn')` trả về mọi giá trị khớp, mỗi giá trị một hàng. `JSONB_PATH_EXISTS(giá_trị, 'đường_dẫn')` trả về đúng/sai: có giá trị nào khớp không, dùng trong `WHERE`.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id,
+       JSONB_PATH_QUERY(attrs, '$.origin.province') AS tinh
+FROM products
+ORDER BY id;
+
+SELECT id,
+       name,
+       price
+FROM products
+WHERE JSONB_PATH_EXISTS(attrs, '$.weight_g ? (@ >= 200 && @ <= 400)')
+ORDER BY id;
+```
+</Playground>
+
+Cột `tinh` là JSONB nên còn nháy kép, giống `->`. Bảng đầu chỉ có 6 hàng, của 6 sản phẩm có `origin`: Đắk Lắk (2), Lâm Đồng (3, 6), Hà Nội (7), Gia Lai (11), Hà Giang (12). Giống `JSONB_ARRAY_ELEMENTS`, `JSONB_PATH_QUERY` sinh 0 hàng khi không có gì khớp, nên các sản phẩm không có `origin` biến mất. Đây là điểm khác với `attrs -> 'origin' ->> 'province'` ở bài 7: cách đó giữ đủ 12 hàng và cho NULL.
+
+Bảng thứ hai lọc khối lượng từ 200 đến 400 g ngay trong đường dẫn (`&&` là "và" trong JSON path): Arabica (250), Trà ô long (200), Bánh pía (400), Bánh đậu xanh (250). Không cần ép kiểu như với `->>`: trong JSON path, `weight_g` là số JSON và được so sánh như số. Sản phẩm không có `weight_g` (dụng cụ) đơn giản là không khớp, không báo lỗi.
+
+<Callout type="note">
+Đường dẫn JSON mạnh nhất khi dữ liệu lồng sâu hoặc có mảng các object, ví dụ tìm "đơn có món nào số lượng trên 5" trong `{"items": [{"qty": 2}, {"qty": 7}]}` bằng `$.items[*] ? (@.qty > 5)`. Với một key ở cấp ngoài cùng, `->>` và `@>` của bài 7 thường đủ và dễ đọc hơn.
+</Callout>
+
+## Khi nào JSONB, khi nào cột thường
+
+JSONB cho phép mỗi hàng một cấu trúc, nhưng cái giá là PostgreSQL không còn biết gì về cấu trúc đó: không kiểu dữ liệu (data type) cho từng key, không `NOT NULL`, không khóa ngoại (foreign key), gõ sai tên key thì không ai báo (bài 7). Một cách chia thường dùng:
+
+- **Cột thường** cho thông tin mọi hàng đều có, cần ràng buộc (constraint), hay dùng trong `WHERE`, `JOIN`, `GROUP BY`: `name`, `price`, `stock`, `category` của sản phẩm.
+- **JSONB** cho thông tin thay đổi theo loại, có ở một số hàng, ít khi lọc, hoặc đến nguyên khối từ hệ thống khác (phản hồi của cổng thanh toán, cấu hình hiển thị): thuộc tính riêng như `attrs`.
+
+Khi một key trong JSONB trở nên quan trọng (báo cáo nào cũng cần khối lượng), có thể đưa nó ra thành cột mà không phải chép tay: **cột sinh tự động** (generated column) `GENERATED ALWAYS AS (biểu_thức) STORED`, giá trị được PostgreSQL tính và lưu lại mỗi khi hàng thay đổi.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+ALTER TABLE products
+ADD COLUMN weight_g INTEGER
+GENERATED ALWAYS AS ((attrs ->> 'weight_g')::INTEGER) STORED;
+
+UPDATE products
+SET attrs = JSONB_SET(attrs, '{weight_g}', '1000')
+WHERE id = 2;
+
+SELECT id,
+       name,
+       weight_g
+FROM products
+WHERE weight_g IS NOT NULL
+ORDER BY weight_g DESC, id;
+```
+</Playground>
+
+Cột `weight_g` là một cột `INTEGER` thật: 8 sản phẩm có giá trị, dụng cụ là NULL. Sau khi `UPDATE` sửa `attrs` của Robusta (mã 2) thành 1000, cột `weight_g` của nó tự đổi theo thành 1000 và đứng đầu bảng. Bạn không ghi trực tiếp được vào cột này (`UPDATE products SET weight_g = 5` báo `column "weight_g" can only be updated to DEFAULT`), nên nó luôn khớp với JSON. Chạy lại ô này sẽ báo cột đã tồn tại; bấm Khôi phục trước. Cột sinh tự động dùng được như mọi cột khác: thêm `CHECK`, tạo index (chỉ mục), so sánh như số mà không cần ép kiểu. Chữ `GENERATED ALWAYS` giống ở cột `IDENTITY` của bài 3, nhưng ở đây giá trị đến từ một biểu thức (expression) trên chính hàng đó.
+
+## Bên trong database
+
+`JSONB_SET`, `||`, `-` trông như sửa tại chỗ, nhưng mọi phép sửa JSONB đều tạo ra một **giá trị mới hoàn chỉnh**, và `UPDATE` ghi phiên bản mới của cả hàng, như với mảng ở bài 6. Sửa một key của object lớn tốn như ghi lại cả object.
+
+Điểm mạnh thật sự của `UPDATE … SET attrs = JSONB_SET(attrs, …)` là nó tính giá trị mới từ `attrs` **đang có trong database** ngay lúc ghi. Nếu chương trình đọc cả JSON lên, sửa một key rồi ghi đè cả ô, hai người cùng sửa hai key khác nhau của một sản phẩm sẽ làm mất thay đổi của người ghi trước: người sau ghi lại bản JSON cũ mà họ đã đọc. Khi hai câu `UPDATE` đụng cùng một hàng, ở mức cô lập mặc định PostgreSQL bắt câu sau chờ câu trước xong rồi tính lại trên giá trị mới nhất (bài 16 và 17 giải thích cơ chế này), nên cả hai thay đổi đều được giữ.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**`JSONB_SET` với giá trị NULL xóa sạch cả cột.** Nếu giá trị mới là NULL của SQL (ví dụ lấy từ một cột đang NULL), `JSONB_SET` trả về NULL cho **cả** giá trị, và `UPDATE … SET attrs = JSONB_SET(attrs, …, NULL)` biến `attrs` thành NULL, mất mọi key. Muốn đặt giá trị `null` của JSON, viết `'null'` (chuỗi JSON); khi giá trị mới có thể là NULL, bọc bằng `COALESCE(…, 'null')`.
+</Callout>
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+UPDATE products
+SET attrs = JSONB_SET(attrs, '{gift_box}', NULL)
+WHERE id = 7;
+
+UPDATE products
+SET attrs = JSONB_SET(attrs, '{gift_box}', 'null')
+WHERE id = 12;
+
+SELECT id, attrs
+FROM products
+WHERE id IN (7, 12)
+ORDER BY id;
+```
+</Playground>
+
+Trà sen Tây Hồ (mã 7) giờ có `attrs` là NULL: khối lượng, vùng trồng, hộp quà đều mất, và câu lệnh không báo lỗi gì. Trà shan tuyết (mã 12) được sửa đúng ý: `"gift_box": null`, các key khác còn nguyên.
+
+<Callout type="warn">
+**Dùng `||` để sửa key lồng bên trong.** `attrs || '{"origin": {"farm": "Cầu Đất 2"}}'` trên Arabica cho `origin` là `{"farm": "Cầu Đất 2"}`: key `province` mất, vì `||` thay cả object `origin` bằng object bên phải. Sửa key nằm bên trong một object lồng thì dùng `JSONB_SET(attrs, '{origin,farm}', '"Cầu Đất 2"')`.
+</Callout>
+
+<Callout type="warn">
+**Quên nháy kép của chữ JSON trong `JSONB_SET`.** `JSONB_SET(attrs, '{roast}', 'nhạt')` báo `invalid input syntax for type json`: tham số thứ ba là JSONB, và `nhạt` không có nháy kép không phải JSON hợp lệ. Viết `'"nhạt"'`. Ngược lại, viết `'"350"'` cho số thì không lỗi nhưng lưu thành chữ `"350"`, và các phép so sánh số trong JSON path sẽ không khớp với nó.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Sửa một key | `JSONB_SET(attrs, '{origin,farm}', '"…"')` | `json_set(attrs, '$.origin.farm', '…')` | `JSON_SET(attrs, '$.origin.farm', '…')` |
+| Gộp, xóa key | `\|\|`, `-` | `json_patch`, `json_remove` | `JSON_MERGE_PATCH`, `JSON_REMOVE` |
+| Trải thành hàng | `JSONB_ARRAY_ELEMENTS`, `JSONB_EACH` | `json_each`, `json_tree` | `JSON_TABLE` |
+| Đường dẫn | `JSONB_PATH_QUERY(attrs, '$.origin')` | `'$.origin'` trong mọi hàm JSON | `'$.origin'` trong mọi hàm JSON |
+
+`json_patch`/`JSON_MERGE_PATCH` gộp cả object lồng bên trong (khác `||`), và `json_set` của SQLite tạo được cả key ở giữa đường dẫn. Hai database kia dùng đường dẫn dạng `'$.…'` cho mọi hàm JSON; PostgreSQL dùng mảng key (`'{origin,farm}'`) cho `JSONB_SET` và JSON path cho các hàm `JSONB_PATH_…`.
+
+## Tóm tắt
+
+- `JSONB_SET(attrs, '{a,b}', 'giá_trị_json')` thay hoặc thêm một key theo đường dẫn (chỉ tạo được key cuối); giá trị mới phải là JSONB (chữ có nháy kép bên trong). Dùng trong `UPDATE … SET attrs = …` để lưu lại.
+- `||` gộp object ở cấp ngoài cùng (key lồng bị thay cả object); `-` bỏ một key.
+- `JSONB_ARRAY_ELEMENTS(_TEXT)` trải mảng JSON, `JSONB_EACH` trải object thành cặp `key`, `value`, `JSONB_OBJECT_KEYS` chỉ lấy key; giá trị NULL không sinh hàng nào. Đếm key bằng `JSONB_OBJECT_KEYS` để khảo sát một cột JSONB.
+- Đường dẫn JSON: `$.a.b`, `$.mang[*]`, lọc `? (@ >= 250)`; `JSONB_PATH_QUERY` trả về các giá trị khớp (không khớp thì không có hàng), `JSONB_PATH_EXISTS` dùng trong `WHERE`, so sánh số trong JSON không cần ép kiểu.
+- `JSONB_SET` với NULL của SQL làm cả cột thành NULL: dùng `'null'` hoặc `COALESCE`.
+- Cột thường cho thông tin mọi hàng đều có và cần ràng buộc; JSONB cho thuộc tính thay đổi theo loại. Key quan trọng đưa ra thành cột sinh tự động `GENERATED ALWAYS AS (…) STORED`.
+
+## Bài tập
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Dùng || để thêm key. Chỉ những sản phẩm có key size_ml (toán tử ? của bài 7).">
+Cửa hàng bảo hành **6 tháng** cho mọi sản phẩm có dung tích (có key `size_ml`). Thêm key `warranty_months` với giá trị số 6 vào `attrs` của các sản phẩm đó. Sau đó lấy 2 cột của mọi sản phẩm thuộc danh mục **Dụng cụ**: mã sản phẩm, `attrs`; sắp theo mã sản phẩm.
+
+```sql
+UPDATE products
+SET attrs = attrs || '{"warranty_months": 6}'
+WHERE attrs ? 'size_ml';
+
+SELECT id, attrs
+FROM products
+WHERE category = 'Dụng cụ'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" starter={"UPDATE products\nSET attrs = JSONB_SET(attrs, '{roast}', 'nhạt')\nWHERE id = 3;\n\nSELECT id, attrs\nFROM products\nWHERE category = 'Cà phê'\nORDER BY id;\n"} hint="Tham số thứ ba của JSONB_SET là JSON: chữ phải có nháy kép bên trong nháy đơn.">
+Cửa hàng đổi độ rang của Cà phê Arabica (mã 3) thành **nhạt**, nhưng câu lệnh có sẵn báo lỗi. Sửa để cập nhật đúng (chỉ Arabica, giữ mọi key khác), rồi lấy 2 cột của mọi sản phẩm thuộc danh mục **Cà phê**: mã sản phẩm, `attrs`; sắp theo mã sản phẩm.
+
+```sql
+UPDATE products
+SET attrs = JSONB_SET(attrs, '{roast}', '"nhạt"')
+WHERE id = 3;
+
+SELECT id, attrs
+FROM products
+WHERE category = 'Cà phê'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Lấy attrs của sản phẩm bằng một truy vấn con theo tên, rồi trải object bằng hàm cho cột value dạng chữ.">
+Khách hỏi mọi thông số của **Bình giữ nhiệt 500ml** (bạn chỉ biết tên, không biết mã). Lấy mỗi thông số một hàng, gồm 2 cột theo thứ tự: tên key, giá trị dạng chữ (chữ JSON không còn nháy kép); sắp theo tên key.
+
+```sql
+SELECT key, value
+FROM JSONB_EACH_TEXT((SELECT attrs FROM products WHERE name = 'Bình giữ nhiệt 500ml'))
+ORDER BY key;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="JSONB_OBJECT_KEYS trong một CTE, rồi GROUP BY key và HAVING.">
+Khảo sát cột `attrs`: với mỗi key xuất hiện ở **ít nhất 3** sản phẩm, lấy 2 cột theo thứ tự: tên key, số sản phẩm có key đó; sắp theo số sản phẩm giảm dần, bằng nhau thì theo tên key.
+
+```sql
+WITH cac_key AS (
+  SELECT JSONB_OBJECT_KEYS(attrs) AS ten_key
+  FROM products
+)
+SELECT ten_key,
+       COUNT(*) AS so_san_pham
+FROM cac_key
+GROUP BY ten_key
+HAVING COUNT(*) >= 3
+ORDER BY so_san_pham DESC, ten_key;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="JSONB_PATH_EXISTS với bộ lọc ? (@ …) trên $.size_ml; nối thêm điều kiện giá bằng AND.">
+Khách cần một món đựng đồ uống có dung tích **từ 300 ml trở lên** với giá **dưới 200000** đồng. Dùng đường dẫn JSON để lọc dung tích. Lấy 3 cột theo thứ tự: mã sản phẩm, tên, giá; sắp theo giá.
+
+```sql
+SELECT id,
+       name,
+       price
+FROM products
+WHERE JSONB_PATH_EXISTS(attrs, '$.size_ml ? (@ >= 300)')
+  AND price < 200000
+ORDER BY price;
+```
+</Exercise>
+
+Bạn đã sửa, trải và tìm sâu được trong JSONB. Bài tiếp theo quay lại việc ghi dữ liệu: thêm một hàng hoặc cập nhật nếu nó đã có (upsert) bằng `ON CONFLICT`, và lấy lại ngay các giá trị vừa ghi bằng `RETURNING`.

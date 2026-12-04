@@ -1,0 +1,318 @@
+---
+title: UPSERT và RETURNING
+description: Lấy lại ngay dữ liệu vừa ghi bằng RETURNING, thêm hàng mà bỏ qua hàng trùng bằng ON CONFLICT DO NOTHING, và thêm hoặc cập nhật trong một câu lệnh bằng ON CONFLICT DO UPDATE với EXCLUDED.
+order: 9
+---
+
+Khách bấm "Thêm vào giỏ" một gói Robusta. Nếu giỏ chưa có Robusta, cửa hàng thêm một hàng mới; nếu đã có, chỉ cộng thêm số lượng. Cách làm quen thuộc từ lộ trình cơ bản là hai bước: `SELECT` xem đã có chưa, rồi `INSERT` hoặc `UPDATE`. Cách đó dài, và còn sai khi khách mở hai tab bấm cùng lúc: cả hai `SELECT` đều thấy "chưa có", cả hai cùng `INSERT`, và câu sau báo trùng khóa chính (primary key).
+
+Bài này dạy hai công cụ ghi dữ liệu của PostgreSQL. `RETURNING` trả về ngay những hàng (row) vừa được thêm, sửa hay xóa, khỏi phải `SELECT` lại. `INSERT … ON CONFLICT` (thường gọi là **upsert**, ghép từ update và insert) xử lý trường hợp trùng ngay trong một câu lệnh (statement): bỏ qua hàng trùng, hoặc cập nhật hàng đã có.
+
+## RETURNING: lấy lại dữ liệu vừa ghi
+
+Khi thêm một hàng có mã tự sinh (`IDENTITY`, bài 3), chương trình thường cần biết mã vừa được cấp để dùng tiếp, ví dụ chuyển khách tới trang của đánh giá vừa viết. Thêm `RETURNING` và danh sách cột (column) vào cuối `INSERT`, `UPDATE` hoặc `DELETE`, câu lệnh sẽ trả về một bảng kết quả (result set) như `SELECT`, gồm các hàng nó vừa ghi:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE reviews (
+  id         INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  product_id INTEGER REFERENCES products (id),
+  stars      INTEGER CHECK (stars BETWEEN 1 AND 5),
+  body       TEXT
+);
+
+INSERT INTO reviews (product_id, stars, body)
+VALUES (2, 5, 'Đậm, thơm, pha phin rất hợp.'),
+       (9, 4, 'Ngon nhưng hơi ngọt.')
+RETURNING id,
+          product_id,
+          stars;
+
+DELETE FROM reviews
+WHERE stars < 5
+RETURNING id, body;
+```
+</Playground>
+
+Ô này cho hai bảng kết quả:
+
+- Bảng đầu là của `INSERT`: 2 hàng, cột `id` là 1 và 2. Đó là mã do PostgreSQL vừa cấp; bạn không ghi chúng trong câu lệnh nhưng vẫn nhận lại được.
+- Bảng thứ hai là của `DELETE`, gồm 1 hàng: đánh giá mã 2 (4 sao cho Bánh đậu xanh, sản phẩm 9), cùng nội dung của nó. `RETURNING` trên `DELETE` cho bạn thấy chính xác những gì vừa bị xóa, hữu ích để ghi nhật ký hoặc kiểm tra lại.
+
+`RETURNING` nhận mọi biểu thức (expression) như `SELECT`: tên cột, phép tính, bí danh (alias). Chạy lại ô này sẽ báo bảng (table) `reviews` đã tồn tại; bấm Khôi phục trước. `RETURNING *` lấy mọi cột.
+
+Với `UPDATE`, câu hỏi thường gặp là "giá trước khi sửa là bao nhiêu?". Từ PostgreSQL 18, `RETURNING` đọc được cả hai phiên bản của hàng: `old.cột` là giá trị trước, `new.cột` là giá trị sau.
+
+<Playground engine="postgres">
+```sql
+UPDATE products
+SET price = price * 110 / 100
+WHERE category = 'Trà'
+RETURNING id,
+          name,
+          old.price AS gia_cu,
+          new.price AS gia_moi;
+```
+</Playground>
+
+Ba loại trà được tăng giá 10% (cách viết `price * 110 / 100` giữ giá là số nguyên, như bài cơ bản 25): Trà ô long từ 140000 lên 154000, Trà sen Tây Hồ từ 390000 lên 429000, Trà shan tuyết từ 260000 lên 286000. Không có `old.`/`new.` thì `price` trong `RETURNING` của `UPDATE` là giá trị **mới**. Phiên bản PostgreSQL trước 18 chỉ có giá trị mới; muốn có giá cũ thì phải đọc trước khi sửa. Chạy lại ô này sẽ tăng giá thêm lần nữa; bấm Khôi phục trước để thấy đúng các số trên.
+
+<Callout type="note">
+Bảng kết quả của `RETURNING` không có `ORDER BY`, nên thứ tự các hàng không được đảm bảo. Cần thứ tự thì `SELECT` lại sau khi ghi, hoặc dùng CTE (common table expression) chứa câu ghi, mà bài tiếp theo sẽ giới thiệu.
+</Callout>
+
+## ON CONFLICT DO NOTHING: bỏ qua hàng trùng
+
+Cửa hàng nhập danh sách khách đăng ký từ một hội chợ. Có người đã là khách từ trước, email đã nằm trong bảng `customers`, mà cột `email` có ràng buộc (constraint) `UNIQUE`. Một `INSERT` thường sẽ báo lỗi ở hàng trùng và hủy luôn cả câu, kể cả những hàng hợp lệ. `ON CONFLICT (cột) DO NOTHING` bảo PostgreSQL: hàng nào trùng giá trị ở cột đó thì bỏ qua, các hàng khác vẫn thêm.
+
+<Playground engine="postgres">
+```sql
+INSERT INTO customers (id, name, city, email, joined_on)
+VALUES (13, 'Mai Thanh Lan', 'Huế', 'lan.mai@example.com', '2025-11-20'),
+       (14, 'Nguyễn Thu Hà', 'Hà Nội', 'ha.nguyen@example.com', '2025-11-20'),
+       (15, 'Đỗ Minh Quân', 'Đà Nẵng', 'quan.do@example.com', '2025-11-20')
+ON CONFLICT (email) DO NOTHING
+RETURNING id, name;
+
+SELECT id,
+       name,
+       email
+FROM customers
+WHERE id >= 13
+   OR email = 'ha.nguyen@example.com'
+ORDER BY id;
+```
+</Playground>
+
+Bảng của `RETURNING` chỉ có 2 hàng: Mai Thanh Lan (13) và Đỗ Minh Quân (15). Hàng thứ hai trong danh sách mang email `ha.nguyen@example.com` của chị Nguyễn Thu Hà (khách mã 1), nên bị bỏ qua, và `RETURNING` không trả về gì cho nó.
+
+Bảng thứ hai xác nhận: chị Hà vẫn chỉ có hàng mã 1, không có hàng mã 14. Phần trong ngoặc sau `ON CONFLICT` (gọi là **conflict target**) phải là cột (hoặc nhóm cột) có ràng buộc `UNIQUE` hay `PRIMARY KEY`; ở đây là `email`. Viết `ON CONFLICT DO NOTHING` không kèm cột thì bỏ qua mọi kiểu trùng, ở bất kỳ ràng buộc `UNIQUE` hay `PRIMARY KEY` nào.
+
+## ON CONFLICT DO UPDATE: thêm hoặc cập nhật
+
+Quay lại giỏ hàng. Bảng `cart_items` có khóa chính ghép (khách, sản phẩm), nên mỗi sản phẩm chỉ có một hàng trong giỏ của mỗi khách. Thêm vào giỏ là: chưa có thì thêm hàng, có rồi thì cộng số lượng. `ON CONFLICT … DO UPDATE SET …` làm đúng việc đó, và bên trong `SET` có một bảng đặc biệt tên **`EXCLUDED`**: hàng bạn **định** thêm nhưng bị trùng.
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE cart_items (
+  customer_id INTEGER REFERENCES customers (id),
+  product_id  INTEGER REFERENCES products (id),
+  quantity    INTEGER NOT NULL CHECK (quantity > 0),
+  PRIMARY KEY (customer_id, product_id)
+);
+
+INSERT INTO cart_items (customer_id, product_id, quantity)
+VALUES (1, 2, 1),
+       (1, 9, 2);
+
+INSERT INTO cart_items (customer_id, product_id, quantity)
+VALUES (1, 2, 3),
+       (1, 4, 1)
+ON CONFLICT (customer_id, product_id)
+DO UPDATE SET quantity = cart_items.quantity + EXCLUDED.quantity
+RETURNING product_id,
+          quantity,
+          old.quantity AS so_luong_cu,
+          old.quantity IS NULL AS them_moi;
+```
+</Playground>
+
+Trước câu upsert, giỏ của chị Hà (khách 1) có 1 gói Robusta (sản phẩm 2) và 2 hộp Bánh đậu xanh (sản phẩm 9). Câu upsert đưa vào 2 hàng, và bảng kết quả cho thấy hai số phận khác nhau:
+
+- Robusta (2): đã có trong giỏ nên trùng khóa chính. PostgreSQL chạy phần `DO UPDATE`: `cart_items.quantity` là số đang có (1), `EXCLUDED.quantity` là số định thêm (3), nên số mới là 4. Cột `so_luong_cu` là 1, `them_moi` là `false`.
+- Ly sứ men lam (4): chưa có nên được thêm bình thường với số lượng 1. Không có phiên bản cũ, nên `old.quantity` là NULL và `them_moi` là `true`.
+
+Bánh đậu xanh không có trong câu upsert nên không bị đụng tới. `old.quantity IS NULL` nhận ra hàng mới vì `quantity` là `NOT NULL`: hàng cũ không bao giờ mang NULL ở cột này (viết `old IS NULL` thì không phụ thuộc cột nào). Trong `DO UPDATE SET`, tên bảng (`cart_items`) chỉ hàng đang có trong bảng, `EXCLUDED` chỉ hàng bị từ chối; phải ghi rõ tiền tố cho cả hai ở vế phải (phần Lỗi hay gặp nói vì sao); cột đứng bên trái dấu `=` trong `SET` thì viết không tiền tố.
+
+Phần `DO UPDATE` còn nhận một `WHERE` riêng: chỉ cập nhật khi điều kiện (condition) đúng. Nhà cung cấp gửi bảng giá mới cho các sản phẩm cà phê, gồm cả một sản phẩm mới:
+
+<Playground engine="postgres">
+```sql
+INSERT INTO products (id, name, category, price, stock)
+VALUES (2, 'Cà phê Robusta 500g', 'Cà phê', 120000, 0),
+       (3, 'Cà phê Arabica 250g', 'Cà phê', 175000, 0),
+       (13, 'Cà phê Moka 250g', 'Cà phê', 180000, 40)
+ON CONFLICT (id)
+DO UPDATE SET price = EXCLUDED.price
+WHERE products.price <> EXCLUDED.price
+RETURNING id,
+          name,
+          old.price AS gia_cu,
+          new.price AS gia_moi,
+          stock;
+```
+</Playground>
+
+Kết quả có 2 hàng:
+
+- Arabica (3): giá đổi từ 165000 lên 175000. `stock` vẫn là 35, không phải 0 như trong danh sách: `DO UPDATE` chỉ sửa những cột ghi trong `SET`, giá trị `stock` của hàng bị từ chối bị bỏ qua.
+- Moka (13): sản phẩm mới, được thêm với đủ các cột, `gia_cu` là NULL.
+
+Robusta (2) không có trong kết quả. Giá trong danh sách (120000) bằng giá hiện tại, nên `WHERE products.price <> EXCLUDED.price` sai và PostgreSQL không cập nhật gì; hàng không bị ghi lại thì `RETURNING` cũng không trả về. Lọc như vậy giúp tránh ghi vô ích và cho biết chính xác những giá nào thật sự thay đổi.
+
+## Bên trong database
+
+Với mỗi hàng định thêm, PostgreSQL làm theo thứ tự:
+
+1. Tính giá trị các cột của hàng mới, kể cả `DEFAULT` và mã tự sinh: `NEXTVAL` của sequence được gọi ở bước này.
+2. Tìm trong index (chỉ mục) của ràng buộc ở conflict target xem đã có hàng trùng chưa. Chưa có thì thêm hàng mới.
+3. Có rồi: với `DO NOTHING`, bỏ qua hàng định thêm; với `DO UPDATE`, khóa (lock) hàng đang có, giữ tới hết transaction (giao dịch) kể cả khi `WHERE` của `DO UPDATE` sai, rồi cập nhật nó.
+
+Bước 2 và 3 diễn ra như một thao tác: nếu hai phiên cùng upsert một cặp (khách, sản phẩm), phiên sau chờ phiên trước xong rồi thấy hàng đã có, đi vào nhánh cập nhật. Không còn tình huống hai tab cùng "thấy chưa có" như cách `SELECT` rồi `INSERT` ở đầu bài. Bài 17 sẽ nói kỹ về khóa hàng.
+
+Bước 1 có một hệ quả: mã tự sinh bị tiêu ngay cả khi hàng không được thêm. Bảng có cột `IDENTITY` mà upsert thường xuyên rơi vào nhánh trùng thì dãy mã sẽ thủng nhiều lỗ, đúng như bài 3 đã nói về sequence: mã chỉ bảo đảm không trùng, không bảo đảm liền mạch.
+
+Để xác định "trùng", PostgreSQL cần một index `UNIQUE` (có sẵn khi khai báo `PRIMARY KEY` hoặc `UNIQUE`) đúng với các cột trong conflict target. Chỉ index `UNIQUE` mới bảo đảm hai phiên không cùng thêm một khóa, nên thiếu nó PostgreSQL từ chối câu lệnh ngay khi phân tích, trước khi thêm hàng nào.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Conflict target không có ràng buộc UNIQUE tương ứng.** `ON CONFLICT (product_id)` trên `cart_items` báo `there is no unique or exclusion constraint matching the ON CONFLICT specification`: khóa chính là cặp `(customer_id, product_id)`, còn riêng `product_id` thì không duy nhất. Conflict target phải ghi đúng và đủ các cột của một ràng buộc `UNIQUE` hoặc `PRIMARY KEY`.
+</Callout>
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE TABLE cart_items (
+  customer_id INTEGER,
+  product_id  INTEGER,
+  quantity    INTEGER,
+  PRIMARY KEY (customer_id, product_id)
+);
+
+INSERT INTO cart_items (customer_id, product_id, quantity)
+VALUES (1, 2, 1)
+ON CONFLICT (product_id)
+DO UPDATE SET quantity = cart_items.quantity + EXCLUDED.quantity;
+```
+</Playground>
+
+Thông báo lỗi nói không có ràng buộc nào khớp với `ON CONFLICT (product_id)`. Sửa thành `ON CONFLICT (customer_id, product_id)` thì câu chạy được.
+
+<Callout type="warn">
+**Không ghi tiền tố bảng trong DO UPDATE SET.** `SET quantity = quantity + EXCLUDED.quantity` báo `column reference "quantity" is ambiguous`: trong `DO UPDATE`, cả bảng đích lẫn `EXCLUDED` đều có cột `quantity`, và PostgreSQL không đoán bạn muốn cái nào. Viết `cart_items.quantity + EXCLUDED.quantity`. SQLite thì nhận cách viết không tiền tố và hiểu là cột của bảng đích, nên câu chép từ SQLite sang có thể báo lỗi trên PostgreSQL.
+</Callout>
+
+<Callout type="warn">
+**Một câu upsert chứa hai hàng cùng khóa.** `VALUES (1, 2, 1), (1, 2, 3) ON CONFLICT (customer_id, product_id) DO UPDATE …` báo `ON CONFLICT DO UPDATE command cannot affect row a second time`: một câu lệnh không được cập nhật cùng một hàng hai lần. Gộp các hàng trùng khóa trước khi đưa vào (ví dụ `SUM` số lượng theo khóa); với `DO NOTHING` thì không có lỗi này, hàng sau bị bỏ qua.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Bỏ qua hàng trùng | `ON CONFLICT DO NOTHING` | `ON CONFLICT DO NOTHING` (3.24+), `INSERT OR IGNORE` (bỏ qua cả hàng vi phạm `NOT NULL`, `CHECK`) | `INSERT IGNORE` (bỏ qua cả một số lỗi khác) |
+| Thêm hoặc cập nhật | `ON CONFLICT (…) DO UPDATE SET … EXCLUDED.cột` | Giống PostgreSQL (`excluded.cột`) | `ON DUPLICATE KEY UPDATE quantity = quantity + VALUES(quantity)` |
+| Conflict target với `DO UPDATE` | Bắt buộc | Có thể bỏ ở mệnh đề (clause) `ON CONFLICT` cuối (3.35+) | Không chọn được: trùng ở bất kỳ khóa `UNIQUE` nào |
+| `RETURNING` | Có; `old`/`new` từ bản 18 | Có (3.35+), không có `old`/`new` | Không có; lấy mã vừa cấp bằng `LAST_INSERT_ID()` |
+
+MySQL 8.0.19 trở đi khuyên viết `INSERT … VALUES (…) AS new ON DUPLICATE KEY UPDATE quantity = quantity + new.quantity` thay cho hàm `VALUES()` đã lỗi thời.
+
+## Tóm tắt
+
+- `RETURNING cột, …` ở cuối `INSERT`, `UPDATE`, `DELETE` trả về các hàng vừa ghi, kể cả mã tự sinh; từ PostgreSQL 18 có `old.cột` và `new.cột` để thấy giá trị trước và sau. Hàng không bị ghi thì không được trả về.
+- `INSERT … ON CONFLICT (cột) DO NOTHING` bỏ qua những hàng trùng ở ràng buộc `UNIQUE`/`PRIMARY KEY` đó, các hàng khác vẫn được thêm.
+- `ON CONFLICT (cột) DO UPDATE SET …` cập nhật hàng đang có; `EXCLUDED.cột` là giá trị định thêm, `bảng.cột` là giá trị đang có (phải ghi tiền tố). Chỉ cột trong `SET` thay đổi; thêm `WHERE` để bỏ qua cập nhật không cần thiết.
+- Upsert là một thao tác: không bị hai phiên cùng "thấy chưa có" như `SELECT` rồi `INSERT`. Mã tự sinh vẫn bị tiêu cho hàng trùng.
+- Conflict target phải khớp đúng một ràng buộc `UNIQUE`/`PRIMARY KEY`; một câu upsert không được chứa hai hàng cùng khóa khi `DO UPDATE`.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="UPDATE … SET … WHERE category = …, rồi RETURNING với old.price và new.price.">
+Cửa hàng giảm **5000 đồng** cho mọi loại bánh (danh mục Bánh). Viết **một** câu lệnh vừa giảm giá vừa trả về 3 cột theo thứ tự: mã sản phẩm, giá cũ, giá mới.
+
+```sql
+UPDATE products
+SET price = price - 5000
+WHERE category = 'Bánh'
+RETURNING id,
+          old.price AS gia_cu,
+          new.price AS gia_moi;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Mã đơn là khóa chính; chọn hành động khi trùng sao cho đơn cũ giữ nguyên.">
+Hệ thống bán hàng gửi lại 3 đơn (có thể có đơn đã được ghi trước đó): đơn **20** của khách 9 đặt ngày 2025-11-16 trạng thái `'đang giao'`, đơn **21** của khách 8 đặt ngày 2025-11-20 và đơn **22** của khách 12 đặt ngày 2025-11-20, hai đơn này trạng thái `'chờ xác nhận'`; cả ba chưa có ngày gửi. Thêm các đơn chưa có; đơn đã có thì **giữ nguyên** như đang lưu, không báo lỗi. Sau đó lấy 4 cột: mã đơn, mã khách, ngày đặt, trạng thái của mọi đơn có mã từ 20 trở lên; sắp theo mã đơn.
+
+```sql
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (20, 9, '2025-11-16', 'đang giao'),
+       (21, 8, '2025-11-20', 'chờ xác nhận'),
+       (22, 12, '2025-11-20', 'chờ xác nhận')
+ON CONFLICT (id) DO NOTHING;
+
+SELECT id,
+       customer_id,
+       ordered_on,
+       status
+FROM orders
+WHERE id >= 20
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Trong DO UPDATE, nối mảng đang có với mảng định thêm. Trà ô long đang có tags NULL: thử xem NULL || ARRAY[…] ra gì.">
+Bảng `products` của dataset này có cột `tags` (mảng nhãn, bài 6). Nhà cung cấp gửi danh sách kèm nhãn: Cà phê Robusta 500g (mã 2, Cà phê, giá 120000) nhãn `mới về`; Trà ô long 200g (mã 6, Trà, giá 140000) nhãn `ô long`; sản phẩm mới Bánh cốm 200g (mã 13, Bánh, giá 65000) nhãn `mới về`; tồn kho trong danh sách đều ghi 30. Viết **một** câu lệnh: thêm sản phẩm mới; sản phẩm đã có thì chỉ **nối** các nhãn mới vào cuối mảng nhãn đang có (không đổi giá, tồn kho). Sau đó lấy 5 cột: mã, tên, giá, tồn kho, mảng nhãn của 3 sản phẩm này; sắp theo mã.
+
+```sql
+INSERT INTO products (id, name, category, price, stock, tags)
+VALUES (2, 'Cà phê Robusta 500g', 'Cà phê', 120000, 30, ARRAY['mới về']),
+       (6, 'Trà ô long 200g', 'Trà', 140000, 30, ARRAY['ô long']),
+       (13, 'Bánh cốm 200g', 'Bánh', 65000, 30, ARRAY['mới về'])
+ON CONFLICT (id)
+DO UPDATE SET tags = products.tags || EXCLUDED.tags;
+
+SELECT id,
+       name,
+       price,
+       stock,
+       tags
+FROM products
+WHERE id IN (2, 6, 13)
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"INSERT INTO products (id, name, category, price, stock)\nVALUES (6, 'Trà ô long 200g', 'Trà', 140000, 30),\n       (12, 'Trà shan tuyết 100g', 'Trà', 260000, 15),\n       (13, 'Trà lài 100g', 'Trà', 95000, 50)\nON CONFLICT (id)\nDO UPDATE SET stock = stock + EXCLUDED.stock;\n\nSELECT id,\n       name,\n       price,\n       stock\nFROM products\nWHERE category = 'Trà'\nORDER BY id;\n"} hint="Trong DO UPDATE SET, cột của bảng đích phải ghi kèm tên bảng.">
+Cửa hàng nhập một lô trà: thêm 30 hộp Trà ô long (mã 6), 15 hộp Trà shan tuyết (mã 12), và một sản phẩm mới Trà lài 100g (mã 13, giá 95000, 50 hộp). Sản phẩm đã có thì **cộng** số nhập vào tồn kho, giữ nguyên giá. Câu lệnh có sẵn báo lỗi; sửa để chạy đúng, giữ câu `SELECT` cuối (4 cột mã, tên, giá, tồn kho của mọi sản phẩm danh mục Trà, sắp theo mã).
+
+```sql
+INSERT INTO products (id, name, category, price, stock)
+VALUES (6, 'Trà ô long 200g', 'Trà', 140000, 30),
+       (12, 'Trà shan tuyết 100g', 'Trà', 260000, 15),
+       (13, 'Trà lài 100g', 'Trà', 95000, 50)
+ON CONFLICT (id)
+DO UPDATE SET stock = products.stock + EXCLUDED.stock;
+
+SELECT id,
+       name,
+       price,
+       stock
+FROM products
+WHERE category = 'Trà'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Chỉ cập nhật khi giá mới thấp hơn giá đang có: WHERE trong DO UPDATE. Hàng mới nhận ra nhờ old.price IS NULL.">
+Nhà cung cấp gửi bảng giá dụng cụ: Cà phê phin nhôm (mã 1) 49000, Ly sứ men lam (mã 4) 85000, Máy xay cà phê tay (mã 10) 420000, và sản phẩm mới Phin sứ (mã 13, danh mục Dụng cụ, giá 120000, tồn kho 25); các sản phẩm cũ ghi tồn kho 0 trong bảng giá. Cửa hàng chỉ nhận giá mới khi nó **thấp hơn** giá đang bán, và không đụng tới tồn kho của sản phẩm cũ. Viết **một** câu lệnh thêm sản phẩm mới, cập nhật giá theo quy tắc đó, và trả về 7 cột theo thứ tự: mã sản phẩm, tên, danh mục, giá cũ (NULL với sản phẩm mới), giá mới, tồn kho, cột đúng/sai cho biết đó là sản phẩm mới; chỉ gồm các hàng thật sự được thêm hoặc đổi giá.
+
+```sql
+INSERT INTO products (id, name, category, price, stock)
+VALUES (1, 'Cà phê phin nhôm', 'Dụng cụ', 49000, 0),
+       (4, 'Ly sứ men lam', 'Dụng cụ', 85000, 0),
+       (10, 'Máy xay cà phê tay', 'Dụng cụ', 420000, 0),
+       (13, 'Phin sứ', 'Dụng cụ', 120000, 25)
+ON CONFLICT (id)
+DO UPDATE SET price = EXCLUDED.price
+WHERE EXCLUDED.price < products.price
+RETURNING id,
+          name,
+          category,
+          old.price AS gia_cu,
+          new.price AS gia_moi,
+          stock,
+          old.price IS NULL AS sp_moi;
+```
+</Exercise>
+
+Câu lệnh ghi dữ liệu giờ đã trả về được kết quả. Bài tiếp theo đưa chúng vào CTE: xóa, chuyển, ghi nhật ký nhiều bảng trong một câu lệnh với `WITH … RETURNING`, và tìm hiểu khi nào PostgreSQL tính CTE riêng, khi nào gộp nó vào câu truy vấn chính.

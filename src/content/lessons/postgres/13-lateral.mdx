@@ -1,0 +1,328 @@
+---
+title: LATERAL và top-N mỗi nhóm
+description: "Dùng LATERAL để lấy N hàng đầu của mỗi nhóm, giữ hàng không có cặp, trải mảng mà không mất hàng, và biết khi nào chọn nó thay cho window function."
+order: 13
+---
+
+Trang "Khách thân thiết" cần, với mỗi khách ở Hà Nội, **2 đơn gần nhất** của họ: bài toán "top-N mỗi nhóm" (lấy N hàng đứng đầu của từng nhóm). Lộ trình cơ bản cho bạn hai công cụ: truy vấn con (subquery) trong `SELECT` lấy được một giá trị, một cột (column) cho mỗi khách; window function (hàm cửa sổ) `ROW_NUMBER` làm được, nhưng phải đánh số mọi đơn rồi lọc ở câu ngoài. `LATERAL` cho bạn viết thẳng ý "với mỗi khách, lấy **vài hàng (row), vài cột** từ bảng khác".
+
+Bài này giải thích vì sao truy vấn con thường trong `FROM` không nhắc được tới bảng (table) bên trái, `LATERAL` thay đổi điều đó ra sao, và khi nào nên dùng nó thay cho window function.
+
+## Truy vấn con trong FROM không thấy bảng bên trái
+
+Thử viết thẳng ý "với mỗi khách, lấy 2 đơn mới nhất của khách đó" bằng một truy vấn con trong `FROM`:
+
+<Playground engine="postgres" expect="error">
+```sql
+SELECT c.name,
+       g.id,
+       g.ordered_on
+FROM customers AS c
+CROSS JOIN (
+  SELECT o.id, o.ordered_on
+  FROM orders AS o
+  WHERE o.customer_id = c.id
+  ORDER BY o.ordered_on DESC
+  LIMIT 2
+) AS g;
+```
+</Playground>
+
+PostgreSQL báo `invalid reference to FROM-clause entry for table "c"`. Theo quy tắc của SQL, các phần trong `FROM` được tính **độc lập** với nhau rồi mới nối: truy vấn con `g` phải chạy được một mình, mà một mình thì nó không biết `c.id` là gì. Truy vấn con tương quan (correlated subquery, bài cơ bản 20) nhắc được hàng bên ngoài vì nó nằm trong `SELECT` hay `WHERE`, không nằm trong `FROM`.
+
+## LATERAL: cho mỗi hàng bên trái, chạy một truy vấn con
+
+Thêm từ khóa (keyword) `LATERAL` trước truy vấn con, ý nghĩa của câu lệnh (statement) đổi đi: với **mỗi hàng** của các bảng đứng trước, truy vấn con được tính một lần, với `c.id` là mã của hàng đó, rồi ghép mỗi hàng bên trái với các hàng truy vấn con trả về.
+
+<Playground engine="postgres">
+```sql
+SELECT c.id,
+       c.name,
+       g.id AS ma_don,
+       g.ordered_on,
+       g.status
+FROM customers AS c
+CROSS JOIN LATERAL (
+  SELECT o.id,
+         o.ordered_on,
+         o.status
+  FROM orders AS o
+  WHERE o.customer_id = c.id
+  ORDER BY o.ordered_on DESC
+  LIMIT 2
+) AS g
+WHERE c.city = 'Hà Nội'
+ORDER BY c.id, g.ordered_on DESC;
+```
+</Playground>
+
+Bảng kết quả (result set) có 6 hàng của 3 khách:
+
+- Chị Nguyễn Thu Hà (mã 1) có 4 đơn, nhưng `LIMIT 2` trong truy vấn con chỉ giữ 2 đơn mới nhất: đơn 18 (12/11, chờ xác nhận) và đơn 11 (10/9, đã giao).
+- Chị Đặng Gia Linh (6): đơn 17 và 9. Anh Ngô Đức Thịnh (9): đơn 20 và 13.
+
+`LIMIT 2` ở đây áp cho **từng khách**, vì truy vấn con chạy lại cho mỗi khách. Nó khác hẳn `LIMIT 2` ở câu ngoài (chỉ giữ 2 hàng của cả kết quả).
+
+Hà Nội có 4 khách, nhưng chị Dương Hải Yến (mã 12) không có trong kết quả: chị chưa có đơn nào, truy vấn con trả về 0 hàng, và `CROSS JOIN` với 0 hàng thì không còn gì. Giống `INNER JOIN`, nó bỏ những hàng bên trái không có cặp.
+
+## Giữ hàng không có cặp: LEFT JOIN LATERAL … ON true
+
+Muốn giữ mọi khách, kể cả khách chưa có đơn, dùng `LEFT JOIN LATERAL` như `LEFT JOIN` ở bài cơ bản 17. `LEFT JOIN` bắt buộc có `ON`, nhưng điều kiện (condition) nối đã nằm trong truy vấn con (`o.customer_id = c.id`), nên viết `ON true`:
+
+<Playground engine="postgres">
+```sql
+SELECT c.id,
+       c.name,
+       g.id AS don_moi_nhat,
+       g.ordered_on
+FROM customers AS c
+LEFT JOIN LATERAL (
+  SELECT o.id, o.ordered_on
+  FROM orders AS o
+  WHERE o.customer_id = c.id
+  ORDER BY o.ordered_on DESC
+  LIMIT 1
+) AS g
+  ON true
+WHERE c.city = 'Hà Nội'
+ORDER BY c.id;
+```
+</Playground>
+
+Giờ đủ 4 khách Hà Nội, mỗi khách một hàng với đơn mới nhất: chị Hà đơn 18, chị Linh đơn 17, anh Thịnh đơn 20 (cũng là đơn đầu của mỗi khách ở ô trước). Chị Hải Yến có `don_moi_nhat` và `ordered_on` là NULL, như cách `LEFT JOIN` điền NULL cho phía không có cặp.
+
+Bài cơ bản 20 lấy được ngày đơn gần nhất bằng `MAX` trong một truy vấn con ở `SELECT`; muốn thêm mã đơn, trạng thái thì mỗi cột cần một truy vấn con riêng. `LATERAL` trả về bao nhiêu cột cũng được trong **một** truy vấn con.
+
+<Callout type="try">
+Đổi `LIMIT 1` thành `LIMIT 3` và chạy lại. Có 9 hàng: chị Hà 3 hàng, chị Linh 3 hàng (đơn 17, 9, 7), anh Thịnh 2 hàng (anh chỉ có 2 đơn), chị Hải Yến vẫn một hàng NULL.
+</Callout>
+
+## Một truy vấn con, nhiều con số
+
+`LATERAL` cũng hữu ích khi mỗi hàng cần **vài con số** tính từ bảng khác. Với mỗi sản phẩm: được đặt trong bao nhiêu đơn, tổng số lượng, lần đặt gần nhất (tính mọi trạng thái đơn):
+
+<Playground engine="postgres">
+```sql
+SELECT p.id,
+       p.name,
+       t.so_don,
+       t.tong_so_luong,
+       t.lan_cuoi
+FROM products AS p
+CROSS JOIN LATERAL (
+  SELECT COUNT(*) AS so_don,
+         SUM(oi.quantity) AS tong_so_luong,
+         MAX(o.ordered_on) AS lan_cuoi
+  FROM order_items AS oi
+  INNER JOIN orders AS o
+    ON o.id = oi.order_id
+  WHERE oi.product_id = p.id
+) AS t
+ORDER BY p.id;
+```
+</Playground>
+
+Có đủ 12 sản phẩm. Robusta (mã 2) được đặt trong 5 đơn, tổng 9 gói, lần cuối 14/11. Bánh đậu xanh (9) tổng 15 hộp, nhiều nhất. Trà shan tuyết (12) chưa ai đặt: `so_don` là 0, `tong_so_luong` và `lan_cuoi` là NULL.
+
+Lần này `CROSS JOIN` không làm mất Trà shan tuyết: truy vấn con có hàm tổng hợp (aggregate function) mà không có `GROUP BY` luôn trả về **đúng một hàng**, kể cả khi không có hàng nào để gom (bài cơ bản 12). Ba con số được tính trong một lần đọc `order_items` cho mỗi sản phẩm, thay vì ba truy vấn con tương quan riêng.
+
+## Hàm trả về nhiều hàng trong FROM
+
+Những hàm trả về nhiều hàng (set-returning function) như `UNNEST` (bài 6), `JSONB_ARRAY_ELEMENTS` (bài 8), `GENERATE_SERIES` (bài 5) đặt được trong `FROM` như một bảng, và khi đó chúng **tự động** là `LATERAL`: được nhắc tới cột của bảng đứng trước mà không cần ghi từ khóa. Điều này giải quyết cái bẫy ở bài 6: `UNNEST` trong `SELECT` làm mất sản phẩm có mảng NULL hoặc rỗng.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT p.id,
+       p.name,
+       t.tag
+FROM products AS p
+LEFT JOIN UNNEST(p.tags) AS t(tag)
+  ON true
+WHERE p.id IN (1, 6, 12)
+ORDER BY p.id, t.tag;
+```
+</Playground>
+
+Cà phê phin nhôm (mã 1) có 2 hàng, mỗi nhãn một hàng. Trà ô long (6, tags NULL) và Trà shan tuyết (12, mảng rỗng) **vẫn có mặt**, mỗi sản phẩm một hàng với `tag` là NULL, nhờ `LEFT JOIN … ON true`. `AS t(tag)` đặt tên bảng là `t` và tên cột duy nhất của nó là `tag`.
+
+## So sánh với window function
+
+Lấy 2 đơn gần nhất của mỗi khách cũng làm được bằng `ROW_NUMBER` (bài cơ bản 23): đánh số đơn của từng khách từ mới tới cũ trong một CTE (common table expression), rồi giữ những hàng số 1 và 2.
+
+<Playground engine="postgres">
+```sql
+WITH danh_so AS (
+  SELECT o.customer_id,
+         o.id,
+         o.ordered_on,
+         ROW_NUMBER() OVER (PARTITION BY o.customer_id ORDER BY o.ordered_on DESC) AS thu_tu
+  FROM orders AS o
+)
+SELECT c.id,
+       c.name,
+       d.id AS ma_don,
+       d.ordered_on
+FROM customers AS c
+INNER JOIN danh_so AS d
+  ON d.customer_id = c.id
+WHERE c.city = 'Hà Nội'
+  AND d.thu_tu <= 2
+ORDER BY c.id, d.ordered_on DESC;
+```
+</Playground>
+
+Kết quả có cùng 6 đơn như ô `CROSS JOIN LATERAL`; chị Hải Yến cũng vắng mặt vì `INNER JOIN` (muốn giữ thì dùng `LEFT JOIN` và đưa `d.thu_tu <= 2` vào `ON`, bài cơ bản 17). Hai cách khác nhau ở **cách làm việc**:
+
+- Window function đánh số **mọi đơn của mọi khách** (20 đơn) rồi mới lọc. Hợp khi bạn cần top-N cho hầu hết các nhóm: đọc cả bảng một lần thường rẻ hơn.
+- `LATERAL` (với `LIMIT` như ở đây) chạy truy vấn con **cho từng khách được chọn** (ở đây 4 khách Hà Nội). Không có index (chỉ mục), mỗi lần vẫn phải đọc cả `orders` rồi lọc; có index trên `(customer_id, ordered_on)` thì mỗi lần tìm thẳng tới vài đơn mới nhất của khách đó. Vì vậy `LATERAL` hợp khi chỉ cần top-N cho ít nhóm trên bảng lớn có index phù hợp.
+
+`LATERAL` còn gọi được một hàm nhận tham số từ hàng bên trái như `UNNEST(p.tags)`, việc window function không làm được; và gom vài con số của từng hàng bên trái trong một truy vấn con mà không cần `GROUP BY` cả câu ngoài, kèm `LEFT JOIN LATERAL` để giữ hàng không có cặp.
+
+## Bên trong database
+
+Khi truy vấn con `LATERAL` có `LIMIT` hoặc hàm tổng hợp (như các ví dụ truy vấn con trong bài), PostgreSQL phải chạy lại nó cho từng hàng bên trái: kiểu nối **vòng lặp lồng nhau** (nested loop). Truy vấn con đơn giản, không có `LIMIT` hay hàm tổng hợp, thì PostgreSQL có thể viết lại thành phép nối (JOIN) thường và chọn cách nối khác. Chi phí xấp xỉ bằng số hàng bên trái nhân với chi phí một lần chạy truy vấn con. Với 4 khách và 20 đơn thì không đáng kể; với 100000 khách mà truy vấn con phải đọc cả bảng `orders` mỗi lần thì rất chậm. Vì vậy `LATERAL` đi kèm với index đúng cột lọc và sắp xếp của truy vấn con. Bài 14 sẽ dùng `EXPLAIN` để thấy vòng lặp này trong kế hoạch thực thi (execution plan).
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Quên `LATERAL`.** Truy vấn con trong `FROM` nhắc tới bảng bên trái mà không có `LATERAL` báo `invalid reference to FROM-clause entry for table "c"`. Thông báo này dễ làm người học tưởng sai bí danh (alias); thực ra chỉ thiếu một từ khóa.
+</Callout>
+
+<Callout type="warn">
+**`CROSS JOIN LATERAL` làm mất hàng không có cặp.** Khách chưa có đơn biến mất khỏi danh sách "đơn gần nhất", như chị Hải Yến ở trên. Muốn giữ đủ hàng bên trái, viết `LEFT JOIN LATERAL (…) AS g ON true`.
+</Callout>
+
+<Callout type="warn">
+**`ORDER BY … LIMIT` có hàng hòa.** Nếu một khách có hai đơn cùng ngày, `ORDER BY o.ordered_on DESC LIMIT 1` có thể lấy đơn nào cũng được, và mỗi lần chạy có thể khác nhau. Thêm tiêu chí phụ: `ORDER BY o.ordered_on DESC, o.id DESC`. Trong `shop`, không có hai đơn nào cùng ngày đặt, nên các ví dụ trong bài không cần tiêu chí phụ.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| `LATERAL` | Có | Không có: dùng window function hoặc truy vấn con tương quan | Có (8.0.14+) |
+| Hàm trả về nhiều hàng trong `FROM` | Tự động lateral (`UNNEST`, `JSONB_ARRAY_ELEMENTS`…) | `json_each(cột)` trong `FROM` cũng nhắc được bảng bên trái | `JSON_TABLE(cột, …)` |
+
+SQL Server có cùng ý tưởng với tên `CROSS APPLY` và `OUTER APPLY`.
+
+## Tóm tắt
+
+- Truy vấn con thường trong `FROM` không nhắc được tới bảng đứng trước (`invalid reference to FROM-clause entry`). Thêm `LATERAL` thì nó chạy lại cho từng hàng bên trái và dùng được cột của hàng đó.
+- Top-N mỗi nhóm: `CROSS JOIN LATERAL (SELECT … WHERE khớp hàng trái ORDER BY … LIMIT n)`; `LIMIT` áp cho từng hàng bên trái. Thêm tiêu chí phụ khi có thể hòa.
+- `CROSS JOIN LATERAL` bỏ hàng bên trái khi truy vấn con trả về 0 hàng; `LEFT JOIN LATERAL (…) ON true` giữ chúng với NULL. Truy vấn con có hàm tổng hợp mà không có `GROUP BY` luôn trả về một hàng.
+- Hàm trả về nhiều hàng trong `FROM` (`UNNEST`, `JSONB_ARRAY_ELEMENTS`) tự động lateral; `LEFT JOIN UNNEST(…) AS t(cột) ON true` giữ cả hàng có mảng NULL hoặc rỗng.
+- Window function hợp khi cần top-N cho hầu hết các nhóm (đọc bảng một lần); `LATERAL` hợp khi chỉ cần cho ít nhóm, có index phù hợp, hoặc cần gọi hàm (như `UNNEST`) dùng cột của hàng bên trái.
+
+## Bài tập
+
+<Exercise engine="postgres" starter={"SELECT p.id,\n       p.name,\n       x.ordered_on\nFROM products AS p\nCROSS JOIN (\n  SELECT o.ordered_on\n  FROM order_items AS oi\n  INNER JOIN orders AS o\n    ON o.id = oi.order_id\n  WHERE oi.product_id = p.id\n  ORDER BY o.ordered_on\n  LIMIT 1\n) AS x\nORDER BY p.id;\n"} hint="Đọc thông báo lỗi: truy vấn con trong FROM nhắc tới p. Còn thiếu một từ khóa.">
+Câu lệnh có sẵn muốn lấy **ngày đặt đầu tiên** của mỗi sản phẩm (tính mọi trạng thái đơn) nhưng báo lỗi. Sửa để lấy 3 cột: mã sản phẩm, tên, ngày đặt của đơn **sớm nhất** có sản phẩm đó; chỉ gồm các sản phẩm đã từng được đặt; sắp theo mã sản phẩm.
+
+```sql
+SELECT p.id,
+       p.name,
+       x.ordered_on
+FROM products AS p
+CROSS JOIN LATERAL (
+  SELECT o.ordered_on
+  FROM order_items AS oi
+  INNER JOIN orders AS o
+    ON o.id = oi.order_id
+  WHERE oi.product_id = p.id
+  ORDER BY o.ordered_on
+  LIMIT 1
+) AS x
+ORDER BY p.id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Bảng bên trái là products; truy vấn con nối order_items với orders. Nhớ giữ sản phẩm chưa ai đặt.">
+Với **mọi** sản phẩm, kể cả sản phẩm chưa ai đặt, lấy đơn **mới nhất** có sản phẩm đó (tính mọi trạng thái) và số lượng của sản phẩm trong đơn. Lấy 5 cột: mã sản phẩm, tên, mã đơn, ngày đặt, số lượng (NULL nếu chưa ai đặt); sắp theo mã sản phẩm.
+
+```sql
+SELECT p.id,
+       p.name,
+       g.order_id,
+       g.ordered_on,
+       g.quantity
+FROM products AS p
+LEFT JOIN LATERAL (
+  SELECT oi.order_id,
+         o.ordered_on,
+         oi.quantity
+  FROM order_items AS oi
+  INNER JOIN orders AS o
+    ON o.id = oi.order_id
+  WHERE oi.product_id = p.id
+  ORDER BY o.ordered_on DESC
+  LIMIT 1
+) AS g
+  ON true
+ORDER BY p.id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Bảng bên trái là danh sách danh mục (SELECT DISTINCT category …); truy vấn con lấy sản phẩm của danh mục đó, sắp giá giảm dần, LIMIT 2.">
+Với mỗi danh mục, lấy **2 sản phẩm đắt nhất**. Lấy 3 cột: danh mục, tên sản phẩm, giá; sắp theo danh mục, rồi giá giảm dần.
+
+```sql
+SELECT d.category,
+       x.name,
+       x.price
+FROM (
+  SELECT DISTINCT category
+  FROM products
+) AS d
+CROSS JOIN LATERAL (
+  SELECT p.name, p.price
+  FROM products AS p
+  WHERE p.category = d.category
+  ORDER BY p.price DESC
+  LIMIT 2
+) AS x
+ORDER BY d.category, x.price DESC;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="COUNT(*) và COUNT(cột) khác nhau thế nào khi có hàng NULL?">
+Đếm số nhãn của **mọi** sản phẩm, sản phẩm chưa có nhãn (tags NULL hoặc mảng rỗng) ghi 0. Dùng `UNNEST` trong `FROM` (không dùng `CARDINALITY`, để luyện `LEFT JOIN UNNEST`; khi chỉ cần đếm, `COALESCE(CARDINALITY(tags), 0)` ở bài 6 vẫn gọn hơn). Lấy 3 cột: mã sản phẩm, tên, số nhãn; sắp theo mã sản phẩm.
+
+```sql
+SELECT p.id,
+       p.name,
+       COUNT(t.tag) AS so_nhan
+FROM products AS p
+LEFT JOIN UNNEST(p.tags) AS t(tag)
+  ON true
+GROUP BY p.id, p.name
+ORDER BY p.id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Truy vấn con LATERAL tìm đơn đã giao mới nhất của khách (ORDER BY … LIMIT 1) và tính tổng tiền của đơn đó; hoặc hai bước: một LATERAL lấy đơn, một truy vấn con tính tiền.">
+Với mỗi khách có ít nhất một đơn **đã giao**, lấy đơn đã giao **mới nhất** và tổng tiền của đơn đó (cộng số lượng × đơn giá lúc đặt `unit_price` của từng sản phẩm trong đơn). Lấy 4 cột: mã khách, mã đơn, ngày đặt, tổng tiền; sắp theo mã khách.
+
+```sql
+SELECT c.id,
+       g.id AS ma_don,
+       g.ordered_on,
+       g.tong_tien
+FROM customers AS c
+CROSS JOIN LATERAL (
+  SELECT o.id,
+         o.ordered_on,
+         SUM(oi.quantity * oi.unit_price) AS tong_tien
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.customer_id = c.id
+    AND o.status = 'đã giao'
+  GROUP BY o.id, o.ordered_on
+  ORDER BY o.ordered_on DESC
+  LIMIT 1
+) AS g
+ORDER BY c.id;
+```
+</Exercise>
+
+Bài này nhiều lần nói PostgreSQL "chạy truy vấn con cho từng hàng" hay "dùng index". Bài tiếp theo cho bạn tận mắt xem PostgreSQL định làm gì với một câu lệnh: `EXPLAIN` và kế hoạch thực thi.

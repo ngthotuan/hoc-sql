@@ -1,0 +1,445 @@
+---
+title: CTE đệ quy
+description: Dùng WITH RECURSIVE để đi theo quan hệ cha–con tới bất kỳ độ sâu nào (sơ đồ tổ chức, cây danh mục, chuỗi giới thiệu), hiểu phần neo, phần đệ quy và điều kiện dừng, và chặn vòng lặp bằng mảng đường đi hoặc CYCLE.
+order: 11
+---
+
+Cửa hàng có 9 nhân viên. Mỗi người, trừ chủ cửa hàng, có một quản lý trực tiếp, ghi ở cột (column) `manager_id` của bảng (table) `employees`. Chủ cửa hàng hỏi: "Anh Lâm Quốc Bảo quản lý bao nhiêu người, kể cả người dưới quyền của người dưới quyền?". Một phép tự nối (self join, bài cơ bản 18) chỉ đi được một cấp; hai phép nối (JOIN) đi được hai cấp. Nhưng bạn không biết trước cây sâu mấy cấp, và nó có thể sâu thêm khi cửa hàng tuyển người.
+
+Ở bài trước, CTE (common table expression) chỉ đọc bảng hoặc các CTE đứng trước nó. Bài này cho CTE đọc **chính nó**: `WITH RECURSIVE`. Bạn sẽ dùng nó để đi lên, đi xuống theo quan hệ cha–con tới bất kỳ độ sâu nào, và học cách tránh để câu lệnh (statement) chạy mãi không dừng.
+
+Các ví dụ dùng dataset `shop` kèm phần bổ sung cho PostgreSQL (`shop+shop-pg`), có thêm bảng `employees` (sơ đồ tổ chức) và `categories` (cây danh mục của trang web).
+
+## Cấu trúc của một CTE đệ quy
+
+Một CTE đệ quy thường có dạng (`UNION ALL` cũng có thể là `UNION`, xem phần Vòng lặp):
+
+```sql
+WITH RECURSIVE ten_cte AS (
+  phần neo                 -- chạy một lần, cho các hàng khởi đầu
+  UNION ALL
+  phần đệ quy              -- đọc ten_cte, cho các hàng tiếp theo
+)
+SELECT … FROM ten_cte;
+```
+
+PostgreSQL chạy nó theo từng vòng:
+
+1. Chạy **phần neo** (anchor). Kết quả là các hàng (row) đầu tiên, đồng thời là "các hàng mới" của vòng 1.
+2. Chạy **phần đệ quy** (recursive term), trong đó `ten_cte` chỉ là **các hàng mới của vòng trước**, không phải mọi hàng đã có.
+3. Nếu vòng này sinh ra hàng mới, lặp lại bước 2 với chúng. Nếu không sinh ra hàng nào, dừng.
+
+Kết quả cuối là mọi hàng của mọi vòng gộp lại. Ví dụ đơn giản nhất là đếm từ 1 tới 5:
+
+<Playground engine="postgres">
+```sql
+WITH RECURSIVE dem AS (
+  SELECT 1 AS n
+  UNION ALL
+  SELECT n + 1
+  FROM dem
+  WHERE n < 5
+)
+SELECT n
+FROM dem;
+```
+</Playground>
+
+Bảng kết quả (result set) có 5 hàng, 1 tới 5. Phần neo cho hàng `1`. Vòng 2, phần đệ quy đọc hàng `1` và sinh `2`; vòng 3 đọc `2` sinh `3`… Tới vòng đọc hàng `5`, điều kiện (condition) `n < 5` sai, phần đệ quy không sinh hàng nào, và PostgreSQL dừng.
+
+`WHERE n < 5` là **điều kiện dừng**. Thiếu nó, mỗi vòng luôn sinh thêm một hàng và câu lệnh chạy mãi. Trong dữ liệu dạng cây, điều kiện dừng thường không cần viết ra: tới lá của cây, phép nối không tìm được hàng con nào, và vòng đó tự rỗng.
+
+## Đi lên: chuỗi quản lý
+
+Bắt đầu từ một nhân viên, đi ngược lên theo `manager_id` cho tới người không có quản lý:
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+WITH RECURSIVE len AS (
+  SELECT id,
+         name,
+         title,
+         manager_id,
+         0 AS buoc
+  FROM employees
+  WHERE id = 9
+  UNION ALL
+  SELECT e.id,
+         e.name,
+         e.title,
+         e.manager_id,
+         l.buoc + 1
+  FROM employees AS e
+  INNER JOIN len AS l
+    ON e.id = l.manager_id
+)
+SELECT id,
+       name,
+       title,
+       buoc
+FROM len
+ORDER BY buoc;
+```
+</Playground>
+
+Kết quả có 4 hàng: Lục Tuấn Kiệt (mã 9, bước 0) báo cáo cho Kiều Anh Thư (trưởng nhóm online, bước 1), chị Thư báo cáo cho Lâm Quốc Bảo (quản lý bán hàng, bước 2), anh Bảo báo cáo cho Phan Minh Đức (chủ cửa hàng, bước 3).
+
+Đọc kỹ điều kiện nối: `e.id = l.manager_id`, nghĩa là "tìm nhân viên có mã bằng mã quản lý của hàng vừa tìm được". Ở vòng tiếp theo, phần đệ quy đọc hàng của anh Đức; `manager_id` là NULL nên phép nối không khớp hàng nào, và đệ quy dừng. Cột `buoc` cộng thêm 1 mỗi vòng, cho biết hàng đó cách điểm xuất phát bao xa.
+
+## Đi xuống: sơ đồ tổ chức
+
+Đi theo chiều ngược lại thì đảo điều kiện nối: `e.manager_id = q.id`, "tìm những người có quản lý là người vừa tìm được". Mỗi người có thể có nhiều cấp dưới, nên mỗi vòng có thể sinh ra nhiều hàng. Để in sơ đồ theo đúng thứ tự cây, giữ thêm **đường đi** từ gốc tới từng người dưới dạng mảng mã (bài 6):
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+WITH RECURSIVE so_do AS (
+  SELECT id,
+         name,
+         title,
+         1 AS cap,
+         ARRAY[id] AS duong
+  FROM employees
+  WHERE manager_id IS NULL
+  UNION ALL
+  SELECT e.id,
+         e.name,
+         e.title,
+         q.cap + 1,
+         q.duong || e.id
+  FROM employees AS e
+  INNER JOIN so_do AS q
+    ON e.manager_id = q.id
+)
+SELECT cap,
+       name,
+       title,
+       duong
+FROM so_do
+ORDER BY duong;
+```
+</Playground>
+
+Kết quả có đủ 9 nhân viên. Phần neo lấy người không có quản lý (anh Đức, cấp 1, đường đi `{1}`). Vòng 2 tìm ra hai quản lý (`{1,2}` và `{1,3}`), vòng 3 tìm ra 4 người (hai nhân viên kho của chị Hằng, chị Thư và anh Huy), vòng 4 tìm ra 2 nhân viên online dưới chị Thư (`{1,3,6,8}`, `{1,3,6,9}`). Vòng 5 không tìm được ai có quản lý là mã 8 hay 9 nên dừng.
+
+`ORDER BY duong` sắp theo mảng: so phần tử đầu, bằng nhau thì so phần tử tiếp theo. Mảng là phần đầu của mảng khác thì xếp trước, nên `{1,3}` (anh Bảo) đứng ngay trên `{1,3,6}` (chị Thư). Vì vậy mỗi người đứng ngay dưới người quản lý mình, giống sơ đồ cây: anh Đức, rồi chị Hằng và hai nhân viên kho của chị, rồi anh Bảo và nhóm của anh. Cột `cap` cho biết độ sâu: cấp 4 là sâu nhất. Nhánh của anh Bảo (các đường đi bắt đầu bằng `{1,3,…}`) có 4 người dưới quyền: chị Thư, anh Huy, Thảo Vy, Tuấn Kiệt. Đó là câu trả lời cho câu hỏi đầu bài.
+
+## Cây danh mục và tổng hợp theo nhánh
+
+Bảng `categories` là cây danh mục trên trang web: "Tất cả sản phẩm" chia thành "Đồ uống" (gồm "Cà phê", "Trà"), "Đồ ăn" (gồm "Bánh") và "Dụng cụ". Tên các danh mục lá trùng với cột `category` của `products`. Câu hỏi "nhánh Đồ uống có bao nhiêu sản phẩm" cần lấy **mọi** danh mục trong nhánh đó trước, rồi mới nối với sản phẩm:
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+WITH RECURSIVE nhanh AS (
+  SELECT id, name
+  FROM categories
+  WHERE name = 'Đồ uống'
+  UNION ALL
+  SELECT c.id, c.name
+  FROM categories AS c
+  INNER JOIN nhanh AS n
+    ON c.parent_id = n.id
+)
+SELECT n.name AS danh_muc,
+       COUNT(p.id) AS so_san_pham,
+       COALESCE(SUM(p.stock), 0) AS ton_kho
+FROM nhanh AS n
+LEFT JOIN products AS p
+  ON p.category = n.name
+GROUP BY n.name
+ORDER BY n.name;
+```
+</Playground>
+
+CTE `nhanh` tìm ra 3 danh mục: "Đồ uống" (phần neo), "Cà phê" và "Trà" (vòng 2). Câu chính nối với `products`: Cà phê 3 sản phẩm, tồn 165; Trà 3 sản phẩm, tồn 73; "Đồ uống" là danh mục cha, không trực tiếp chứa sản phẩm nào nên là 0 (`LEFT JOIN` giữ nó lại; `COUNT(p.id)` đếm được 0, còn `COALESCE` đổi tổng tồn kho NULL thành 0). Muốn một con số cho cả nhánh, bỏ cột `n.name`, `GROUP BY` và `ORDER BY`: còn một hàng, 6 sản phẩm.
+
+Khi cửa hàng thêm "Cà phê đặc sản" làm con của "Cà phê", câu này tự tính cả nó mà không phải sửa gì: đó là điểm mạnh của đệ quy so với viết sẵn một số phép nối.
+
+## Vòng lặp: khi dữ liệu không còn là cây
+
+Mọi ví dụ trên giả định dữ liệu là một cây: đi lên mãi sẽ tới gốc, đi xuống mãi sẽ tới lá. Nhưng không gì trong bảng `employees` ngăn ai đó ghi nhầm anh Bảo có quản lý là Lục Tuấn Kiệt, người dưới quyền của chính anh. Khi đó đi xuống từ anh Bảo sẽ gặp lại anh Bảo, rồi lại xuống tiếp, mãi mãi: câu lệnh không bao giờ dừng. PostgreSQL không có giới hạn số vòng mặc định; trên server thật, câu lệnh chạy tới khi hết bộ nhớ hoặc chỗ trên đĩa, hoặc bị hủy (ví dụ bởi `statement_timeout`).
+
+<Callout type="warn">
+Đừng thử bỏ điều kiện dừng trong ô thực hành: ô không có giới hạn thời gian và sẽ treo tới khi bạn tải lại trang. Muốn thử trên ô đếm số ở đầu bài, thêm `LIMIT 10` ở câu chính (ở đây `LIMIT` là cái phanh để dừng đệ quy, không phải để chọn "N hàng đầu" như bài cơ bản 9; chính `ORDER BY` làm phanh hỏng): khi câu chính đọc thẳng CTE, PostgreSQL chỉ tính đủ số hàng cần lấy rồi dừng. Câu chính có `ORDER BY` hay `GROUP BY` thì cần mọi hàng, và `LIMIT` không cứu được; có phép nối thì tùy kế hoạch thực thi (execution plan), đừng trông vào nó.
+</Callout>
+
+Cách chặn phổ biến là dùng lại mảng đường đi: trước khi đi tiếp, kiểm tra người vừa tìm được đã có trong đường đi chưa (`= ANY`, bài 6). Ô dưới đây cố ý tạo vòng bằng `UPDATE`: anh Bảo (3) được ghi có quản lý là Lục Tuấn Kiệt (9), nên 3 → 6 → 9 → 3.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+UPDATE employees
+SET manager_id = 9
+WHERE id = 3;
+
+WITH RECURSIVE duoi_quyen AS (
+  SELECT id,
+         name,
+         ARRAY[id] AS duong
+  FROM employees
+  WHERE id = 3
+  UNION ALL
+  SELECT e.id,
+         e.name,
+         d.duong || e.id
+  FROM employees AS e
+  INNER JOIN duoi_quyen AS d
+    ON e.manager_id = d.id
+  WHERE NOT (e.id = ANY(d.duong))
+)
+SELECT id,
+       name,
+       duong
+FROM duoi_quyen
+ORDER BY duong;
+```
+</Playground>
+
+Kết quả có 5 hàng và câu lệnh dừng: anh Bảo cùng 4 người dưới quyền (6, 7, 8, 9). Khi phần đệ quy đi từ Lục Tuấn Kiệt (đường đi `{3,6,9}`) và tìm ra anh Bảo, điều kiện `NOT (e.id = ANY(d.duong))` sai vì 3 đã có trong đường đi, nên hàng đó bị loại và nhánh dừng lại. Cách này chặn được vòng nhưng không cho biết vòng nằm ở đâu.
+
+PostgreSQL 14 trở đi có sẵn mệnh đề (clause) `CYCLE` làm việc này, và còn đánh dấu chỗ gặp vòng:
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+UPDATE employees
+SET manager_id = 9
+WHERE id = 3;
+
+WITH RECURSIVE duoi_quyen AS (
+  SELECT id, name
+  FROM employees
+  WHERE id = 3
+  UNION ALL
+  SELECT e.id, e.name
+  FROM employees AS e
+  INNER JOIN duoi_quyen AS d
+    ON e.manager_id = d.id
+) CYCLE id SET co_vong USING duong
+SELECT id,
+       name,
+       co_vong
+FROM duoi_quyen;
+```
+</Playground>
+
+Kết quả có 6 hàng, và câu lệnh dừng:
+
+- Năm hàng có `co_vong` là `false`: anh Bảo và 4 người dưới quyền (6, 7, 8, 9).
+- Hàng có `co_vong` là `true` là anh Bảo **lần nữa**, tìm thấy qua Lục Tuấn Kiệt. PostgreSQL vẫn ghi hàng này ra để bạn thấy vòng ở đâu, nhưng không đi tiếp từ nó.
+
+`CYCLE id SET co_vong USING duong` nghĩa là: theo dõi cột `id`, thêm vào CTE một cột `duong` chứa đường đi (câu chính không chọn nên không hiện), và thêm cột `co_vong`, đánh dấu `true` khi gặp lại một `id` đã có trên đường đi. Muốn bỏ hàng bị lặp khỏi kết quả, thêm `WHERE NOT co_vong` vào câu chính.
+
+<Callout type="try">
+Thêm `duong` vào danh sách cột của câu chính và chạy lại (chạy lại được ngay, không cần Khôi phục). Đường đi hiện dạng `{(3),(6),(9),(3)}`: mã 3 xuất hiện hai lần ở hàng bị đánh dấu. Mỗi phần tử nằm trong ngoặc tròn vì là một bộ giá trị (kiểu `record` của PostgreSQL) gồm các cột được theo dõi: `CYCLE` theo dõi được nhiều cột cùng lúc, ví dụ `CYCLE id, name`.
+</Callout>
+
+Một cách chặn khác, thô hơn nhưng chạy được trên mọi database: **giới hạn độ sâu**. Thêm cột đếm cấp vào CTE và điều kiện `WHERE d.cap < giới_hạn` vào phần đệ quy:
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+UPDATE employees
+SET manager_id = 9
+WHERE id = 3;
+
+WITH RECURSIVE duoi_quyen AS (
+  SELECT id,
+         name,
+         1 AS cap
+  FROM employees
+  WHERE id = 3
+  UNION ALL
+  SELECT e.id,
+         e.name,
+         d.cap + 1
+  FROM employees AS e
+  INNER JOIN duoi_quyen AS d
+    ON e.manager_id = d.id
+  WHERE d.cap < 6
+)
+SELECT cap,
+       COUNT(*) AS so_nguoi,
+       ARRAY_AGG(id ORDER BY id) AS ma
+FROM duoi_quyen
+GROUP BY cap
+ORDER BY cap;
+```
+</Playground>
+
+Câu lệnh dừng ở cấp 6, nhưng nhóm anh Bảo thật ra chỉ sâu 3 cấp. Từ cấp 4, cột `ma` lặp lại đúng như cấp 1–3: `{3}`, rồi `{6,7}`, rồi `{8,9}`. Dấu hiệu nhận ra là có hàng ở đúng **cấp giới hạn**: cây thật không chạm tới nó. Trên dữ liệu thật, đặt giới hạn rộng hơn nhiều so với độ sâu có thể có (ví dụ 50), và kiểm `MAX(cap)` sau khi chạy.
+
+<Callout type="note">
+Dùng `UNION` (bỏ hàng trùng) thay cho `UNION ALL` cũng chặn được vòng lặp, nhưng chỉ khi hàng lặp lại **giống hệt** hàng cũ. Thêm một cột đếm cấp hay đường đi là mỗi hàng đều khác nhau, và `UNION` không còn tác dụng chặn.
+</Callout>
+
+## Bên trong database
+
+PostgreSQL giữ hai bảng tạm khi chạy CTE đệ quy: **bảng kết quả** (mọi hàng đã sinh ra) và **bảng làm việc** (chỉ các hàng mới của vòng vừa xong). Mỗi vòng, phần đệ quy chỉ đọc bảng làm việc, kết quả của nó thay bảng làm việc cũ và được nối thêm vào bảng kết quả. Vì vậy mỗi vòng chỉ xử lý những hàng mới, không phải đọc lại từ đầu, và một cây 9 người được duyệt qua 4 vòng có sinh hàng (vòng thứ 5 rỗng thì dừng).
+
+Trên bảng lớn, mỗi vòng là một phép nối giữa bảng làm việc và bảng gốc theo cột cha (`manager_id`, `parent_id`). Index (chỉ mục) trên cột đó giúp mỗi vòng tìm con nhanh; thiếu nó, mỗi vòng phải đọc lại cả bảng.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Đảo chiều điều kiện nối.** Đi xuống là `con.manager_id = cte.id`; đi lên là `cha.id = cte.manager_id`. Viết nhầm chiều thì câu lệnh vẫn chạy nhưng đi sai hướng: muốn tìm người dưới quyền anh Bảo lại ra chuỗi cấp trên của anh. Kiểm tra bằng cách đọc thành lời: "tìm nhân viên **có quản lý là** người vừa tìm được".
+</Callout>
+
+<Callout type="warn">
+**Không có gì bảo đảm vòng lặp dừng.** Bộ đếm không có `WHERE n < …`, hay dữ liệu cây bị ghi thành vòng, làm câu lệnh chạy tới khi hết bộ nhớ. Với dữ liệu do người nhập, luôn có `CYCLE` hoặc giới hạn độ sâu.
+</Callout>
+
+<Callout type="warn">
+**Dùng hàm tổng hợp (aggregate function) trong phần đệ quy.** `COUNT`, `SUM`… trong phần đệ quy báo `aggregate functions are not allowed in a recursive query's recursive term`: mỗi vòng chỉ thấy các hàng mới, nên "tổng" ở đó không có nghĩa. Tính toán trên toàn bộ cây ở **câu chính**, sau khi CTE đã duyệt xong.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Cú pháp | `WITH RECURSIVE` | `WITH RECURSIVE` | `WITH RECURSIVE` (từ 8.0) |
+| Giới hạn số vòng | Không có (xem cảnh báo về `LIMIT` ở trên) | Không có (`LIMIT` ở câu chính hoạt động như PostgreSQL) | `cte_max_recursion_depth`, mặc định 1000 vòng thì báo lỗi |
+| Chặn vòng lặp | `CYCLE` (từ 14), hoặc mảng đường đi | Tự ghép chuỗi đường đi và `INSTR` | Tự ghép chuỗi đường đi và `LOCATE` |
+
+Trên SQLite và MySQL không có kiểu mảng, nên đường đi thường được giữ bằng một chuỗi như `'/1/3/6/'`, và kiểm tra vòng bằng tìm chuỗi con. Trên MySQL, kiểu và độ dài cột của CTE đệ quy lấy theo phần neo, nên cột đường đi phải được `CAST(… AS CHAR(200))` đủ rộng ở phần neo, không thì chuỗi dài ra sẽ báo lỗi `Data too long`.
+
+## Tóm tắt
+
+- `WITH RECURSIVE tên AS (phần neo UNION ALL phần đệ quy)`: phần neo chạy một lần; phần đệ quy đọc **các hàng mới của vòng trước** và lặp tới khi không sinh thêm hàng.
+- Đi lên cây: `cha.id = cte.manager_id`; đi xuống: `con.manager_id = cte.id`. Thêm cột đếm cấp (`cap + 1`) để biết độ sâu, và mảng đường đi (`duong || id`) để sắp theo thứ tự cây.
+- Đếm, cộng trên cả cây (hàm tổng hợp) ở câu chính, sau khi CTE duyệt xong; nối với bảng dữ liệu (như `products`) cũng thường làm ở câu chính.
+- Điều kiện dừng: bộ đếm cần `WHERE`; cây dừng ở lá. Dữ liệu có thể có vòng thì dùng `CYCLE cột SET cờ USING đường_đi` (PostgreSQL 14+) hoặc giới hạn độ sâu.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="Bảng customers có cột referred_by (ai giới thiệu khách này). Bắt đầu từ khách 9 và đi lên theo referred_by.">
+Khách Ngô Đức Thịnh (mã 9) được ai giới thiệu, và người đó lại được ai giới thiệu…? Lấy chuỗi giới thiệu từ khách 9 ngược lên tới người tự tìm đến cửa hàng, gồm 3 cột: số bước (khách 9 là 0, người giới thiệu trực tiếp là 1…), mã khách, tên khách; sắp theo số bước.
+
+```sql
+WITH RECURSIVE chuoi AS (
+  SELECT 0 AS buoc,
+         id,
+         name,
+         referred_by
+  FROM customers
+  WHERE id = 9
+  UNION ALL
+  SELECT ch.buoc + 1,
+         c.id,
+         c.name,
+         c.referred_by
+  FROM customers AS c
+  INNER JOIN chuoi AS ch
+    ON c.id = ch.referred_by
+)
+SELECT buoc,
+       id,
+       name
+FROM chuoi
+ORDER BY buoc;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" starter={"WITH RECURSIVE duoi_quyen AS (\n  SELECT id,\n         name,\n         manager_id\n  FROM employees\n  WHERE id = 3\n  UNION ALL\n  SELECT e.id,\n         e.name,\n         e.manager_id\n  FROM employees AS e\n  INNER JOIN duoi_quyen AS d\n    ON e.id = d.manager_id\n)\nSELECT id, name\nFROM duoi_quyen\nWHERE id <> 3\nORDER BY id;\n"} hint="Đọc điều kiện nối thành lời. Đi xuống là tìm những người có quản lý là người vừa tìm được.">
+Câu lệnh có sẵn muốn liệt kê mọi người **dưới quyền** anh Lâm Quốc Bảo (mã 3, không tính chính anh), ở mọi cấp, nhưng lại ra cấp trên của anh. Sửa để lấy 2 cột: mã nhân viên, tên; sắp theo mã.
+
+```sql
+WITH RECURSIVE duoi_quyen AS (
+  SELECT id,
+         name,
+         manager_id
+  FROM employees
+  WHERE id = 3
+  UNION ALL
+  SELECT e.id,
+         e.name,
+         e.manager_id
+  FROM employees AS e
+  INNER JOIN duoi_quyen AS d
+    ON e.manager_id = d.id
+)
+SELECT id, name
+FROM duoi_quyen
+WHERE id <> 3
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Phần neo là các quản lý trực tiếp của chủ cửa hàng, mỗi người mang mã của chính mình làm 'trưởng nhánh'. Phần đệ quy truyền nguyên mã trưởng nhánh xuống. Câu chính GROUP BY trưởng nhánh.">
+Với mỗi người báo cáo **trực tiếp** cho chủ cửa hàng (mã 1), đếm số người trong cả nhánh của họ (mọi cấp dưới, **không** tính chính họ). Lấy 3 cột: mã người đó, tên người đó, số người dưới quyền; sắp theo mã.
+
+```sql
+WITH RECURSIVE nhanh AS (
+  SELECT id, id AS truong_nhanh
+  FROM employees
+  WHERE manager_id = 1
+  UNION ALL
+  SELECT e.id, n.truong_nhanh
+  FROM employees AS e
+  INNER JOIN nhanh AS n
+    ON e.manager_id = n.id
+)
+SELECT t.id,
+       t.name,
+       COUNT(*) - 1 AS so_nguoi
+FROM nhanh AS n
+INNER JOIN employees AS t
+  ON t.id = n.truong_nhanh
+GROUP BY t.id, t.name
+ORDER BY t.id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Giữ đường đi là mảng tên (ARRAY[name], rồi duong || c.name). Câu chính lấy những danh mục có sản phẩm bằng phép nối.">
+Trang web cần "đường dẫn" cho mỗi danh mục lá có sản phẩm, ví dụ `{"Tất cả sản phẩm","Đồ uống","Cà phê"}`. Với mỗi danh mục **có ít nhất một sản phẩm**, lấy 3 cột: tên danh mục, đường dẫn (mảng tên từ gốc tới danh mục đó), số sản phẩm; sắp theo tên danh mục.
+
+```sql
+WITH RECURSIVE cay AS (
+  SELECT id,
+         name,
+         ARRAY[name] AS duong
+  FROM categories
+  WHERE parent_id IS NULL
+  UNION ALL
+  SELECT c.id,
+         c.name,
+         cay.duong || c.name
+  FROM categories AS c
+  INNER JOIN cay
+    ON c.parent_id = cay.id
+)
+SELECT cay.name,
+       cay.duong,
+       COUNT(*) AS so_san_pham
+FROM cay
+INNER JOIN products AS p
+  ON p.category = cay.name
+GROUP BY cay.name, cay.duong
+ORDER BY cay.name;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Tự viết câu UPDATE trước. Đi xuống từ người không có quản lý thì không bao giờ vào vòng; những ai không được tìm thấy là những người bị tách khỏi cây (NOT IN, bài cơ bản 19).">
+Ai đó ghi nhầm quản lý của Kiều Anh Thư (mã 6) thành Mạc Thảo Vy (mã 8), người dưới quyền của chính chị. Ở đầu ô, viết câu `UPDATE` tạo ra lỗi đó. Sau đó tìm những nhân viên **không còn** nằm trong cây bắt đầu từ chủ cửa hàng (không đi xuống tới được từ người không có quản lý). Lấy 3 cột: mã nhân viên, tên, mã quản lý; sắp theo mã.
+
+```sql
+UPDATE employees
+SET manager_id = 8
+WHERE id = 6;
+
+WITH RECURSIVE cay AS (
+  SELECT id
+  FROM employees
+  WHERE manager_id IS NULL
+  UNION ALL
+  SELECT e.id
+  FROM employees AS e
+  INNER JOIN cay
+    ON e.manager_id = cay.id
+)
+SELECT id,
+       name,
+       manager_id
+FROM employees
+WHERE id NOT IN (SELECT id FROM cay)
+ORDER BY id;
+```
+</Exercise>
+
+CTE đệ quy là một cách tính trên nhiều hàng liên quan. Bài tiếp theo quay lại window function (hàm cửa sổ, bài cơ bản 23) và đi sâu hơn: so sánh với hàng trước, hàng sau (`LAG`, `LEAD`), tính trên khung cửa sổ trượt (`ROWS BETWEEN`), và lọc ngay trong hàm tổng hợp với `FILTER`.

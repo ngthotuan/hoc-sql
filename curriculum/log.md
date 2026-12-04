@@ -14,6 +14,19 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-04: postgres/06–15 (kiểu dữ liệu mạnh, ghi dữ liệu, truy vấn nâng cao, hiệu năng)
+- Đã làm (done, reviewer PASS): 06 mảng (vòng 2), 07 JSONB cơ bản (vòng 4), 08 JSONB nâng cao (vòng 1), 09 UPSERT/RETURNING (vòng 3), 10 CTE ghi dữ liệu và MATERIALIZED (vòng 3), 11 CTE đệ quy (vòng 5), 12 window chuyên sâu (vòng 2), 13 LATERAL (vòng 4), 14 EXPLAIN (vòng 7).
+- Còn dang dở: 15 các loại index (drafting). Đã sửa hết BLOCKER/MAJOR của 5 vòng (vòng 5 còn 1 BLOCKER: bài tập cần ghi "không chạy ANALYZE"; đã sửa, thêm bài tập thứ tự cột); vòng 6 đang chạy lúc commit. Lần sau: lấy kết quả vòng 6 (hoặc gọi reviewer mới) trước khi viết bài 16.
+- Vượt quy tắc 3 vòng ở 14 (7 vòng) và 15: các vòng sau chủ yếu bắt bài tập chép playground và đề chấm bằng chuỗi kế hoạch còn chỗ mơ hồ; mỗi vòng sửa dứt điểm.
+- Vượt quy tắc 3 vòng ở 07, 11, 13: mỗi vòng chỉ còn 1–2 lỗi cụ thể (điều kiện bài tập không loại hàng, SELECT cuối không lộ giá trị UPDATE, khẳng định sai về LIMIT trong đệ quy, LATERAL/nested loop), sửa dứt điểm nên tiếp tục.
+- Công cụ:
+  - Dataset ghép bằng "+": `dataset="shop+shop-pg"` (fetchDataset, validator, scripts/sql.mjs đều hiểu). Dataset mới: `shop-pg` (products.tags, products.attrs JSONB, employees, categories), `shop-big-pg` (orders_big 200000 hàng, ANALYZE lấy mẫu toàn bảng), `index-big-pg` (reviews_big, visits). Mô tả trong datasets.md.
+  - Ô PostgreSQL, validator, sql.mjs: mảng và JSON/JSONB hiển thị đúng dạng chữ PostgreSQL (`{a,"b c"}`, `{"k": 1}`) qua `parsers`; gặp lỗi `cannot run inside a transaction block` (VACUUM) thì chạy lại từng câu.
+  - Validator: câu có ANALYZE coi là volatile (EXPLAIN ANALYZE in thời gian).
+- syllabus: 06 thêm CARDINALITY, ARRAY_APPEND, ARRAY_REMOVE; 07 thêm JSON; 08 thêm JSONB_ARRAY_ELEMENTS_TEXT, JSONB_OBJECT_KEYS, JSONB_PATH_EXISTS, STORED; 10 thêm NULLIF; 11 thêm CYCLE, USING (bỏ USING khỏi 15); 12 thêm UNBOUNDED, LAST_VALUE; 15 thêm VACUUM (bỏ khỏi 16, ghi notes), DATERANGE; 19 đổi DO thành "DO $$" để không đụng DO NOTHING/DO UPDATE.
+- Quyết định nội dung đáng nhớ: GIN phục vụ @> không phục vụ = ANY/->>; CTE ghi chạy đan xen với câu chính, khóa ngoại kiểm cuối câu, UNIQUE/CHECK kiểm từng hàng; CTE gộp khi nhắc một lần (minh họa bằng chia cho 0 với MATERIALIZED); LATERAL có LIMIT/tổng hợp mới là nested loop; PostgreSQL 18 có RETURNING old/new và skip scan; Index Only Scan cần VACUUM.
+- Ngoài phạm vi bài (báo người dùng): ô thực hành không có timeout hay nút hủy; câu đệ quy không dừng làm treo ô tới khi tải lại trang.
+
 ## 2026-12-03: postgres/01–05 (nền tảng PostgreSQL, ngày giờ)
 - Đã làm: 01 làm quen (viết lại hoàn toàn bản nháp, PASS vòng 2), 02 kiểu dữ liệu (PASS vòng 4), 03 IDENTITY/SEQUENCE/UUID (PASS vòng 4), 04 schema và search_path (PASS vòng 3), 05 ngày giờ và múi giờ (PASS vòng 3).
 - Vượt quy tắc 3 vòng ở 02 và 03: mỗi vòng chỉ còn 1–2 lỗi cụ thể (bài tập không lộ giá trị nhập, đề không nói kiểu kết quả nên lời giải đúng bị chấm sai, ví dụ "số hóa đơn" mâu thuẫn với lời khuyên), sửa dứt điểm nên tiếp tục.

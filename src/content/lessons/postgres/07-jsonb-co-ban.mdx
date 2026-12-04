@@ -1,0 +1,298 @@
+---
+title: JSONB cơ bản
+description: Lưu thuộc tính khác nhau của từng sản phẩm trong một cột JSONB, đọc giá trị bằng -> và ->>, lọc bằng @> và ?, và tạo JSON từ dữ liệu bảng bằng JSONB_BUILD_OBJECT và JSONB_AGG.
+order: 7
+---
+
+Mỗi loại sản phẩm của cửa hàng có những thông tin riêng. Cà phê có khối lượng, vùng trồng, độ rang. Dụng cụ có chất liệu, dung tích, có rửa bằng máy được không. Bánh có hạn dùng. Nếu mỗi thông tin là một cột (column) của bảng (table) `products`, bảng sẽ có hàng chục cột mà phần lớn ô là NULL, và mỗi lần nhập loại hàng mới lại phải `ALTER TABLE`.
+
+Bài trước, cột mảng cho phép một ô chứa nhiều giá trị cùng kiểu. Bài này giới thiệu **JSONB**: một ô chứa cả một cấu trúc gồm tên và giá trị, có thể lồng nhau, mỗi hàng (row) một cấu trúc khác nhau. Bạn sẽ học cách đọc giá trị bằng `->` và `->>`, lọc bằng `@>` và `?`, và chiều ngược lại: tạo JSON từ dữ liệu bảng bằng `JSONB_BUILD_OBJECT`, `JSONB_AGG`.
+
+Các ví dụ dùng dataset `shop` kèm phần bổ sung cho PostgreSQL như bài trước: bảng `products` có thêm cột `attrs` kiểu `JSONB` chứa thuộc tính riêng của từng sản phẩm.
+
+## JSON và JSONB
+
+JSON là định dạng chữ phổ biến để trao đổi dữ liệu giữa các chương trình. Một giá trị JSON là một trong các loại:
+
+- **object**: các cặp `"tên": giá_trị` trong ngoặc nhọn, ví dụ `{"weight_g": 500, "roast": "đậm"}`. Key (tên) luôn trong nháy kép.
+- **array** (mảng JSON): danh sách trong ngoặc vuông, ví dụ `["hạt", "bột"]`.
+- chuỗi `"đậm"` (nháy kép), số `500`, `true`/`false`, và `null`.
+
+PostgreSQL có hai kiểu cho JSON. `JSON` lưu **nguyên văn** chuỗi bạn đưa vào (sau khi kiểm tra đúng cú pháp). `JSONB` phân tích chuỗi rồi lưu ở dạng nhị phân (chữ B là binary):
+
+<Playground engine="postgres">
+```sql
+SELECT '{"b": 1,  "a": 2, "a": 3}'::JSON AS kieu_json,
+       '{"b": 1,  "a": 2, "a": 3}'::JSONB AS kieu_jsonb;
+
+SELECT '{"weight_g": 500, "roast": "đậm"}'::JSONB
+       = '{"roast":"đậm","weight_g":500}'::JSONB AS bang_nhau;
+```
+</Playground>
+
+Ở bảng đầu, cột `kieu_json` giữ nguyên mọi thứ: hai dấu cách sau `1,`, thứ tự key, và cả key `"a"` bị lặp hai lần. Cột `kieu_jsonb` chỉ còn `{"a": 3, "b": 1}`: key trùng giữ giá trị **cuối cùng** (3), các key được sắp lại, dấu cách thừa bị bỏ. Thứ tự key trong JSONB do PostgreSQL quyết định (key ngắn trước, cùng độ dài thì theo thứ tự byte), không phải thứ tự bạn viết.
+
+Bảng thứ hai ra `true`: với JSONB, hai object có cùng các cặp tên và giá trị là bằng nhau, dù viết khác thứ tự và khác dấu cách. Kiểu `JSON` thậm chí không có phép `=`: thử `'{"a": 1}'::JSON = '{"a": 1}'::JSON` sẽ báo `operator does not exist: json = json`.
+
+Hầu hết trường hợp nên dùng **JSONB**: đọc một key không phải phân tích lại cả chuỗi, có các phép lọc `@>` và `?` ở phần sau, và có index (chỉ mục) GIN phục vụ `@>`, `?` (bài 15). `JSON` chỉ hợp khi bạn cần giữ nguyên văn bản gốc (ví dụ lưu lại đúng chuỗi một hệ thống khác gửi tới để đối chiếu).
+
+Đây là cột `attrs` của cửa hàng:
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id,
+       name,
+       attrs
+FROM products
+ORDER BY id;
+```
+</Playground>
+
+Mỗi sản phẩm có một bộ key riêng. Cà phê Robusta (mã 2) có `weight_g`, `origin`, `roast`, `grind`; trong đó `origin` là một object lồng bên trong (`{"province": "Đắk Lắk"}`) và `grind` là một mảng JSON (`["hạt", "bột"]`). Ly sứ men lam (4) có `material`, `size_ml`, `dishwasher`. Bánh pía (8) chỉ có `weight_g` và `expiry_days`. Không sản phẩm nào phải mang những key không liên quan tới nó.
+
+## Đọc giá trị: -> và ->>
+
+Hai toán tử đọc giá trị theo tên key:
+
+- `attrs -> 'origin'` trả về giá trị dưới dạng **JSONB**. Vì kết quả vẫn là JSONB, bạn đi tiếp vào trong được: `attrs -> 'origin' -> 'province'`.
+- `attrs ->> 'roast'` trả về giá trị dưới dạng **chữ** (`TEXT`), không còn nháy kép của JSON. Dùng nó ở bước cuối, khi cần một giá trị để hiển thị, so sánh, ép kiểu.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id,
+       name,
+       attrs -> 'origin' AS vung,
+       attrs -> 'origin' ->> 'province' AS tinh,
+       attrs ->> 'roast' AS do_rang,
+       attrs -> 'grind' -> 0 AS dang_dau
+FROM products
+WHERE category IN ('Cà phê', 'Trà')
+ORDER BY id;
+```
+</Playground>
+
+Bảng kết quả (result set) có 6 sản phẩm cà phê và trà:
+
+- Cột `vung` là JSONB, nên hiện cả object, ví dụ `{"farm": "Cầu Đất", "province": "Lâm Đồng"}` của Arabica (3).
+- Cột `tinh` đi tiếp một bước bằng `->>`, ra chữ `Lâm Đồng`. Nếu bước cuối dùng `->`, bạn sẽ nhận `"Lâm Đồng"` (giá trị JSON, còn nháy kép).
+- Cột `do_rang` là NULL ở 3 loại trà: chúng không có key `roast`. Đọc một key không tồn tại cho ra NULL, không báo lỗi.
+- Cột `dang_dau` dùng `-> 0` để lấy phần tử đầu của mảng JSON `grind`: `"hạt"` ở cả ba loại cà phê. Phần tử mảng JSON đánh số từ **0**, khác với mảng của PostgreSQL ở bài trước (bắt đầu từ 1). Trà không có `grind` nên ra NULL.
+
+`->>` luôn trả về chữ, kể cả khi giá trị JSON là số. Muốn tính toán hay so sánh như số, ép kiểu (bài 2):
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id,
+       name,
+       (attrs ->> 'weight_g')::INTEGER AS khoi_luong,
+       price * 100 / (attrs ->> 'weight_g')::INTEGER AS gia_100g
+FROM products
+WHERE (attrs ->> 'weight_g')::INTEGER >= 250
+ORDER BY khoi_luong DESC, id;
+```
+</Playground>
+
+Có 5 sản phẩm nặng từ 250 g trở lên: hai gói cà phê 500 g (Robusta, Culi), Bánh pía 400 g, Arabica và Bánh đậu xanh 250 g. Trà 100–200 g bị loại, dụng cụ cũng bị loại vì không có `weight_g` (ép NULL vẫn là NULL, và NULL không thỏa `>=`). Cột `gia_100g` cho thấy trong 5 sản phẩm này, Arabica đắt nhất tính trên mỗi 100 g: 66000 đồng mỗi 100 g, so với 24000 của Robusta. Phép chia ở đây là chia số nguyên vì cả hai vế là số nguyên: phần lẻ (nếu có) bị bỏ; với dữ liệu này các phép chia đều chia hết.
+
+## Lọc: @> và ?
+
+Lọc theo giá trị trong JSONB có thể viết bằng `->>` như trên. PostgreSQL còn hai toán tử dành riêng cho JSONB:
+
+- `attrs @> '{"roast": "đậm"}'`: **chứa**, giống `@>` của mảng ở bài trước. Đúng khi `attrs` có mọi cặp tên và giá trị trong object bên phải, kể cả cặp nằm trong object lồng, với điều kiện (condition) bên phải viết lại đúng cấu trúc lồng đó.
+- `attrs ? 'dishwasher'`: đúng khi `attrs` **có key** `dishwasher` ở cấp ngoài cùng, giá trị là gì cũng được.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id, name
+FROM products
+WHERE attrs @> '{"roast": "đậm"}'
+ORDER BY id;
+
+SELECT id, name
+FROM products
+WHERE attrs @> '{"origin": {"province": "Lâm Đồng"}}'
+ORDER BY id;
+
+SELECT id,
+       name,
+       attrs -> 'dishwasher' AS rua_may
+FROM products
+WHERE attrs ? 'dishwasher'
+ORDER BY id;
+```
+</Playground>
+
+- Bảng đầu: Robusta (2) và Culi (11) là hai loại rang đậm. Arabica rang `"vừa"` nên bị loại.
+- Bảng thứ hai: Arabica (3) và Trà ô long (6) đến từ Lâm Đồng. Object bên phải lồng giống cấu trúc trong `attrs`: `origin` chứa `province`. Viết thẳng `attrs @> '{"province": "Lâm Đồng"}'` thì ra 0 hàng, không báo lỗi, vì `province` không nằm ở cấp ngoài cùng. Arabica còn có thêm `farm`, nhưng `@>` chỉ cần có đủ những gì bên phải yêu cầu.
+- Bảng thứ ba có Ly sứ men lam (4) với `true` và Bình giữ nhiệt (5) với `false`. `?` chỉ hỏi "có key này không", nên Bình giữ nhiệt vẫn có mặt dù **không** rửa máy được. Muốn tìm thứ rửa máy được, viết `attrs @> '{"dishwasher": true}'`.
+
+<Callout type="try">
+Thử `WHERE attrs @> '{"grind": ["bột"]}'`. Với mảng JSON, `@>` đúng khi mảng trong `attrs` chứa các phần tử bên phải: kết quả là Robusta và Culi (có `["hạt", "bột"]`), không có Arabica (chỉ `["hạt"]`).
+</Callout>
+
+## Tạo JSON từ dữ liệu bảng
+
+Chiều ngược lại cũng thường gặp: một ứng dụng web muốn nhận dữ liệu dạng JSON. Thay vì để chương trình ghép chuỗi, PostgreSQL tạo JSON trực tiếp:
+
+- `JSONB_BUILD_OBJECT('tên1', giá_trị1, 'tên2', giá_trị2, …)`: tạo một object từ các cặp tên, giá trị.
+- `JSONB_AGG(giá_trị ORDER BY …)`: hàm tổng hợp (aggregate function), gom giá trị của nhóm thành một mảng JSON, giống `ARRAY_AGG` ở bài trước.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id,
+       JSONB_BUILD_OBJECT('name', name, 'email', email, 'phone', phone) AS lien_he
+FROM customers
+WHERE city = 'Hà Nội'
+ORDER BY id;
+
+SELECT o.id,
+       JSONB_BUILD_OBJECT(
+         'id', o.id,
+         'customer', c.name,
+         'items', JSONB_AGG(
+                    JSONB_BUILD_OBJECT('product', p.name, 'quantity', oi.quantity)
+                    ORDER BY p.id
+                  )
+       ) AS don_hang
+FROM orders AS o
+INNER JOIN customers AS c
+  ON c.id = o.customer_id
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+INNER JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.status = 'đang giao'
+GROUP BY o.id, c.name
+ORDER BY o.id;
+```
+</Playground>
+
+Bảng đầu có 4 khách ở Hà Nội. Ngô Đức Thịnh (mã 9) không có email và số điện thoại: NULL của SQL thành `null` của JSON, key vẫn có mặt: `{"name": "Ngô Đức Thịnh", "email": null, "phone": null}`.
+
+Bảng thứ hai có 3 đơn đang giao, mỗi đơn là một object lồng mảng các món. Đơn 15 của Trịnh Quang Vinh có 2 món nên `items` có 2 object; đơn 16, 19 có 1 món. Câu này gom nhóm (GROUP BY) theo đơn như các câu báo cáo ở lộ trình cơ bản, chỉ khác là `JSONB_AGG` gom các món thành mảng JSON thay vì cộng tiền. Để ý thứ tự key: bạn viết `id`, `customer`, `items` nhưng kết quả là `{"id": …, "items": […], "customer": …}`, vì JSONB tự sắp key như ở phần đầu bài.
+
+## Bên trong database
+
+JSONB lưu mỗi object dưới dạng nhị phân, với danh sách key **đã sắp xếp** ở phần đầu kèm vị trí giá trị của từng key. Khi bạn đọc `attrs ->> 'roast'`, PostgreSQL tìm key trong danh sách đã sắp (nhanh, không phải đọc lại cả chuỗi), rồi nhảy thẳng tới giá trị. Kiểu `JSON` thì phải phân tích lại cả chuỗi chữ mỗi lần đọc. Đó cũng là lý do JSONB sắp lại key và bỏ key trùng: thứ tự key không còn là thứ tự bạn viết.
+
+Một ô JSONB vẫn là **một giá trị** của hàng, giống mảng: đọc một key là đọc cả ô từ đĩa, và sửa một key là ghi lại cả ô (và một phiên bản mới của cả hàng, như mảng ở bài trước). JSONB vài key như `attrs` (ô lớn nhất chưa tới 200 byte) không thành vấn đề; một tài liệu JSON vài trăm KB trong mỗi hàng thì có.
+
+Về index: index GIN (giống cột mảng) phục vụ `@>` và `?` trên cả cột JSONB. Điều kiện kiểu `attrs ->> 'roast' = 'đậm'` không dùng được index GIN này, nhưng có thể có index riêng cho đúng biểu thức (expression) `attrs ->> 'roast'`. Bài 15 sẽ tạo và so sánh hai loại index.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Dùng `->` khi so sánh với chữ.** Câu lệnh (statement) `attrs -> 'roast' = 'đậm'` so sánh một giá trị JSONB với chuỗi `'đậm'`; PostgreSQL thử hiểu `'đậm'` là JSON và báo lỗi, vì chữ JSON phải nằm trong nháy kép. Bước cuối khi so sánh với chữ phải là `->>`: `attrs ->> 'roast' = 'đậm'`.
+</Callout>
+
+<Playground engine="postgres" dataset="shop+shop-pg" expect="error">
+```sql
+SELECT id, name
+FROM products
+WHERE attrs -> 'roast' = 'đậm';
+```
+</Playground>
+
+Thông báo lỗi là `invalid input syntax for type json`. Đổi `->` thành `->>` thì câu chạy được và ra Robusta, Culi.
+
+<Callout type="warn">
+**So sánh `->>` với số mà không ép kiểu.** `attrs ->> 'weight_g' > 300` báo `operator does not exist: text > integer`, vì `->>` ra chữ. Ép kiểu trước: `(attrs ->> 'weight_g')::INTEGER > 300`. Đừng "sửa" bằng cách so với chuỗi `'300'`: khi đó PostgreSQL so như chữ, `'1000' < '300'` vì ký tự đầu `1` nhỏ hơn `3`.
+</Callout>
+
+<Callout type="warn">
+**Gõ sai tên key thì không có lỗi nào.** `attrs ->> 'Weight_g'` (viết hoa chữ W) hay `attrs ->> 'weigth_g'` đều cho NULL ở mọi hàng, vì không hàng nào có key đó. Cột thường gõ sai tên thì PostgreSQL báo `column does not exist`; key JSON thì không ai kiểm. Khi một câu lọc JSONB ra 0 hàng bất ngờ, hãy xem lại tên key bằng cách `SELECT attrs` của vài hàng.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Kiểu lưu | `JSON` (nguyên văn), `JSONB` (nhị phân) | Không có kiểu cột riêng; lưu chuỗi `TEXT` (từ 3.45 có thêm JSONB nhị phân dạng BLOB) | `JSON` (nhị phân, kiểm cú pháp) |
+| Đọc giá trị | `attrs -> 'origin' ->> 'province'` | `->`, `->>` (3.38+): `attrs -> 'origin' ->> 'province'` hoặc `attrs ->> '$.origin.province'` | `attrs ->> '$.origin.province'` |
+| Chứa / có key | `@>`, `?` | Không có toán tử riêng | `JSON_CONTAINS`, `JSON_CONTAINS_PATH` |
+| Tạo JSON | `JSONB_BUILD_OBJECT`, `JSONB_AGG` | `json_object`, `json_group_array` | `JSON_OBJECT`, `JSON_ARRAYAGG` |
+
+MySQL cũng có `->` và `->>`, nhưng vế phải phải là một **đường dẫn** dạng `'$.origin.province'`. SQLite nhận cả đường dẫn lẫn tên key (`attrs ->> 'roast'`). PostgreSQL cũng có cú pháp đường dẫn cho JSON; bài sau sẽ giới thiệu.
+
+## Tóm tắt
+
+- `JSONB` lưu JSON dạng nhị phân: key trùng giữ giá trị cuối, key được sắp lại, so sánh `=` theo nội dung; `JSON` giữ nguyên văn và không có phép `=`. Mặc định dùng JSONB.
+- `->` đọc một key (hoặc phần tử mảng JSON, đánh số từ 0) và trả về JSONB, đi tiếp vào trong được; `->>` trả về chữ, dùng ở bước cuối. Key không tồn tại cho NULL, không báo lỗi.
+- `->>` luôn ra chữ: ép kiểu `(… ->> 'key')::INTEGER` trước khi tính toán hay so sánh như số.
+- `@> '{…}'` lọc những hàng chứa đủ các cặp tên và giá trị (kể cả lồng nhau, kể cả phần tử mảng JSON); `? 'key'` chỉ kiểm key có tồn tại, không xét giá trị.
+- `JSONB_BUILD_OBJECT` tạo object từ các cặp tên, giá trị (NULL thành `null`); `JSONB_AGG(… ORDER BY …)` gom giá trị của nhóm thành mảng JSON, kết hợp với GROUP BY để trả về dữ liệu lồng nhau.
+
+## Bài tập
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Chất liệu nằm ở key material. Đọc nó bằng ->> để được chữ.">
+Với mỗi sản phẩm thuộc danh mục **Dụng cụ**, lấy 3 cột theo thứ tự: mã sản phẩm, tên, chất liệu (chữ, không có nháy kép); sắp theo mã sản phẩm.
+
+```sql
+SELECT id,
+       name,
+       attrs ->> 'material' AS chat_lieu
+FROM products
+WHERE category = 'Dụng cụ'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Một object bên phải @> có thể chứa nhiều cặp, kể cả object lồng.">
+Khách muốn mua gói **250 g** trồng ở tỉnh **Lâm Đồng**. Dùng **một** điều kiện `@>` để lọc. Lấy 3 cột: mã sản phẩm, tên, giá; sắp theo mã sản phẩm.
+
+```sql
+SELECT id,
+       name,
+       price
+FROM products
+WHERE attrs @> '{"weight_g": 250, "origin": {"province": "Lâm Đồng"}}'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" starter={"SELECT id,\n       name,\n       attrs -> 'origin' -> 'province' AS tinh\nFROM products\nWHERE attrs -> 'origin' -> 'province' = 'Đắk Lắk'\nORDER BY id;\n"} hint="Bước cuối khi cần chữ là ->>, ở cả SELECT lẫn WHERE.">
+Câu lệnh có sẵn muốn tìm các sản phẩm có vùng trồng ở tỉnh **Đắk Lắk** nhưng báo lỗi. Sửa để lấy 3 cột: mã sản phẩm, tên, tên tỉnh (chữ, không có nháy kép); sắp theo mã sản phẩm.
+
+```sql
+SELECT id,
+       name,
+       attrs -> 'origin' ->> 'province' AS tinh
+FROM products
+WHERE attrs -> 'origin' ->> 'province' = 'Đắk Lắk'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Hạn dùng nằm ở key expiry_days. Ép sang INTEGER trước khi cộng vào ngày (DATE + số nguyên ra DATE, bài 1).">
+Cửa hàng nhập một lô bánh vào ngày **2025-11-20**. Với mỗi sản phẩm có thông tin hạn dùng (key `expiry_days`), lấy 3 cột theo thứ tự: tên sản phẩm, số ngày hạn dùng (số nguyên), ngày hết hạn của lô này (kiểu `DATE`: ngày nhập cộng số ngày hạn dùng); sắp theo ngày hết hạn.
+
+```sql
+SELECT name,
+       (attrs ->> 'expiry_days')::INTEGER AS so_ngay,
+       DATE '2025-11-20' + (attrs ->> 'expiry_days')::INTEGER AS het_han
+FROM products
+WHERE attrs ? 'expiry_days'
+ORDER BY het_han;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Tính số liệu của từng danh mục trong một CTE (common table expression, WITH) trước, rồi gom các object thành một mảng.">
+Trang chủ cần **một** giá trị JSONB (dùng các hàm JSONB của bài) tóm tắt các danh mục: một mảng, mỗi phần tử là một object có đúng 3 key `category` (tên danh mục), `products` (số sản phẩm), `stock` (tổng tồn kho). Các phần tử sắp theo tên danh mục (như `ORDER BY category`). Kết quả là 1 hàng, 1 cột.
+
+```sql
+WITH danh_muc AS (
+  SELECT category,
+         COUNT(*) AS so_san_pham,
+         SUM(stock) AS ton_kho
+  FROM products
+  GROUP BY category
+)
+SELECT JSONB_AGG(
+         JSONB_BUILD_OBJECT('category', category, 'products', so_san_pham, 'stock', ton_kho)
+         ORDER BY category
+       ) AS tom_tat
+FROM danh_muc;
+```
+</Exercise>
+
+Bạn đã đọc, lọc và tạo được JSONB. Bài tiếp theo đi sâu hơn: sửa một phần của JSON mà không ghi đè cả ô, trải object và mảng JSON thành hàng, và dùng đường dẫn JSON để tìm sâu trong dữ liệu.

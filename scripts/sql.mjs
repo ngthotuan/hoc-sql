@@ -24,7 +24,7 @@ if (!sql.trim()) {
   console.error('Thiếu câu SQL. Ví dụ: node scripts/sql.mjs "SELECT * FROM products;"');
   process.exit(2);
 }
-const seed = fs.readFileSync(path.join(ROOT, 'public/datasets', `${ds}.sql`), 'utf8');
+const seed = ds.split('+').map((part) => fs.readFileSync(path.join(ROOT, 'public/datasets', `${part}.sql`), 'utf8')).join('\n');
 
 function show(columns, rows) {
   const fmt = (v) => (v === null || v === undefined ? 'NULL' : v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === 'object' ? JSON.stringify(v) : String(v));
@@ -51,14 +51,30 @@ function sqliteRun(db, sql) {
   return out;
 }
 
+
+// Giống src/engines/postgres.worker.ts: VACUUM không chạy được trong exec nhiều câu, nên chạy từng câu.
+const NO_TX = /cannot run inside a transaction block/;
+const splitStatements = (sql) =>
+  sql.split(/;[ \t]*(?:\r?\n|$)/).map((s) => s.trim()).filter((s) => s && !/^(--[^\n]*\n?\s*)*$/.test(s));
+async function execAll(db, sql, opts) {
+  try {
+    return await db.exec(sql, opts);
+  } catch (err) {
+    if (!NO_TX.test(err.message)) throw err;
+    const out = [];
+    for (const stmt of splitStatements(sql)) out.push(...(await db.exec(stmt, opts)));
+    return out;
+  }
+}
+
 try {
   if (pg) {
     const { PGlite } = await import(require.resolve('@electric-sql/pglite'));
     const db = await PGlite.create();
     await db.exec(seed);
     const asText = (v) => v;
-    const parsers = { 1082: asText, 1083: asText, 1114: asText, 1184: asText, 1186: asText, 1266: asText };
-    const out = await db.exec(sql, { rowMode: 'array', parsers });
+    const parsers = Object.fromEntries([1082, 1083, 1114, 1184, 1186, 1266, 114, 3802, 1000, 1005, 1007, 1009, 1014, 1015, 1016, 1021, 1022, 1115, 1182, 1185, 1187, 1231, 2951, 199, 3807].map((oid) => [oid, asText]));
+    const out = await execAll(db, sql, { rowMode: 'array', parsers });
     let any = false;
     for (const r of out) {
       if (r.fields.length) { any = true; show(r.fields.map((f) => f.name), r.rows); }

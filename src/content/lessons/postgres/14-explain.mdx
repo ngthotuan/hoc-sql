@@ -1,0 +1,360 @@
+---
+title: Đọc kế hoạch thực thi với EXPLAIN
+description: "Đọc kế hoạch thực thi của PostgreSQL bằng EXPLAIN và EXPLAIN ANALYZE, nhận ra các kiểu đọc và nối bảng, và hiểu vai trò của thống kê."
+order: 14
+---
+
+Một câu truy vấn (query) chạy tức thì hôm nay có thể chạy rất chậm khi bảng (table) lớn lên. Lúc đó câu hỏi không còn là "viết sao cho đúng" mà là "PostgreSQL đang làm gì với câu này": đọc cả bảng hay dùng index (chỉ mục)? Nối hai bảng theo cách nào? Nó nghĩ bảng có bao nhiêu hàng (row), và nó nghĩ đúng không?
+
+Bài cơ bản 31 đã xem kế hoạch của SQLite bằng `EXPLAIN QUERY PLAN`. Các bài 10 và 13 đã hứa sẽ cho bạn nhìn tận mắt chuyện gộp CTE (common table expression) và "vòng lặp lồng nhau" của `LATERAL`. Bài này dạy `EXPLAIN` của PostgreSQL: đọc kế hoạch thực thi (execution plan), nhận ra các kiểu đọc bảng và nối bảng, rồi dùng `EXPLAIN ANALYZE` để so điều PostgreSQL **đoán** với điều thực sự **xảy ra**.
+
+Các ví dụ dùng dataset `shop` kèm bảng `orders_big` gồm 200000 đơn (`shop+shop-big-pg`), cùng công thức với bảng `orders_big` ở bài cơ bản 31: 20000 khách, mỗi khách 10 đơn. Bảng này chỉ có index của khóa chính (primary key); các ô tự tạo thêm index khi cần. Các ô có `CREATE INDEX` không chạy lại được; bấm Khôi phục trước khi chạy lại. Ô thực hành mất khoảng một giây để nạp bảng ở lần bấm Chạy đầu tiên.
+
+## EXPLAIN: kế hoạch của một câu lệnh
+
+Đặt `EXPLAIN` trước một câu lệnh (statement), PostgreSQL **không chạy** câu đó mà trả về kế hoạch nó định dùng, mỗi bước một dòng:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+EXPLAIN
+SELECT id, total
+FROM orders_big
+WHERE customer_id = 4242;
+```
+</Playground>
+
+Kết quả (result set) là một cột (column) `QUERY PLAN` gồm 2 hàng, mỗi hàng là một dòng của kế hoạch:
+
+```
+Seq Scan on orders_big  (cost=0.00..3982.00 rows=10 width=8)
+  Filter: (customer_id = 4242)
+```
+
+Dòng đầu tiên và mọi dòng có `->` ở đầu (sau phần thụt lề) là một **nút** (node), một bước của kế hoạch. Dòng thụt lề bên dưới mà không có `->` là chi tiết của nút đó.
+
+- `Seq Scan on orders_big`: đọc tuần tự (sequential scan) **mọi hàng** của bảng, như lật từng trang sách.
+- `Filter: (customer_id = 4242)`: với mỗi hàng đọc được, kiểm tra điều kiện (condition) này, hàng nào sai thì bỏ.
+- `cost=0.00..3982.00`: chi phí ước tính, số đầu là chi phí trước khi trả được hàng đầu tiên, số sau là chi phí để trả hết. Đơn vị là tương đối (phần Bên trong database giải thích), chỉ dùng để so các kế hoạch với nhau.
+- `rows=10`: PostgreSQL **đoán** bước này trả về 10 hàng. Đúng là mỗi khách có 10 đơn.
+- `width=8`: độ rộng trung bình của mỗi hàng trả về, tính bằng byte (2 cột `INTEGER`, mỗi cột 4 byte).
+
+Không có index trên `customer_id`, cách duy nhất là đọc cả 200000 đơn để tìm 10 đơn của khách 4242.
+
+## Index Scan, Bitmap Scan và khi nào không dùng index
+
+Tạo index trên `customer_id` rồi hỏi lại, kèm vài câu khác để so sánh:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE INDEX orders_big_customer_idx ON orders_big (customer_id);
+
+EXPLAIN
+SELECT id, total
+FROM orders_big
+WHERE customer_id = 4242;
+
+EXPLAIN
+SELECT id, total
+FROM orders_big
+WHERE id = 5;
+
+EXPLAIN
+SELECT id, total
+FROM orders_big
+WHERE customer_id < 15000;
+
+EXPLAIN
+SELECT id
+FROM orders_big
+ORDER BY id
+LIMIT 5;
+```
+</Playground>
+
+Từ đây bài đặt tên index kiểu `bảng_cột_idx`, giống tên PostgreSQL tự đặt (`orders_big_pkey`), thay cho `idx_bảng_cột` của bài cơ bản 31; quy ước nào cũng được, miễn thống nhất. Bốn kế hoạch, bốn cách đọc bảng khác nhau:
+
+- **Khách 4242**: `Bitmap Heap Scan` đứng trên một `Bitmap Index Scan on orders_big_customer_idx`. PostgreSQL tra index để lấy vị trí của 10 đơn, đánh dấu vị trí các hàng theo trang (bitmap là danh sách đánh dấu), rồi đọc các trang đó theo thứ tự trên đĩa. Dòng `Recheck Cond` luôn được in ra, nhưng PostgreSQL chỉ thật sự kiểm lại điều kiện trên hàng khi bitmap quá lớn phải thu về mức trang (chỉ nhớ trang, không nhớ từng hàng). Chi phí giảm từ 3982 xuống 42.03.
+- **Đơn mã 5**: `Index Scan using orders_big_pkey`. Chỉ một hàng, nên PostgreSQL đi thẳng theo index của khóa chính tới đúng hàng đó, không cần bitmap. Chi phí 8.44.
+- **Khách mã nhỏ hơn 15000**: lại là `Seq Scan`, dù đã có index. PostgreSQL đoán điều kiện giữ khoảng 150000 hàng (`rows=149990`), tức 3/4 bảng. Nhảy qua index cho từng hàng còn tốn hơn đọc tuần tự cả bảng, nên nó **chọn không dùng** index.
+- **5 mã đơn nhỏ nhất**: `Limit` đứng trên `Index Only Scan using orders_big_pkey`. Index khóa chính đã sắp theo `id` và chứa sẵn cột `id`, nên PostgreSQL đọc 5 mục đầu của index rồi dừng, và **có thể** trả kết quả chỉ từ index. Bảng vừa nạp chưa được `VACUUM` nên nó vẫn ghé bảng để kiểm từng hàng còn hiệu lực: nếu chạy `EXPLAIN ANALYZE` (phần sau) câu này, bạn sẽ thấy `Heap Fetches: 5`. Bài 15, 16 giải thích vì sao.
+
+Đây là lý do một index "có mà không dùng" chưa chắc là lỗi: với điều kiện giữ lại phần lớn bảng, đọc tuần tự thường là cách nhanh nhất.
+
+<Callout type="try">
+Đổi `customer_id < 15000` thành `customer_id < 5000` (giữ khoảng 1/4 bảng) rồi chạy lại (bấm Khôi phục trước, vì `CREATE INDEX` không chạy lại được). Kế hoạch chuyển sang `Bitmap Heap Scan`, với `rows=49990`.
+</Callout>
+
+## Kế hoạch nhiều tầng: đọc từ trong ra ngoài
+
+Câu lệnh có phép nối (JOIN) hay gom nhóm (GROUP BY) cho kế hoạch dạng cây. Nút cha xin hàng từ các nút con, nên đọc **từ trong ra ngoài** để biết dữ liệu đi từ đâu lên. Hai nút con cùng cấp thì con trên là bên ngoài (outer), con dưới là bên trong (inner). Thứ tự chạy tùy kiểu nút: với `Hash Join`, nhánh `Hash` được dựng xong trước; với `Nested Loop`, nhánh dưới chạy lại cho **mỗi** hàng của nhánh trên; `Limit` dừng nút con khi đã đủ hàng.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE INDEX orders_big_customer_idx ON orders_big (customer_id);
+
+EXPLAIN
+SELECT c.name,
+       b.id,
+       b.total
+FROM customers AS c
+INNER JOIN orders_big AS b
+  ON b.customer_id = c.id
+WHERE c.city = 'Huế';
+
+EXPLAIN
+SELECT c.name,
+       COUNT(*) AS so_don
+FROM customers AS c
+INNER JOIN orders_big AS b
+  ON b.customer_id = c.id
+GROUP BY c.name;
+```
+</Playground>
+
+Kế hoạch đầu có gốc là `Nested Loop` (vòng lặp lồng nhau) với hai con:
+
+1. `Seq Scan on customers c` với `Filter: (city = 'Huế'::text)`: tìm khách ở Huế.
+2. Với **mỗi** khách tìm được, chạy nút con thứ hai: `Bitmap Heap Scan on orders_big b`, với nút con `Bitmap Index Scan` có `Index Cond: (customer_id = c.id)`, tra index lấy đơn của đúng khách đó.
+
+Đây chính là "với mỗi hàng bên trái, chạy lại phần bên phải" của `LATERAL` ở bài 13. Nested loop hợp khi bên ngoài ít hàng và bên trong tra được bằng index.
+
+Kế hoạch thứ hai cần đơn của **mọi** khách, nên PostgreSQL chọn cách khác. Đọc từ trong ra ngoài:
+
+1. `Seq Scan on customers c`, rồi `Hash`: đọc bảng khách và dựng một bảng băm (hash table) trong bộ nhớ, tra theo `c.id`.
+2. `Seq Scan on orders_big b`: đọc cả 200000 đơn một lần.
+3. `Hash Join` với `Hash Cond: (b.customer_id = c.id)`: với mỗi đơn, tra bảng băm để tìm khách. Mỗi lần tra gần như tức thì, không phụ thuộc số khách.
+4. `HashAggregate` với `Group Key: c.name`: gom theo tên khách, đếm.
+
+Ba kiểu nối bạn sẽ gặp: **Nested Loop** (bên ngoài ít hàng, bên trong có index), **Hash Join** (nối nhiều hàng theo phép bằng, dựng bảng băm từ bảng nhỏ hơn), **Merge Join** (hai bên đã sắp theo cột nối, đi song song như kéo khóa). Merge Join sẽ xuất hiện ở phần EXPLAIN ANALYZE bên dưới, khi thống kê (statistics) thay đổi và có index.
+
+## EXPLAIN ANALYZE: ước tính và thực tế
+
+`EXPLAIN` chỉ cho biết PostgreSQL **định** làm gì, với số hàng nó **đoán**. `EXPLAIN ANALYZE` chạy thật câu lệnh, rồi ghi thêm số liệu thật cạnh mỗi nút:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+EXPLAIN ANALYZE
+SELECT c.name,
+       COUNT(*) AS so_don
+FROM customers AS c
+INNER JOIN orders_big AS b
+  ON b.customer_id = c.id
+GROUP BY c.name;
+```
+</Playground>
+
+Mỗi nút giờ có hai ngoặc: `(cost=… rows=… width=…)` là ước tính, `(actual time=… rows=… loops=…)` là thực tế. Thời gian là mili giây và mỗi lần chạy mỗi khác. Hãy so hai cột `rows`:
+
+- `Seq Scan on customers c`: ước tính `rows=480`, thực tế `rows=12.00`. Bảng khách chỉ có 12 hàng, nhưng PostgreSQL đoán 480.
+- `Hash Join`: ước tính `rows=4800`, thực tế `rows=120.00` (khách mã 1–12, đúng 12 khách của `customers`, mỗi người 10 đơn trong `orders_big`).
+- `HashAggregate`: ước tính `rows=200` nhóm, thực tế `rows=12.00`. Khi không có thống kê về số giá trị khác nhau của cột, PostgreSQL mặc định đoán 200 nhóm.
+
+Ở cuối có `Planning Time` và `Execution Time`: phần tổng kết (không phải nút), thời gian lập kế hoạch và tổng thời gian chạy thật. PostgreSQL 18 còn ghi `Buffers`: `hit` là trang đã có trong bộ đệm của PostgreSQL, `read` là trang phải đọc từ bên ngoài (hệ điều hành hoặc đĩa).
+
+Vì sao đoán 480? PostgreSQL dựa vào **thống kê** về từng bảng: số hàng, số trang, các giá trị hay gặp của mỗi cột. Thống kê được thu bằng lệnh `ANALYZE` (hoặc tiến trình autovacuum tự chạy định kỳ trên server thật). Bảng `orders_big` của dataset đã được `ANALYZE`, còn các bảng của `shop` thì chưa. Không có thống kê, PostgreSQL giả định bảng có ít nhất 10 trang và ước số hàng mỗi trang theo độ rộng các cột, ra 480.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+ANALYZE customers;
+
+EXPLAIN
+SELECT c.name,
+       COUNT(*) AS so_don
+FROM customers AS c
+INNER JOIN orders_big AS b
+  ON b.customer_id = c.id
+GROUP BY c.name;
+
+CREATE INDEX orders_big_customer_idx ON orders_big (customer_id);
+
+EXPLAIN
+SELECT c.name,
+       COUNT(*) AS so_don
+FROM customers AS c
+INNER JOIN orders_big AS b
+  ON b.customer_id = c.id
+GROUP BY c.name;
+```
+</Playground>
+
+Sau `ANALYZE customers`, ước tính đúng: `Seq Scan on customers c` có `rows=12`, `Hash Join` có `rows=120`. Và **kế hoạch đổi**: thay vì `HashAggregate`, PostgreSQL chọn sắp các hàng theo tên (`Sort`) rồi gom bằng `GroupAggregate`. Ước tính đổi thì chi phí các phương án đổi theo; với 120 hàng, hai cách gom (băm, hay sắp rồi gom) tốn gần như bằng nhau, và lần này PostgreSQL chọn sắp rồi gom. Cùng một câu lệnh, chỉ khác thống kê, ra kế hoạch khác.
+
+Kế hoạch thứ hai, sau khi có index trên `customer_id`, là kiểu nối thứ ba: `Merge Join` với `Merge Cond: (b.customer_id = c.id)`. Index đã cho các đơn theo thứ tự `customer_id` (`Index Only Scan using orders_big_customer_idx`), bảng khách được sắp theo `c.id` (`Sort`), và PostgreSQL đi song song hai danh sách đã sắp. Nó biết chỉ có 12 khách mã 1–12, nên chỉ đọc phần đầu của index rồi dừng: chi phí cả câu chỉ 10.45, so với hơn 4000 khi phải đọc cả bảng. Kế hoạch này lại gom bằng `HashAggregate` ở trên cùng: cả câu giờ chỉ tốn khoảng 10, nên bước sắp 120 hàng (khoảng 4 đơn vị) trở thành phần đáng kể, trong khi ở kế hoạch trước nó không đáng kể so với hơn 4000. Chạy lại ô này sẽ báo index đã tồn tại; bấm Khôi phục trước.
+
+Khi ước tính và thực tế lệch nhau nhiều lần (đoán 10, thật 100000), PostgreSQL rất dễ chọn sai: dùng nested loop cho 100000 hàng, hay đọc cả bảng khi chỉ cần vài hàng. Đó là thứ đầu tiên cần tìm khi đọc một kế hoạch chậm.
+
+## Nhìn lại CTE và LATERAL
+
+Các bài trước đã nói PostgreSQL gộp CTE vào câu chính, hay chạy truy vấn con (subquery) `LATERAL` cho từng hàng. Giờ bạn xem được điều đó:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE INDEX orders_big_customer_idx ON orders_big (customer_id);
+
+EXPLAIN
+WITH t AS (
+  SELECT id, customer_id
+  FROM orders_big
+)
+SELECT id
+FROM t
+WHERE customer_id = 4242;
+
+EXPLAIN
+WITH t AS MATERIALIZED (
+  SELECT id, customer_id
+  FROM orders_big
+)
+SELECT id
+FROM t
+WHERE customer_id = 4242;
+
+EXPLAIN
+SELECT c.name,
+       d.id,
+       d.total
+FROM customers AS c
+CROSS JOIN LATERAL (
+  SELECT b.id, b.total
+  FROM orders_big AS b
+  WHERE b.customer_id = c.id
+  ORDER BY b.total DESC
+  LIMIT 2
+) AS d
+WHERE c.city = 'Huế';
+```
+</Playground>
+
+- CTE thường (nhắc một lần): kế hoạch **không có chữ CTE nào**. PostgreSQL đã gộp nó vào câu chính, đẩy điều kiện `customer_id = 4242` vào trong, và dùng index như câu không có CTE: `Bitmap Heap Scan`, chi phí 42.03.
+- `AS MATERIALIZED`: có phần `CTE t` (nhãn của phần tính riêng CTE, bên trong là nút `Seq Scan on orders_big`) đọc **cả** 200000 đơn, rồi `CTE Scan on t` lọc lấy khách 4242. Chi phí 7982, gần gấp 200 lần.
+
+Kế hoạch thứ ba là kiểu `LATERAL` của bài 13 (2 đơn giá trị lớn nhất của mỗi khách ở Huế): gốc là `Nested Loop`, con thứ nhất `Seq Scan on customers c` tìm khách ở Huế, con thứ hai là nhánh `Limit` → `Sort` → `Bitmap Heap Scan on orders_big b` (bên dưới là `Bitmap Index Scan` với `Index Cond: (customer_id = c.id)`, dùng mã của hàng bên trái). Cả nhánh đó chạy lại cho **mỗi** khách tìm được: đúng "vòng lặp lồng nhau" mà bài 13 mô tả. Huế chỉ có một khách nên vòng lặp chỉ chạy một lần; `EXPLAIN ANALYZE` với Hà Nội (4 khách) cho thấy rõ hơn:
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE INDEX orders_big_customer_idx ON orders_big (customer_id);
+
+EXPLAIN ANALYZE
+SELECT c.name,
+       b.id,
+       b.total
+FROM customers AS c
+INNER JOIN orders_big AS b
+  ON b.customer_id = c.id
+WHERE c.city = 'Hà Nội';
+```
+</Playground>
+
+Nhìn cột thực tế của từng nút: `Seq Scan on customers c` có `rows=4.00 loops=1` (4 khách Hà Nội, chạy một lần); `Bitmap Heap Scan on orders_big b` có `rows=10.00 loops=4`: nhánh bên trong chạy **4 lần**, mỗi khách một lần. Với `loops` lớn hơn 1, `rows` thực tế là **trung bình mỗi lần**, nên tổng là 10 × 4 = 40, đúng bằng `rows=40.00` ở nút `Nested Loop`. Vì là trung bình, PostgreSQL 18 in `rows` có phần thập phân. Khi so ước tính với thực tế ở nhánh bên trong, hãy nhân `rows` với `loops`. Dòng `Rows Removed by Filter: 8` là 8 khách không ở Hà Nội bị `Filter` bỏ; các dòng như `Heap Blocks`, `Index Searches`, `Memory Usage` là chi tiết phụ, có thể bỏ qua lúc đầu.
+
+Như bài 10 đã nói, `MATERIALIZED` chặn việc đẩy điều kiện vào trong, nên chặn luôn việc dùng index qua CTE: chỉ dùng khi CTE tốn công mà kết quả nhỏ.
+
+## Bên trong database
+
+Chi phí (cost) được tính từ vài hằng số, xem được bằng `SHOW`: đọc một trang tuần tự tốn `seq_page_cost` = 1, đọc một trang ngẫu nhiên (nhảy theo index) tốn `random_page_cost` = 4, xử lý một hàng tốn `cpu_tuple_cost` = 0.01, tính một phép so sánh tốn `cpu_operator_cost` = 0.0025.
+
+Bảng `orders_big` chiếm 1482 trang. `Seq Scan` không có điều kiện tốn 1482 × 1 + 200000 × 0.01 = 3482. Thêm `customer_id = 4242` thì mỗi hàng thêm một phép so sánh: 3482 + 200000 × 0.0025 = 3982, đúng con số ở ô đầu bài. Index Scan tốn ít hơn nhiều khi lấy ít hàng, nhưng mỗi trang đọc qua index bị tính gấp 4 lần đọc tuần tự, nên khi phải lấy 3/4 bảng thì cộng lại đắt hơn Seq Scan. Trình lập kế hoạch (planner) tính chi phí cho nhiều kế hoạch có thể có và chọn kế hoạch rẻ nhất; số hàng ước tính sai thì chi phí sai, và lựa chọn sai theo.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**`EXPLAIN ANALYZE` chạy thật câu lệnh.** `EXPLAIN ANALYZE UPDATE …` hay `DELETE …` sửa, xóa dữ liệu thật. Muốn xem kế hoạch thật mà không giữ thay đổi, bọc trong transaction (giao dịch) rồi hủy: `BEGIN; EXPLAIN ANALYZE UPDATE …; ROLLBACK;`.
+</Callout>
+
+<Callout type="warn">
+**Thấy Seq Scan là vội tạo index.** Seq Scan là lựa chọn đúng khi điều kiện giữ lại phần lớn bảng, hoặc khi bảng nhỏ (`customers` 12 hàng đọc tuần tự là nhanh nhất). Trước khi thêm index, xem cột `rows`: điều kiện lọc lấy bao nhiêu phần trăm bảng?
+</Callout>
+
+<Callout type="warn">
+**Chỉ nhìn cost, không so ước tính với thực tế.** Cost chỉ là con số PostgreSQL tự tính dựa trên ước tính của nó. Một kế hoạch "rẻ" mà ước tính lệch xa thực tế vẫn có thể chạy rất chậm. Với câu chậm, dùng `EXPLAIN ANALYZE` và tìm nút có `rows` ước tính và `rows` thực tế chênh nhau nhiều nhất; bảng chưa có thống kê thì chạy `ANALYZE` trước.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Xem kế hoạch | `EXPLAIN` (cây nút, có cost và rows) | `EXPLAIN QUERY PLAN` (cây ngắn, không có cost) | `EXPLAIN` (bảng, mỗi bảng một hàng), `EXPLAIN FORMAT=TREE` |
+| Chạy thật, đo thời gian | `EXPLAIN ANALYZE` | Không có (đo bằng `.timer on` của sqlite3) | `EXPLAIN ANALYZE` (8.0.18+) |
+| Cập nhật thống kê | `ANALYZE bảng` | `ANALYZE` | `ANALYZE TABLE bảng` |
+
+## Tóm tắt
+
+- `EXPLAIN câu_lệnh` trả về kế hoạch mà không chạy câu lệnh: mỗi nút là một bước, kèm `cost` (tương đối), `rows` (ước tính) và `width`. Nút cha xin hàng từ nút con, nên đọc từ trong ra ngoài; Nested Loop chạy nhánh dưới cho mỗi hàng của nhánh trên.
+- Cách đọc bảng: `Seq Scan` (đọc mọi hàng), `Index Scan` (đi theo index tới từng hàng), `Bitmap Index Scan` + `Bitmap Heap Scan` (gom vị trí từ index rồi đọc các trang theo thứ tự), `Index Only Scan` (có thể trả kết quả chỉ từ index; bảng chưa `VACUUM` thì vẫn ghé bảng). Điều kiện giữ lại phần lớn bảng thì Seq Scan rẻ hơn, kể cả khi có index.
+- Kiểu nối: Nested Loop (bên ngoài ít hàng, bên trong tra index; cũng là cách `LATERAL` chạy), Hash Join (dựng bảng băm), Merge Join (hai bên đã sắp).
+- `EXPLAIN ANALYZE` chạy thật và ghi `actual time`, `rows` thực tế (trung bình mỗi lần) và `loops`; so `rows × loops` với ước tính để tìm chỗ PostgreSQL đoán sai. Nó sửa dữ liệu thật nếu là `UPDATE`/`DELETE`: bọc trong `BEGIN … ROLLBACK`.
+- Ước tính dựa trên thống kê do `ANALYZE` thu; thống kê đổi thì kế hoạch có thể đổi. CTE `MATERIALIZED` chặn PostgreSQL đẩy điều kiện vào trong nên không dùng được index cho điều kiện viết ở câu chính.
+
+## Bài tập
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg" hint="PostgreSQL lấy con số 260 từ đâu, khi bảng products chưa từng được thu thống kê?">
+Câu truy vấn lấy `id`, `name` của các sản phẩm giá **trên 100000** cho kế hoạch ước tính `rows=260`, trong khi bảng `products` chỉ có 12 sản phẩm. Làm cho PostgreSQL ước tính đúng (thu thống kê cho cả bảng `products`), rồi lấy kế hoạch của câu đó (cột theo thứ tự `id`, `name`, điều kiện viết dạng `price > 100000`, không đặt bí danh (alias) cho bảng).
+
+```sql
+ANALYZE products;
+
+EXPLAIN
+SELECT id, name
+FROM products
+WHERE price > 100000;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg" starter={"CREATE INDEX orders_big_ordered_idx ON orders_big (ordered_on);\n\nEXPLAIN\nSELECT id, total\nFROM orders_big\nWHERE DATE_TRUNC('quarter', ordered_on)::DATE = DATE '2025-01-01';\n"} hint="Index trên ordered_on không giúp khi cột bị bọc trong hàm (bài cơ bản 31). Quý 1 bắt đầu và kết thúc ở ngày nào?">
+Báo cáo "đơn quý 1/2025" đã có index trên `ordered_on` nhưng kế hoạch là `Seq Scan`, ước tính `rows=1000` (PostgreSQL mặc định đoán phép so sánh bằng trên một biểu thức (expression) không có thống kê giữ 0,5% bảng: 0,5% của 200000 là 1000). Viết lại **điều kiện** thành một khoảng ngày để kế hoạch dùng index: hai phép so sánh trên `ordered_on` nối bằng `AND`, vế `>=` trước, vế `<` sau, mốc dạng `DATE 'YYYY-MM-DD'`. Giữ nguyên câu `CREATE INDEX` và các cột; kết quả là kế hoạch do `EXPLAIN` trả về.
+
+```sql
+CREATE INDEX orders_big_ordered_idx ON orders_big (ordered_on);
+
+EXPLAIN
+SELECT id, total
+FROM orders_big
+WHERE ordered_on >= DATE '2025-01-01'
+  AND ordered_on < DATE '2025-04-01';
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg" starter={"CREATE INDEX orders_big_customer_idx ON orders_big (ordered_on, customer_id);\n\nEXPLAIN\nSELECT c.name, b.id\nFROM customers AS c\nINNER JOIN orders_big AS b\n  ON b.customer_id = c.id\nWHERE c.city = 'Đà Nẵng';\n"} hint="Thứ tự cột trong index nhiều cột quan trọng (bài cơ bản 31). Với mỗi khách ở Đà Nẵng, PostgreSQL cần tìm đơn theo cột nào?">
+Một đồng nghiệp muốn câu "tên khách và mã đơn của các khách ở Đà Nẵng" chạy bằng `Nested Loop` tra index cho từng khách, và đã tạo index nhiều cột tên `orders_big_customer_idx`, nhưng kế hoạch vẫn là `Hash Join` đọc cả `orders_big`. Sửa câu `CREATE INDEX` (giữ tên index, đổi thành index trên **một** cột phù hợp) để kế hoạch thành `Nested Loop`; giữ nguyên câu `EXPLAIN`.
+
+```sql
+CREATE INDEX orders_big_customer_idx ON orders_big (customer_id);
+
+EXPLAIN
+SELECT c.name, b.id
+FROM customers AS c
+INNER JOIN orders_big AS b
+  ON b.customer_id = c.id
+WHERE c.city = 'Đà Nẵng';
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg" starter={"CREATE INDEX orders_big_customer_idx ON orders_big (customer_id);\n\nEXPLAIN\nWITH t AS (\n  SELECT id,\n         customer_id,\n         total\n  FROM orders_big\n)\nSELECT a.id, b.id\nFROM t AS a\nINNER JOIN t AS b\n  ON b.total = a.total\nWHERE a.customer_id = 4242\n  AND b.customer_id = 4243;\n"} hint="CTE này không có MATERIALIZED, vậy vì sao vẫn có CTE Scan? Xem lại quy tắc gộp của bài 10 khi CTE được nhắc nhiều lần.">
+Câu lệnh có sẵn tìm các cặp đơn cùng số tiền giữa khách 4242 và khách 4243. CTE `t` không ghi `MATERIALIZED`, đã có index trên `customer_id`, vậy mà kế hoạch vẫn là `Nested Loop` trên hai `CTE Scan` đọc cả `orders_big` (chi phí khoảng 12484). Chỉ sửa phần khai báo CTE (không đổi tên, cột hay câu chính) để PostgreSQL gộp CTE vào câu chính và dùng index; kết quả là kế hoạch do `EXPLAIN` trả về.
+
+```sql
+CREATE INDEX orders_big_customer_idx ON orders_big (customer_id);
+
+EXPLAIN
+WITH t AS NOT MATERIALIZED (
+  SELECT id,
+         customer_id,
+         total
+  FROM orders_big
+)
+SELECT a.id, b.id
+FROM t AS a
+INNER JOIN t AS b
+  ON b.total = a.total
+WHERE a.customer_id = 4242
+  AND b.customer_id = 4243;
+```
+</Exercise>
+
+<details>
+<summary>Câu hỏi đọc kế hoạch: trong kế hoạch Hash Join ở phần "Kế hoạch nhiều tầng", nút nào chạy trước, và vì sao PostgreSQL dựng bảng băm từ `customers` chứ không từ `orders_big`?</summary>
+
+Nhánh `Hash` (`Seq Scan on customers`) chạy hết trước để dựng bảng băm; sau đó `Hash Join` xin từng đơn từ `Seq Scan on orders_big` và tra bảng băm. Bảng băm phải nằm trong bộ nhớ, nên PostgreSQL dựng nó từ bên **nhỏ hơn** (12 khách, dù nó đoán 480) và để bên lớn (200000 đơn) đi qua tra từng hàng.
+</details>
+
+`EXPLAIN` cho thấy PostgreSQL dùng index B-tree như thế nào. Bài tiếp theo giới thiệu các loại index khác (GIN cho mảng và JSONB như bài 6, 7 đã hẹn, BRIN cho bảng rất lớn theo thời gian), index một phần, index trên biểu thức, và index bao gồm thêm cột.

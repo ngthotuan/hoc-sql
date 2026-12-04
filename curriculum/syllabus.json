@@ -770,9 +770,13 @@
         "ANY",
         "UNNEST",
         "ARRAY_AGG",
-        "@>"
+        "@>",
+        "CARDINALITY",
+        "ARRAY_APPEND",
+        "ARRAY_REMOVE"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học khai báo cột mảng kiểu[] (TEXT[], INTEGER[]), ghi giá trị bằng ARRAY[…] hoặc chuỗi '{…}', đọc phần tử tags[1] (chỉ số từ 1, vượt quá ra NULL), đếm bằng CARDINALITY, phân biệt NULL với mảng rỗng {}. Tìm phần tử bằng 'x' = ANY(mảng) (ANY cũng thay IN với một mảng tham số) và mảng @> ARRAY[…] (chứa đủ); phủ định là NOT (… = ANY) chứ không phải <> ANY, và NULL cần xét riêng; @> với chuỗi thường báo malformed array literal. Trải mảng bằng UNNEST (mảng NULL/rỗng mất hàng), gom bằng ARRAY_AGG(… ORDER BY …) (0 hàng ra NULL), kết hợp HAVING ARRAY_AGG(…) @> ARRAY[…]; sửa bằng ARRAY_APPEND, ARRAY_REMOVE, || (không chống trùng). Biết GIN (bài 15) phục vụ @> chứ không phục vụ = ANY, và khi nào dùng bảng nối (khóa ngoại, thông tin đi kèm, đổi tên) thay cho mảng. Dataset shop+shop-pg có products.tags."
     },
     {
       "id": "postgres/07-jsonb-co-ban",
@@ -786,13 +790,15 @@
       ],
       "introduces": [
         "JSONB",
+        "JSON",
         "->",
         "->>",
         "?",
         "JSONB_BUILD_OBJECT",
         "JSONB_AGG"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học phân biệt JSON (nguyên văn, không có phép =) và JSONB (nhị phân: key trùng giữ giá trị cuối, key được sắp lại ngắn trước, so = theo nội dung, có GIN) và mặc định dùng JSONB. Đọc giá trị bằng -> (ra JSONB, đi tiếp vào object lồng, phần tử mảng JSON đánh số từ 0) và ->> (ra TEXT, dùng ở bước cuối); key không có ra NULL không báo lỗi (gõ sai key không ai báo); ép (… ->> 'k')::INTEGER trước khi so như số (so chuỗi '1000' < '300'). Lọc bằng @> '{…}' (chứa đủ cặp, phải viết đúng cấu trúc lồng; cả phần tử mảng JSON) và ? 'key' (chỉ kiểm key ở cấp ngoài, không xét giá trị); -> so với chữ báo invalid input syntax for type json. Tạo JSON bằng JSONB_BUILD_OBJECT (NULL thành null) và JSONB_AGG(… ORDER BY …) kết hợp GROUP BY/CTE. Dataset shop+shop-pg có products.attrs."
     },
     {
       "id": "postgres/08-jsonb-nang-cao",
@@ -808,10 +814,15 @@
       "introduces": [
         "JSONB_SET",
         "JSONB_ARRAY_ELEMENTS",
+        "JSONB_ARRAY_ELEMENTS_TEXT",
         "JSONB_EACH",
-        "JSONB_PATH_QUERY"
+        "JSONB_OBJECT_KEYS",
+        "JSONB_PATH_QUERY",
+        "JSONB_PATH_EXISTS",
+        "STORED"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học sửa một phần JSONB trong UPDATE: JSONB_SET(attrs, '{a,b}', 'giá_trị_json') (đường dẫn là mảng key, chỉ tạo được key cuối, giá trị phải là JSON: chữ có nháy kép; giá trị NULL của SQL làm cả cột thành NULL, dùng 'null'/COALESCE), || gộp ở cấp ngoài cùng (object lồng bị thay cả), - bỏ key. Trải mảng JSON bằng JSONB_ARRAY_ELEMENTS(_TEXT), object bằng JSONB_EACH(_TEXT) (key, value) và JSONB_OBJECT_KEYS để khảo sát key; giá trị NULL không sinh hàng. Dùng đường dẫn JSON ($.a.b, $.mang[*], lọc ? (@ >= 250) với && ) qua JSONB_PATH_QUERY (không khớp thì không có hàng) và JSONB_PATH_EXISTS trong WHERE. Biết chia thông tin: cột thường cho dữ liệu mọi hàng có và cần ràng buộc, JSONB cho thuộc tính thay đổi theo loại; đưa key quan trọng ra cột sinh tự động GENERATED ALWAYS AS (…) STORED. UPDATE … JSONB_SET tính trên giá trị mới nhất nên tránh mất cập nhật so với đọc-sửa-ghi cả JSON."
     },
     {
       "id": "postgres/09-upsert-returning",
@@ -830,7 +841,8 @@
         "EXCLUDED",
         "RETURNING"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học dùng RETURNING cột, … ở cuối INSERT/UPDATE/DELETE để lấy lại các hàng vừa ghi (mã IDENTITY vừa cấp, hàng vừa xóa), với old.cột/new.cột (PostgreSQL 18) để thấy giá trị trước/sau; hàng không bị ghi thì không trả về, RETURNING không có ORDER BY. Viết upsert: INSERT … ON CONFLICT (cột) DO NOTHING (bỏ qua hàng trùng, không kèm cột thì mọi UNIQUE/PRIMARY KEY), ON CONFLICT (cột) DO UPDATE SET cột = bảng.cột + EXCLUDED.cột (EXCLUDED là hàng định thêm; vế phải phải ghi tiền tố, không thì column reference is ambiguous; chỉ cột trong SET đổi; thêm WHERE để bỏ qua cập nhật thừa); old.cột IS NULL nhận ra hàng mới. Biết conflict target phải khớp một ràng buộc UNIQUE/PRIMARY KEY, một câu DO UPDATE không được có hai hàng cùng khóa (cannot affect row a second time), upsert là một thao tác (không bị race như SELECT rồi INSERT, DO UPDATE khóa hàng đang có) nhưng vẫn tiêu mã của sequence."
     },
     {
       "id": "postgres/10-cte-nang-cao",
@@ -842,9 +854,11 @@
         "Hiểu khi nào PostgreSQL gộp CTE vào truy vấn chính, MATERIALIZED / NOT MATERIALIZED"
       ],
       "introduces": [
-        "MATERIALIZED"
+        "MATERIALIZED",
+        "NULLIF"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học đặt INSERT/UPDATE/DELETE … RETURNING vào CTE để làm nhiều việc liên quan trong một câu lệnh (dọn đơn hủy: xóa món, xóa đơn, chép sang bảng lưu trữ; chốt giỏ thành đơn; ghi nhật ký đổi giá với old/new). Biết CTE ghi luôn chạy hết dù không ai đọc; mọi phần của câu lệnh đọc cùng một ảnh chụp (snapshot) lúc bắt đầu nên thay đổi của CTE chỉ thấy qua RETURNING (đọc lại bảng ra giá cũ), không để hai CTE sửa cùng một hàng; khóa ngoại kiểm cuối câu lệnh còn CHECK/NOT NULL/UNIQUE kiểm từng hàng; bọc câu ghi trong CTE để ORDER BY kết quả RETURNING. Hiểu PostgreSQL 12+ gộp CTE chỉ có SELECT, nhắc một lần, không có hàm volatile (đẩy điều kiện vào trong), còn nhắc hai lần/có câu ghi/AS MATERIALIZED thì tính riêng; AS NOT MATERIALIZED yêu cầu gộp. Không để câu lệnh đúng hay lỗi tùy cách tính (chia cho 0 lộ ra khi MATERIALIZED): dùng NULLIF(mẫu_số, 0)."
     },
     {
       "id": "postgres/11-cte-de-quy",
@@ -857,10 +871,13 @@
         "Phát hiện vòng lặp, giới hạn độ sâu"
       ],
       "introduces": [
-        "RECURSIVE"
+        "RECURSIVE",
+        "CYCLE",
+        "USING"
       ],
-      "status": "planned",
-      "notes": "Cần dataset có quan hệ cha–con (danh mục lồng nhau hoặc nhân viên–quản lý)."
+      "status": "done",
+      "notes": "Cần dataset có quan hệ cha–con (danh mục lồng nhau hoặc nhân viên–quản lý).",
+      "recap": "Người học viết WITH RECURSIVE tên AS (phần neo UNION ALL phần đệ quy): phần đệ quy (recursive term) chỉ đọc các hàng mới của vòng trước, lặp tới khi một vòng rỗng; bộ đếm cần WHERE để dừng, cây tự dừng ở lá. Đi lên cây bằng cha.id = cte.manager_id, đi xuống bằng con.manager_id = cte.id (đảo chiều là lỗi hay gặp); thêm cột cấp (cap + 1) và mảng đường đi (duong || id, ORDER BY duong in theo thứ tự cây); tính tổng hợp và nối bảng dữ liệu ở câu chính (hàm tổng hợp trong phần đệ quy báo lỗi). Duyệt sơ đồ tổ chức (employees), cây danh mục (categories), chuỗi giới thiệu (customers.referred_by). Chặn vòng lặp bằng NOT (id = ANY(duong)), CYCLE id SET co_vong USING duong (PG 14+, đánh dấu chỗ gặp lại), hoặc giới hạn độ sâu (có hàng ở đúng cấp giới hạn là dấu hiệu); UNION chỉ chặn khi hàng giống hệt; LIMIT ở câu chính chỉ dừng được khi câu chính không ORDER BY/GROUP BY. Ô thực hành không có timeout."
     },
     {
       "id": "postgres/12-window-chuyen-sau",
@@ -884,9 +901,12 @@
         "FIRST_VALUE",
         "NTILE",
         "PERCENT_RANK",
-        "FILTER"
+        "FILTER",
+        "UNBOUNDED",
+        "LAST_VALUE"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học dùng LAG/LEAD (x, bước, mặc định) để so với hàng trước/sau theo ORDER BY trong OVER (hàng đầu/cuối mỗi phân vùng ra NULL; hàng trước không phải tháng trước theo lịch khi có tháng trống), ví dụ chênh lệch doanh thu tháng, số ngày khách quay lại. Điều khiển khung cửa sổ: ROWS BETWEEN n PRECEDING AND CURRENT ROW (trung bình trượt theo số hàng), RANGE BETWEEN INTERVAL '30 days' PRECEDING AND CURRENT ROW (cửa sổ thời gian, chỉ một cột ORDER BY), UNBOUNDED PRECEDING/FOLLOWING; biết khung mặc định khi có ORDER BY là RANGE … CURRENT ROW (hàng hòa cùng giá trị) nên LAST_VALUE cần mở tới UNBOUNDED FOLLOWING. Dùng FIRST_VALUE, NTILE(n), PERCENT_RANK (ép NUMERIC để ROUND), và hàm_tổng_hợp(…) FILTER (WHERE …) để đếm nhiều điều kiện trên một hàng (thay COUNT(CASE …)); chia cho LAG cần 100.0 và NULLIF."
     },
     {
       "id": "postgres/13-lateral",
@@ -901,7 +921,8 @@
       "introduces": [
         "LATERAL"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học biết truy vấn con trong FROM không nhắc được bảng đứng trước (invalid reference to FROM-clause entry), và LATERAL cho truy vấn con tính lại theo từng hàng bên trái. Giải bài toán top-N mỗi nhóm bằng CROSS JOIN LATERAL (SELECT … WHERE khớp hàng trái ORDER BY … LIMIT n) (LIMIT áp cho từng hàng trái, thêm tiêu chí phụ khi hòa); giữ hàng không có cặp bằng LEFT JOIN LATERAL (…) ON true; truy vấn con có hàm tổng hợp không GROUP BY luôn ra một hàng (nhiều con số cho mỗi sản phẩm trong một truy vấn con). Hàm trả về nhiều hàng (UNNEST, JSONB_ARRAY_ELEMENTS) trong FROM tự động lateral; LEFT JOIN UNNEST(p.tags) AS t(tag) ON true giữ hàng có mảng NULL/rỗng. So với ROW_NUMBER: window đọc cả bảng một lần (hợp khi cần cho hầu hết nhóm), LATERAL có LIMIT/tổng hợp chạy nested loop cho từng hàng (hợp khi ít nhóm, có index (customer_id, ordered_on)); truy vấn con đơn giản có thể được viết lại thành phép nối thường."
     },
     {
       "id": "postgres/14-explain",
@@ -917,8 +938,9 @@
         "EXPLAIN",
         "ANALYZE"
       ],
-      "status": "planned",
-      "notes": "Cần dataset lớn (sinh bằng generate_series)."
+      "status": "done",
+      "notes": "Cần dataset lớn (sinh bằng generate_series).",
+      "recap": "Người học đọc EXPLAIN (không chạy câu lệnh): mỗi nút một bước, cost tương đối (khởi đầu..tổng), rows ước tính, width; nút cha xin hàng từ nút con, đọc từ trong ra ngoài, con trên là outer. Nhận ra Seq Scan, Index Scan, Bitmap Index/Heap Scan (Recheck Cond), Index Only Scan (vẫn ghé bảng khi chưa VACUUM, Heap Fetches), và biết Seq Scan đúng khi điều kiện giữ phần lớn bảng. Ba kiểu nối: Nested Loop (nhánh dưới chạy lại cho mỗi hàng trên; LATERAL), Hash Join (bảng băm từ bên nhỏ), Merge Join (hai bên đã sắp). EXPLAIN ANALYZE chạy thật (bọc BEGIN … ROLLBACK cho UPDATE/DELETE): actual time, rows trung bình mỗi lần × loops, Buffers, Execution Time; so ước tính với thực tế. Thống kê do ANALYZE thu: bảng chưa ANALYZE đoán 480 hàng, 200 nhóm, biểu thức đoán 0,5%; thống kê đổi thì kế hoạch đổi. Thấy CTE gộp dùng index, MATERIALIZED thành CTE Scan đọc cả bảng, CTE nhắc hai lần cần NOT MATERIALIZED; điều kiện bọc hàm (DATE_TRUNC) không dùng index thường, viết thành khoảng ngày. Cost = trang × seq_page_cost/random_page_cost + hàng × cpu_tuple_cost + phép so sánh × cpu_operator_cost. Dataset shop+shop-big-pg."
     },
     {
       "id": "postgres/15-index-chuyen-sau",
@@ -932,13 +954,15 @@
         "Index-only scan và INCLUDE"
       ],
       "introduces": [
-        "USING",
         "GIN",
         "GIST",
         "BRIN",
-        "INCLUDE"
+        "INCLUDE",
+        "VACUUM",
+        "DATERANGE",
+        "DROP INDEX"
       ],
-      "status": "planned"
+      "status": "drafting"
     },
     {
       "id": "postgres/16-mvcc-isolation",
@@ -955,11 +979,10 @@
         "ISOLATION LEVEL",
         "READ COMMITTED",
         "REPEATABLE READ",
-        "SERIALIZABLE",
-        "VACUUM"
+        "SERIALIZABLE"
       ],
       "status": "planned",
-      "notes": "PGlite chỉ có 1 kết nối: minh họa hai phiên song song bằng sơ đồ dòng thời gian từng bước, không chạy thật song song."
+      "notes": "PGlite chỉ có 1 kết nối: minh họa hai phiên song song bằng sơ đồ dòng thời gian từng bước, không chạy thật song song. VACUUM đã được giới thiệu ngắn ở postgres/15 (index-only scan cần visibility map); bài này giải thích đầy đủ VACUUM, phiên bản hàng chết và vì sao bảng phình ra. Ô thực hành tự chạy từng câu khi gặp VACUUM."
     },
     {
       "id": "postgres/17-lock",
@@ -1017,7 +1040,7 @@
         "IMMUTABLE",
         "STABLE",
         "VOLATILE",
-        "DO"
+        "DO $$"
       ],
       "status": "planned"
     },

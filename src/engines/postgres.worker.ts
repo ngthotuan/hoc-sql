@@ -6,10 +6,18 @@ import { fetchDataset, type Request, type Response } from './protocol';
 
 let db: PGlite | null = null;
 
-// Trả ngày giờ (date, time, timestamp, timestamptz, interval, timetz) đúng dạng chữ PostgreSQL hiển thị,
-// thay vì đổi sang Date của JavaScript (sẽ mất giờ và múi giờ khi hiển thị).
+// VACUUM (và vài lệnh khác) không chạy được trong transaction ngầm của một lần exec nhiều câu.
+// Gặp lỗi đó thì chạy lại từng câu một (câu trong bài luôn kết thúc bằng ";" ở cuối dòng).
+const NO_TX = /cannot run inside a transaction block/;
+const splitStatements = (sql: string) =>
+  sql.split(/;[ \t]*(?:\r?\n|$)/).map((s) => s.trim()).filter((s) => s && !/^(--[^\n]*\n?\s*)*$/.test(s));
+
+// Trả ngày giờ (date, time, timestamp, timestamptz, interval, timetz), json/jsonb và mảng đúng dạng chữ
+// PostgreSQL hiển thị (`{a,b}`, `{"k": 1}`), thay vì đổi sang Date/object/array của JavaScript
+// (Date mất giờ và múi giờ, mảng và JSON hiện theo cú pháp JavaScript).
 const asText = (v: string) => v;
-const parsers = { 1082: asText, 1083: asText, 1114: asText, 1184: asText, 1186: asText, 1266: asText };
+const TEXT_OIDS = [1082, 1083, 1114, 1184, 1186, 1266, 114, 3802, 1000, 1005, 1007, 1009, 1014, 1015, 1016, 1021, 1022, 1115, 1182, 1185, 1187, 1231, 2951, 199, 3807];
+const parsers = Object.fromEntries(TEXT_OIDS.map((oid) => [oid, asText]));
 
 async function reset(dataset: string) {
   const seed = await fetchDataset(dataset);
@@ -20,7 +28,14 @@ async function reset(dataset: string) {
 
 async function exec(sql: string) {
   if (!db) throw new Error('Database chưa sẵn sàng');
-  const out = await db.exec(sql, { rowMode: 'array', parsers });
+  let out;
+  try {
+    out = await db.exec(sql, { rowMode: 'array', parsers });
+  } catch (err) {
+    if (!(err instanceof Error && NO_TX.test(err.message))) throw err;
+    out = [];
+    for (const stmt of splitStatements(sql)) out.push(...(await db.exec(stmt, { rowMode: 'array', parsers })));
+  }
   let changes = 0;
   const results = out
     .filter((r) => {

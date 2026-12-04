@@ -74,3 +74,31 @@ Dùng cho: `basics/31-index`. Một bảng `orders_big (id, customer_id, ordered
 | Khách 4242 | 10 đơn từ 2023-03-19 tới 2025-10-18, có đơn đã hủy (36639), đang giao (76639), chờ xác nhận (56639) |
 | Kích thước | 1798 trang (4096 byte); index `customer_id` +532 trang, index `ordered_on` +928 trang |
 | `total` | 50000–999000, bước 1000; `total = 931000` có 210 đơn |
+
+## `shop-pg`: phần bổ sung cho PostgreSQL (dùng kèm `shop`)
+
+Dùng cho: `postgres/06` trở đi, khi bài cần kiểu dữ liệu riêng của PostgreSQL. **Không đứng một mình**: ghi `dataset="shop+shop-pg"` (dấu `+` ghép nhiều file, nạp lần lượt; `fetchDataset`, validator và `scripts/sql.mjs` đều hiểu). File chỉ thêm cột vào bảng có sẵn bằng `ALTER TABLE … ADD COLUMN` rồi `UPDATE`, không sửa dữ liệu cũ của `shop`.
+
+| Cột | Dữ liệu |
+|---|---|
+| `products.tags TEXT[]` (bài 06) | 9 nhãn khác nhau, 19 cặp (sản phẩm, nhãn). "quà tặng" 4 sản phẩm (3, 4, 5, 7), "bán chạy" 3 (1, 2, 9), "đặc sản" 3 (7, 8, 9), "cao cấp" 2 (7, 10), "robusta"/"đậm" 2 (2, 11). Sản phẩm 6 `tags` NULL, sản phẩm 12 mảng rỗng `{}`. Đơn chứa cả sản phẩm 1 và 2: đơn 1, 13 |
+| `products.attrs JSONB` (bài 07, 08) | Cà phê/trà: `weight_g`, `origin` (object lồng: `province`, có khi thêm `farm`); cà phê thêm `roast` (đậm: 2, 11; vừa: 3) và mảng `grind`. Dụng cụ: `material`, `size_ml` (1, 4, 5), `dishwasher` (4 true, 5 false), `colors` (5, mảng 3 màu), `warranty_months` (10). Bánh: `weight_g`, `expiry_days` (8: 60, 9: 90). Trà 7, 12 có `gift_box: true`. Vùng Lâm Đồng: 3, 6 |
+| `employees (id, name, title, manager_id)` (bài 11) | 9 nhân viên, sâu 4 cấp: 1 Phan Minh Đức (chủ) → 2 Vũ Thị Hằng (kho: 4, 5), 3 Lâm Quốc Bảo (bán hàng: 6 Kiều Anh Thư → 8, 9; 7). Chuỗi đi lên từ 9: 9 → 6 → 3 → 1 |
+| `categories (id, name, parent_id)` (bài 11) | 1 Tất cả sản phẩm → 2 Đồ uống (3 Cà phê, 4 Trà), 5 Đồ ăn (6 Bánh), 7 Dụng cụ. Tên lá trùng `products.category` |
+
+## `shop-big-pg`: bảng đơn hàng lớn cho PostgreSQL (dùng kèm `shop`)
+
+Dùng cho: `postgres/14`, `postgres/15`. Ghi `dataset="shop+shop-big-pg"`. Bảng `orders_big (id, customer_id, ordered_on, status, total)` 200000 hàng, cùng công thức với `shop-big` (nên các con số của `shop-big` đúng ở đây), chỉ có index của khóa chính. Nạp mất khoảng 1 giây.
+
+- Thống kê được lấy trên toàn bảng (`default_statistics_target = 1000` khi `ANALYZE`), nên ước tính của `EXPLAIN` giống nhau ở mọi lần nạp: `customer_id = 4242` ước 10 hàng, `status = 'đã giao'` ước 170001, `total = 931000` ước 210, tháng 3/2024 ước 5985.
+- Bảng chiếm 1482 trang; Seq Scan có cost 3482 (1482 trang × 1 + 200000 hàng × 0.01), thêm điều kiện thì 3982.
+- Các bảng của `shop` **chưa được ANALYZE**: `EXPLAIN` ước `customers` 480 hàng, `orders` 1070 hàng (thật là 12 và 20) cho tới khi chạy `ANALYZE customers`.
+
+## `index-big-pg`: bảng lớn cho các loại index (dùng kèm `shop` và `shop-big-pg`)
+
+Dùng cho: `postgres/15`. Ghi `dataset="shop+shop-big-pg+index-big-pg"`. Thống kê lấy mẫu toàn bảng như `shop-big-pg`.
+
+| Bảng | Dữ liệu |
+|---|---|
+| `reviews_big (id, product_id, stars, tags TEXT[], meta JSONB)` | 100000 đánh giá. Nhãn theo `i % 7` (giao nhanh, đóng gói đẹp, đậm vị, thơm, có mảng rỗng); `'hàng lỗi'` chỉ ở 100 hàng (i chia hết cho 997). `meta` có `device` (web/android/ios), `"spam": true` ở 100 hàng. `product_id = 7` có 8333 hàng |
+| `visits (id, visited_at TIMESTAMP, page)` | 200000 lượt xem, cách nhau 30 giây từ 2025-01-01 (tới 2025-03-11 10:40), lưu đúng thứ tự thời gian (correlation 1): BRIN 24 kB so với B-tree 4408 kB. Ngày 1/2 có 2880 lượt |

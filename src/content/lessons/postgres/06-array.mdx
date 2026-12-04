@@ -1,0 +1,399 @@
+---
+title: Mảng (ARRAY)
+description: Lưu nhiều giá trị trong một cột kiểu mảng, tìm phần tử bằng ANY và @>, trải mảng thành hàng bằng UNNEST, gom hàng thành mảng bằng ARRAY_AGG, và biết khi nào nên dùng bảng riêng thay cho mảng.
+order: 6
+---
+
+Cửa hàng muốn gắn **nhãn** cho sản phẩm để khách dễ tìm: "quà tặng", "bán chạy", "đặc sản"… Mỗi sản phẩm có vài nhãn, có sản phẩm chưa có nhãn nào. Ở bài cơ bản 29, bạn đã biết cách làm theo chuẩn hóa (normalization): một bảng (table) riêng, mỗi cặp (sản phẩm, nhãn) một hàng. PostgreSQL còn một cách khác mà SQLite không có: cột kiểu **mảng (array)**, một ô chứa được cả danh sách giá trị.
+
+Bài này dạy cách khai báo và đọc cột mảng, tìm sản phẩm có một nhãn bằng `ANY` và `@>`, trải mảng thành hàng bằng `UNNEST`, gom nhiều hàng thành một mảng bằng `ARRAY_AGG`, thêm bớt phần tử, và câu hỏi thiết kế: khi nào nên dùng mảng, khi nào nên dùng bảng riêng.
+
+Các ví dụ trong bài dùng dataset `shop` kèm phần bổ sung riêng cho PostgreSQL: bảng `products` có thêm cột `tags` chứa nhãn của từng sản phẩm. Dữ liệu cũ của `shop` giữ nguyên.
+
+## Khai báo và đọc cột mảng
+
+Kiểu mảng viết bằng tên kiểu của phần tử kèm `[]`: `TEXT[]` là mảng chữ, `INTEGER[]` là mảng số nguyên. Mọi phần tử trong một mảng cùng một kiểu. Có hai cách ghi giá trị mảng:
+
+- `ARRAY['a', 'b']`: hàm dựng mảng, mỗi phần tử là một giá trị SQL bình thường (chuỗi trong nháy đơn).
+- `'{a,b}'`: một chuỗi theo cú pháp mảng của PostgreSQL, trong ngoặc nhọn, các phần tử cách nhau bằng dấu phẩy. PostgreSQL đổi chuỗi này sang kiểu mảng của cột.
+
+Cửa hàng lưu số điện thoại của nhà cung cấp, mỗi nơi có thể có nhiều số:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE suppliers (
+  id     INTEGER PRIMARY KEY,
+  name   TEXT,
+  phones TEXT[]
+);
+
+INSERT INTO suppliers (id, name, phones)
+VALUES (1, 'Nông trại Cầu Đất', ARRAY['0263111222', '0918333444']),
+       (2, 'Xưởng gốm Bát Tràng', '{0243555666}'),
+       (3, 'HTX chè Tân Cương', ARRAY['0208777888', '0912999000', '0988123123']);
+
+SELECT name,
+       phones,
+       phones[1] AS so_chinh,
+       phones[3] AS so_thu_ba,
+       CARDINALITY(phones) AS so_luong,
+       PG_TYPEOF(phones) AS kieu
+FROM suppliers
+ORDER BY id;
+```
+</Playground>
+
+Bảng kết quả (result set) có 3 hàng (row). Cột (column) `phones` hiện theo cú pháp ngoặc nhọn, ví dụ `{0263111222,0918333444}` của Nông trại Cầu Đất, dù lúc thêm bạn dùng `ARRAY[…]`. Xưởng gốm Bát Tràng được thêm bằng chuỗi `'{0243555666}'` và vẫn là mảng `text[]` như hai hàng kia (cột `kieu`).
+
+- `phones[1]` lấy phần tử **thứ nhất**: chỉ số mảng của PostgreSQL bắt đầu từ **1**, không phải 0 như nhiều ngôn ngữ lập trình.
+- `phones[3]` chỉ có giá trị ở HTX chè Tân Cương (3 số). Hai nơi còn lại chỉ có 1–2 số, nên `phones[3]` là NULL chứ không báo lỗi.
+- `CARDINALITY(phones)` đếm số phần tử: 2, 1, 3.
+
+Giờ xem cột `tags` của cửa hàng:
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id,
+       name,
+       tags,
+       tags[1] AS nhan_dau,
+       CARDINALITY(tags) AS so_nhan
+FROM products
+ORDER BY id;
+```
+</Playground>
+
+Phần lớn sản phẩm có 1–3 nhãn. Phần tử có dấu cách được bọc trong nháy kép khi hiển thị: `{phin,"bán chạy"}` là mảng gồm hai phần tử `phin` và `bán chạy`, nháy kép không thuộc giá trị.
+
+Hai sản phẩm cần để ý:
+
+- Trà ô long 200g (mã 6): `tags` là **NULL**, nghĩa là chưa ai gắn nhãn, không biết nó có nhãn gì. `CARDINALITY` cũng là NULL.
+- Trà shan tuyết 100g (mã 12): `tags` là `{}`, một **mảng rỗng**: đã xem và quyết định không gắn nhãn nào. `CARDINALITY` là 0, còn `tags[1]` là NULL vì không có phần tử thứ nhất.
+
+NULL và mảng rỗng khác nhau như NULL và chuỗi rỗng ở bài cơ bản 7, và phần sau sẽ cho thấy chúng cho kết quả khác nhau khi lọc.
+
+## Tìm phần tử: ANY và @>
+
+Câu hỏi thường gặp nhất với cột mảng: sản phẩm nào có nhãn "quà tặng"? Phép `=` so sánh cả mảng với cả mảng, nên không dùng được. PostgreSQL có hai cách:
+
+- `giá_trị = ANY(mảng)`: đúng khi giá trị bằng **ít nhất một** phần tử của mảng. Giá trị đứng bên trái, mảng nằm trong ngoặc của `ANY` bên phải.
+- `mảng @> mảng_con`: đọc là "chứa", đúng khi mảng bên trái chứa **mọi** phần tử của mảng bên phải, không quan tâm thứ tự.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id, name
+FROM products
+WHERE 'quà tặng' = ANY(tags)
+ORDER BY id;
+
+SELECT id,
+       name,
+       tags
+FROM products
+WHERE tags @> ARRAY['đặc sản', 'quà tặng']
+ORDER BY id;
+
+SELECT id, name
+FROM products
+WHERE id = ANY(ARRAY[2, 3, 11])
+ORDER BY id;
+```
+</Playground>
+
+Bảng đầu có 4 sản phẩm gắn nhãn "quà tặng": Cà phê Arabica (3), Ly sứ men lam (4), Bình giữ nhiệt (5), Trà sen Tây Hồ (7). Trà ô long và Trà shan tuyết không có mặt, nhưng vì hai lý do khác nhau: với Trà ô long (tags NULL) điều kiện (condition) ra NULL, với Trà shan tuyết (mảng rỗng) điều kiện ra `false`. `WHERE` loại cả hai; khi phủ định bằng `NOT` thì chúng tách ra (xem phần Lỗi hay gặp).
+
+Bảng thứ hai chỉ còn Trà sen Tây Hồ: đây là sản phẩm duy nhất có **cả hai** nhãn "đặc sản" và "quà tặng". Bánh pía và Bánh đậu xanh có "đặc sản" nhưng thiếu "quà tặng"; Cà phê Arabica, Ly sứ, Bình giữ nhiệt có "quà tặng" nhưng thiếu "đặc sản". Mảng của Trà sen ghi `{"đặc sản","quà tặng","cao cấp"}`, có thêm "cao cấp" và đặt theo thứ tự khác cũng không sao: `@>` chỉ hỏi "có đủ không".
+
+Bảng thứ ba cho thấy `ANY` không chỉ dùng với cột mảng. `id = ANY(ARRAY[2, 3, 11])` cho cùng kết quả với `id IN (2, 3, 11)` (bài cơ bản 6). Cách viết `ANY` hữu ích khi danh sách đến từ chương trình dưới dạng **một** giá trị mảng: câu lệnh (statement) giữ nguyên, chỉ mảng truyền vào thay đổi, dù danh sách có 3 hay 300 mã.
+
+<Callout type="try">
+Đổi `@>` ở câu thứ hai thành kiểm tra một nhãn: `tags @> ARRAY['quà tặng']`. Kết quả giống câu đầu (4 sản phẩm). Với một phần tử, `'x' = ANY(tags)` và `tags @> ARRAY['x']` cho cùng kết quả; phần Bên trong database giải thích vì sao trên bảng lớn người ta thích cách viết `@>` hơn.
+</Callout>
+
+## Trải mảng thành hàng: UNNEST
+
+Chủ cửa hàng hỏi: mỗi nhãn đang gắn cho bao nhiêu sản phẩm? Nhãn nằm trong mảng, nên phải tách chúng ra thành từng hàng trước khi gom nhóm (GROUP BY). `UNNEST(mảng)` làm việc đó: mỗi phần tử thành một hàng.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT id,
+       name,
+       UNNEST(tags) AS tag
+FROM products
+WHERE id IN (1, 6, 7, 12)
+ORDER BY id, tag;
+
+WITH nhan AS (
+  SELECT id,
+         UNNEST(tags) AS tag
+  FROM products
+)
+SELECT tag,
+       COUNT(*) AS so_san_pham
+FROM nhan
+GROUP BY tag
+ORDER BY so_san_pham DESC, tag;
+```
+</Playground>
+
+Bảng đầu chọn 4 sản phẩm nhưng ra 5 hàng: Cà phê phin nhôm có 2 nhãn nên thành 2 hàng, Trà sen Tây Hồ có 3 nhãn nên thành 3 hàng, cột `id` và `name` được lặp lại trên mỗi hàng. Trà ô long (NULL) và Trà shan tuyết (mảng rỗng) **biến mất**: không có phần tử nào để trải ra thì không có hàng nào.
+
+Bảng thứ hai dùng CTE (common table expression, bài cơ bản 22) để trải nhãn của mọi sản phẩm, rồi gom nhóm như với một bảng bình thường. Có 9 nhãn khác nhau. "quà tặng" đứng đầu với 4 sản phẩm, tiếp theo là "bán chạy" và "đặc sản" (3 sản phẩm mỗi nhãn); các nhãn bằng số nhau được xếp theo tên nhãn. Vì sắp theo collation C (bài 1), "đậm" xếp sau "robusta" dù cùng 2 sản phẩm: chữ "đ" có mã lớn hơn mọi chữ cái không dấu.
+
+## Gom hàng thành mảng: ARRAY_AGG
+
+`ARRAY_AGG` làm điều ngược lại: là một hàm tổng hợp (aggregate function) như `COUNT`, `SUM`, nhưng thay vì đếm hay cộng, nó **gom** các giá trị của nhóm thành một mảng. Trong ngoặc có thể thêm `ORDER BY` để quyết định thứ tự phần tử trong mảng.
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+SELECT category,
+       ARRAY_AGG(name ORDER BY price) AS san_pham,
+       ARRAY_AGG(price ORDER BY price) AS gia
+FROM products
+GROUP BY category
+ORDER BY category;
+
+SELECT order_id,
+       ARRAY_AGG(product_id ORDER BY product_id) AS ma_san_pham
+FROM order_items
+GROUP BY order_id
+HAVING ARRAY_AGG(product_id) @> ARRAY[1, 2]
+ORDER BY order_id;
+```
+</Playground>
+
+Bảng đầu có 4 hàng, mỗi danh mục một hàng. Cột `san_pham` của Dụng cụ là `{"Cà phê phin nhôm","Ly sứ men lam","Bình giữ nhiệt 500ml","Máy xay cà phê tay"}`, xếp từ rẻ đến đắt, khớp với cột `gia` bên cạnh `{45000,89000,215000,450000}`. Hai `ARRAY_AGG` cùng `ORDER BY price` nên phần tử thứ n của hai mảng thuộc cùng một sản phẩm. Nếu bỏ `ORDER BY` trong ngoặc, thứ tự phần tử không được đảm bảo.
+
+`ORDER BY` trong ngoặc của `ARRAY_AGG` chỉ sắp phần tử **bên trong** mảng. `ORDER BY category` cuối câu sắp các **hàng** kết quả. Hai thứ độc lập với nhau, giống `ORDER BY` trong `OVER (…)` và `ORDER BY` cuối câu ở bài cơ bản 23.
+
+Câu thứ hai kết hợp `ARRAY_AGG` với `@>` trong `HAVING`: gom mã sản phẩm của từng đơn thành mảng, rồi giữ những đơn chứa **cả** sản phẩm 1 (Cà phê phin nhôm) **và** 2 (Cà phê Robusta). Kết quả có đơn 1 (`{1,2}`) và đơn 13 (`{1,2,11}`). Đơn 5, 7, 19 có Robusta nhưng không có phin nên bị loại. Muốn trả lời câu hỏi "mua cùng nhau" này mà không có mảng, bạn phải đếm trong `HAVING` hoặc dùng `INTERSECT` (bài cơ bản 21).
+
+<Callout type="note">
+`ARRAY_AGG` trên một nhóm không có hàng nào trả về NULL, không phải mảng rỗng `{}`. Ví dụ `SELECT ARRAY_AGG(name) FROM products WHERE price > 1000000;` ra một hàng NULL. Cần mảng rỗng thì dùng `COALESCE(ARRAY_AGG(name), '{}')`.
+</Callout>
+
+## Thêm và bớt phần tử
+
+Muốn sửa một mảng, bạn gán lại cả cột bằng `UPDATE` (bài cơ bản 25), với giá trị mới tính từ mảng cũ:
+
+- `ARRAY_APPEND(mảng, giá_trị)`: thêm một phần tử vào cuối.
+- `ARRAY_REMOVE(mảng, giá_trị)`: bỏ **mọi** phần tử bằng giá trị đó.
+- `mảng || mảng`: nối hai mảng.
+
+Trà ô long vừa được báo chí giới thiệu, cửa hàng gắn thêm nhãn "bán chạy"; còn Cà phê phin nhôm thì bỏ nhãn "bán chạy":
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+UPDATE products
+SET tags = ARRAY_APPEND(tags, 'bán chạy')
+WHERE id = 6;
+
+UPDATE products
+SET tags = ARRAY_REMOVE(tags, 'bán chạy')
+WHERE id = 1;
+
+UPDATE products
+SET tags = tags || ARRAY['mới', 'hữu cơ']
+WHERE id = 12;
+
+SELECT id,
+       name,
+       tags
+FROM products
+WHERE id IN (1, 6, 12)
+ORDER BY id;
+```
+</Playground>
+
+- Trà ô long (6) trước đó có `tags` là NULL, giờ là `{"bán chạy"}`. `ARRAY_APPEND` vào NULL cho mảng một phần tử, không ra NULL như phép cộng số với NULL.
+- Cà phê phin nhôm (1) chỉ còn `{phin}`.
+- Trà shan tuyết (12) từ mảng rỗng thành `{mới,"hữu cơ"}`: phép `||` nối mảng rỗng với mảng hai phần tử.
+
+`ARRAY_APPEND` không kiểm tra trùng: chạy câu đầu hai lần, Trà ô long sẽ có `{"bán chạy","bán chạy"}`. Mảng không có ràng buộc (constraint) `UNIQUE` cho từng phần tử. Muốn tránh trùng, thêm điều kiện `AND NOT (tags @> ARRAY['bán chạy'])` vào `WHERE`, nhưng với tags NULL thì điều kiện này cũng là NULL và hàng bị bỏ qua, nên phải xét riêng trường hợp NULL (`tags IS NULL OR …`).
+
+## Mảng hay bảng riêng?
+
+Mảng tiện, nhưng nó đi ngược 1NF ở bài cơ bản 29: một ô chứa nhiều giá trị. Bài 29 khuyên tách cột `phones` dạng `'0912…, 0987…'` ra bảng riêng, vì chuỗi đó không có kiểu và không truy vấn được từng số. Mảng thì có kiểu và truy vấn được từng phần tử, nhưng vẫn mang những giới hạn của "nhiều giá trị trong một ô". Thiết kế chuẩn hóa dùng một bảng nhãn và một bảng nối:
+
+<Playground engine="postgres" dataset="shop+shop-pg">
+```sql
+CREATE TABLE tag_list (
+  id   INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE product_tags (
+  product_id INTEGER REFERENCES products (id),
+  tag_id     INTEGER REFERENCES tag_list (id),
+  PRIMARY KEY (product_id, tag_id)
+);
+
+INSERT INTO tag_list (name)
+SELECT DISTINCT UNNEST(tags)
+FROM products;
+
+INSERT INTO product_tags (product_id, tag_id)
+SELECT n.id, t.id
+FROM (
+  SELECT id,
+         UNNEST(tags) AS tag
+  FROM products
+) AS n
+INNER JOIN tag_list AS t
+  ON t.name = n.tag;
+
+SELECT p.id,
+       p.name,
+       t.name AS tag
+FROM product_tags AS pt
+INNER JOIN products AS p
+  ON p.id = pt.product_id
+INNER JOIN tag_list AS t
+  ON t.id = pt.tag_id
+WHERE t.name = 'quà tặng'
+ORDER BY p.id;
+```
+</Playground>
+
+Hai câu `INSERT … SELECT` dùng chính `UNNEST` để chuyển dữ liệu từ mảng sang bảng: `tag_list` nhận 9 nhãn khác nhau, mỗi nhãn một mã do PostgreSQL cấp (bài 3); `product_tags` nhận 19 cặp (mã sản phẩm, mã nhãn), tìm mã nhãn bằng cách nối theo tên như ở bài cơ bản 29. Câu cuối ra đúng 4 sản phẩm "quà tặng" như phần `ANY`, lần này bằng một phép nối (JOIN) bình thường.
+
+<Callout type="try">
+Bấm Khôi phục, thêm dòng `INSERT INTO product_tags (product_id, tag_id) VALUES (1, 99);` vào cuối ô rồi chạy. PostgreSQL báo lỗi khóa ngoại (foreign key) vì không có nhãn mã 99. Khóa ngoại buộc mọi nhãn phải có sẵn trong `tag_list`, nên muốn gắn "qua tang" (gõ thiếu dấu) bạn phải cố ý thêm nó vào danh sách trước; `UNIQUE` bảo đảm mỗi tên nhãn chỉ có một mã. Với cột mảng, `ARRAY_APPEND(tags, 'qua tang')` được nhận ngay, và từ đó nhãn "quà tặng" bị tách làm hai.
+</Callout>
+
+Những điều chỉ bảng riêng làm được:
+
+- **Khóa ngoại cho từng giá trị.** PostgreSQL không có khóa ngoại cho phần tử của mảng, nên nhãn gõ sai không ai báo; nếu mảng chứa mã (ví dụ mảng mã sản phẩm của một đơn), sản phẩm đã xóa vẫn nằm lại trong mảng.
+- **Thông tin đi kèm mỗi giá trị.** Ai gắn nhãn, gắn lúc nào: bảng nối thêm cột được, mảng thì không.
+- **Đổi tên hay xóa một giá trị ở mọi nơi.** Với bảng riêng, đổi tên nhãn là sửa một hàng trong `tag_list`, vì `product_tags` chỉ giữ mã nhãn; với mảng, phải sửa mọi sản phẩm có nhãn đó.
+
+Mảng hợp lý khi danh sách **thuộc về chính hàng đó**, ngắn, thường được đọc và ghi cùng lúc với hàng, và không ai trỏ tới từng phần tử: số điện thoại của một nhà cung cấp, vài nhãn tự do, các cỡ ly mà một sản phẩm có. Nếu mỗi số điện thoại cần ghi chú riêng (số chính, số kho…), đó đã là thông tin đi kèm từng giá trị, nên tách bảng. Khi bạn bắt đầu cần khóa ngoại, cần thông tin cho từng phần tử, hay câu hỏi chính là "phần tử X nằm ở những hàng nào" trên dữ liệu lớn, đó là lúc chuyển sang bảng riêng.
+
+## Bên trong database
+
+PostgreSQL lưu cả mảng như **một giá trị** trong hàng: một phần đầu ghi số chiều, kiểu phần tử, số phần tử, rồi tới các phần tử nối tiếp nhau. Từ đó có hai hệ quả.
+
+**Sửa một phần tử là ghi lại cả hàng.** `ARRAY_APPEND` không chen thêm vào chỗ cũ; PostgreSQL tạo giá trị mảng mới và ghi một phiên bản mới của cả hàng (bài 16 giải thích cơ chế nhiều phiên bản này). Mảng vài phần tử thì không đáng kể; mảng hàng nghìn phần tử được sửa liên tục thì tốn kém.
+
+**Index thường không giúp tìm phần tử.** Index (chỉ mục) B-tree ở bài cơ bản 31 coi cả mảng của một ô là **một mục** để sắp xếp, nên nó giúp tìm `tags = '{phin,"bán chạy"}'` (đúng cả mảng), không giúp tìm "mảng có chứa phin". PostgreSQL có loại index khác là GIN: nó tách **mỗi phần tử** thành một mục riêng, kèm danh sách những hàng chứa phần tử đó. Index GIN trên cột mảng phục vụ được `@>` nhưng **không** phục vụ `'x' = ANY(tags)`. Vì vậy trên bảng lớn có index GIN, hãy viết `tags @> ARRAY['x']`. Bài 15 sẽ tạo và đo index GIN.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Viết chuỗi thường ở chỗ cần mảng.** `tags @> 'quà tặng'` hay `tags || 'mới'` báo `malformed array literal: "quà tặng"`: PostgreSQL thấy một chuỗi đứng cạnh mảng, đoán đó là chuỗi theo cú pháp mảng `'{…}'`, nhưng chuỗi không có ngoặc nhọn. Bên phải `@>` phải là mảng: `ARRAY['quà tặng']` hoặc `'{quà tặng}'`. Thêm một phần tử thì dùng `ARRAY_APPEND(tags, 'mới')` hoặc `tags || ARRAY['mới']`.
+</Callout>
+
+<Playground engine="postgres" dataset="shop+shop-pg" expect="error">
+```sql
+SELECT id, name
+FROM products
+WHERE tags @> 'quà tặng';
+```
+</Playground>
+
+Thông báo lỗi là `malformed array literal: "quà tặng"`. Sửa thành `tags @> ARRAY['quà tặng']` thì câu chạy được và ra 4 sản phẩm.
+
+<Callout type="warn">
+**Dùng `<> ANY` để tìm sản phẩm "không có" nhãn.** `'quà tặng' <> ANY(tags)` nghĩa là "có **ít nhất một** nhãn khác quà tặng", nên Trà sen Tây Hồ (có "quà tặng" và hai nhãn khác) vẫn lọt vào. Phủ định đúng là `NOT ('quà tặng' = ANY(tags))`. Ngoài ra, với `tags` là NULL cả hai cách đều ra NULL, nên sản phẩm chưa gắn nhãn bị loại; nếu muốn tính chúng là "không có nhãn đó", thêm `tags IS NULL OR …`. Mảng rỗng `{}` thì không gặp vấn đề này: `'quà tặng' = ANY('{}')` là `false`.
+</Callout>
+
+<Callout type="warn">
+**Quên rằng `UNNEST` làm mất hàng.** Sản phẩm có `tags` NULL hoặc mảng rỗng không sinh ra hàng nào sau `UNNEST`. Nếu bạn đếm "mỗi sản phẩm có bao nhiêu nhãn" bằng cách `UNNEST` rồi `COUNT`, Trà ô long và Trà shan tuyết biến mất khỏi báo cáo thay vì hiện số 0. Dùng `CARDINALITY(tags)` (kèm `COALESCE(…, 0)` cho NULL) khi chỉ cần đếm.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Kiểu mảng | Có (`TEXT[]`, `INTEGER[]`…) | Không có, thường lưu chuỗi JSON | Không có, dùng cột `JSON` chứa mảng |
+| Tìm phần tử | `= ANY(…)`, `@>` | `json_each` (hàm JSON) | `JSON_CONTAINS`, `MEMBER OF` |
+| Gom thành danh sách | `ARRAY_AGG` | `json_group_array`, `GROUP_CONCAT` (chuỗi) | `JSON_ARRAYAGG`, `GROUP_CONCAT` (chuỗi) |
+| Chỉ số phần tử đầu | 1 | 0 (`$[0]`) | 0 (trong đường dẫn JSON `$[0]`) |
+
+Nếu cần chuyển sang database khác, cột mảng là một trong những chỗ phải viết lại. Bài 7 sẽ giới thiệu JSONB, cách PostgreSQL lưu JSON, thứ gần với cách MySQL và SQLite giải quyết bài toán này.
+
+## Tóm tắt
+
+- Kiểu mảng viết `kiểu[]` (`TEXT[]`, `INTEGER[]`), giá trị ghi bằng `ARRAY[…]` hoặc chuỗi `'{…}'`. Chỉ số bắt đầu từ 1, vượt quá số phần tử thì ra NULL; `CARDINALITY` đếm số phần tử. NULL (chưa biết) khác mảng rỗng `{}`.
+- `'x' = ANY(mảng)` đúng khi có ít nhất một phần tử bằng x; `mảng @> ARRAY[…]` đúng khi mảng chứa đủ mọi phần tử bên phải. Phủ định là `NOT (… = ANY(…))`, không phải `<> ANY`, và nhớ xét tags NULL.
+- `UNNEST` trải mảng thành hàng (mảng NULL hoặc rỗng không sinh hàng nào); `ARRAY_AGG(cột ORDER BY …)` gom hàng của nhóm thành mảng, kết hợp với `@>` trong `HAVING` để tìm nhóm chứa đủ các giá trị.
+- Sửa mảng bằng `UPDATE … SET tags = ARRAY_APPEND(…)`, `ARRAY_REMOVE(…)` hoặc `||` với một mảng; không có kiểm tra trùng.
+- Mảng không có khóa ngoại cho phần tử và index B-tree không giúp tìm phần tử (cần GIN, dùng với `@>`). Dùng mảng cho danh sách ngắn thuộc về chính hàng; cần khóa ngoại, thông tin đi kèm hay tìm theo phần tử trên dữ liệu lớn thì dùng bảng riêng.
+
+## Bài tập
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Nhãn nằm trong cột tags; điều kiện tồn kho là một vế AND bình thường.">
+Cửa hàng muốn quảng cáo những sản phẩm mang nhãn **"bán chạy"** mà kho còn nhiều (tồn kho **từ 100 trở lên**). Lấy các sản phẩm đó, gồm 3 cột theo thứ tự: mã sản phẩm, tên, giá; sắp theo mã sản phẩm.
+
+```sql
+SELECT id,
+       name,
+       price
+FROM products
+WHERE 'bán chạy' = ANY(tags)
+  AND stock >= 100
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Sửa cả cột tags bằng UPDATE, giá trị mới tính từ mảng cũ. Xem sản phẩm có tags NULL và mảng rỗng thành gì.">
+Gắn thêm nhãn **"sắp hết"** vào cuối mảng nhãn của mọi sản phẩm có tồn kho **dưới 50**. Sau đó lấy 2 cột của **mọi** sản phẩm: mã sản phẩm, mảng nhãn; sắp theo mã sản phẩm.
+
+```sql
+UPDATE products
+SET tags = ARRAY_APPEND(tags, 'sắp hết')
+WHERE stock < 50;
+
+SELECT id, tags
+FROM products
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Nối customers với orders, lọc trạng thái, gom mã đơn của mỗi khách thành mảng; chú ý thứ tự trong mảng.">
+Với mỗi khách có ít nhất một đơn **đã giao**, lấy 3 cột theo thứ tự: mã khách, tên khách, mảng mã các đơn đã giao của khách đó (kiểu mảng số nguyên, mã đơn tăng dần trong mảng); sắp theo mã khách.
+
+```sql
+SELECT c.id,
+       c.name,
+       ARRAY_AGG(o.id ORDER BY o.id) AS don_da_giao
+FROM customers AS c
+INNER JOIN orders AS o
+  ON o.customer_id = c.id
+WHERE o.status = 'đã giao'
+GROUP BY c.id, c.name
+ORDER BY c.id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Trải nhãn bằng UNNEST trong một CTE (giữ kèm cột stock), rồi GROUP BY nhãn.">
+Với mỗi nhãn, tính **tổng tồn kho** của các sản phẩm mang nhãn đó. Lấy 3 cột theo thứ tự: nhãn, số sản phẩm mang nhãn, tổng tồn kho; sắp theo tổng tồn kho giảm dần, bằng nhau thì theo nhãn.
+
+```sql
+WITH nhan AS (
+  SELECT UNNEST(tags) AS tag,
+         stock
+  FROM products
+)
+SELECT tag,
+       COUNT(*) AS so_san_pham,
+       SUM(stock) AS tong_ton_kho
+FROM nhan
+GROUP BY tag
+ORDER BY tong_ton_kho DESC, tag;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" starter={"SELECT id, name\nFROM products\nWHERE 'quà tặng' <> ANY(tags)\nORDER BY id;\n"} hint="<> ANY đúng khi có ít nhất một nhãn khác. Cần phủ định của = ANY, và xét riêng sản phẩm có tags NULL.">
+Cửa hàng muốn tìm những sản phẩm **không** mang nhãn "quà tặng" để cân nhắc gắn thêm, kể cả sản phẩm **chưa gắn nhãn nào** (tags là NULL). Câu lệnh có sẵn cho ra kết quả sai. Sửa để lấy 2 cột: mã sản phẩm, tên; sắp theo mã sản phẩm.
+
+```sql
+SELECT id, name
+FROM products
+WHERE tags IS NULL
+   OR NOT ('quà tặng' = ANY(tags))
+ORDER BY id;
+```
+</Exercise>
+
+Mảng giữ được danh sách các giá trị cùng kiểu. Bài tiếp theo giới thiệu **JSONB**: một cột chứa cả cấu trúc lồng nhau với tên và giá trị, cùng các toán tử để đọc và lọc nó.

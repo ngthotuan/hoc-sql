@@ -86,9 +86,13 @@ function parseLesson(file) {
 const datasetCache = new Map();
 function dataset(name) {
   if (!datasetCache.has(name)) {
-    const f = path.join(ROOT, 'public/datasets', `${name}.sql`);
-    if (!fs.existsSync(f)) throw new Error(`không có dataset "${name}" (public/datasets/${name}.sql)`);
-    datasetCache.set(name, fs.readFileSync(f, 'utf8'));
+    // "shop+shop-pg": ghép nhiều file, giống fetchDataset trong src/engines/protocol.ts
+    const parts = name.split('+').map((part) => {
+      const f = path.join(ROOT, 'public/datasets', `${part}.sql`);
+      if (!fs.existsSync(f)) throw new Error(`không có dataset "${part}" (public/datasets/${part}.sql)`);
+      return fs.readFileSync(f, 'utf8');
+    });
+    datasetCache.set(name, parts.join('\n'));
   }
   return datasetCache.get(name);
 }
@@ -125,17 +129,33 @@ async function runSqlite(ds, sql) {
 let PGlite = null;
 // Giống src/engines/postgres.worker.ts: ngày giờ trả về đúng dạng chữ của PostgreSQL.
 const asText = (v) => v;
-const pgParsers = { 1082: asText, 1083: asText, 1114: asText, 1184: asText, 1186: asText, 1266: asText };
+// ngày giờ, json/jsonb, mảng: giữ dạng chữ của PostgreSQL
+const pgParsers = Object.fromEntries([1082, 1083, 1114, 1184, 1186, 1266, 114, 3802, 1000, 1005, 1007, 1009, 1014, 1015, 1016, 1021, 1022, 1115, 1182, 1185, 1187, 1231, 2951, 199, 3807].map((oid) => [oid, asText]));
 const pgCache = new Map();
 const toRows = (out) =>
   out.filter((r) => r.fields.length > 0).map((r) => ({ columns: r.fields.map((f) => f.name), rows: r.rows }));
+
+// Giống src/engines/postgres.worker.ts: VACUUM không chạy được trong exec nhiều câu, nên chạy từng câu.
+const NO_TX = /cannot run inside a transaction block/;
+const splitStatements = (sql) =>
+  sql.split(/;[ \t]*(?:\r?\n|$)/).map((s) => s.trim()).filter((s) => s && !/^(--[^\n]*\n?\s*)*$/.test(s));
+async function execAll(db, sql, opts) {
+  try {
+    return await db.exec(sql, opts);
+  } catch (err) {
+    if (!NO_TX.test(err.message)) throw err;
+    const out = [];
+    for (const stmt of splitStatements(sql)) out.push(...(await db.exec(stmt, opts)));
+    return out;
+  }
+}
 async function runPostgres(ds, sql) {
   PGlite ??= (await import(require.resolve('@electric-sql/pglite'))).PGlite;
   if (/\b(BEGIN|COMMIT|ROLLBACK|VACUUM|SAVEPOINT)\b/i.test(sql)) {
     const db = await PGlite.create();
     try {
       await db.exec(dataset(ds));
-      return toRows(await db.exec(sql, { rowMode: 'array', parsers: pgParsers }));
+      return toRows(await execAll(db, sql, { rowMode: 'array', parsers: pgParsers }));
     } finally {
       await db.close();
     }
@@ -313,7 +333,7 @@ const sameRows = (a, b) => {
 // ---------------------------------------------------------------------------
 // Kiểm tra
 // ---------------------------------------------------------------------------
-const VOLATILE = /\b(CURRENT_DATE|CURRENT_TIMESTAMP|NOW|RANDOM|VERSION|GEN_RANDOM_UUID|CLOCK_TIMESTAMP)\b/i;
+const VOLATILE = /\b(CURRENT_DATE|CURRENT_TIMESTAMP|NOW|RANDOM|VERSION|GEN_RANDOM_UUID|CLOCK_TIMESTAMP|ANALYZE)\b/i; // EXPLAIN ANALYZE in ra thời gian chạy
 const hash = (v) =>
   crypto.createHash('sha1').update(JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? String(x) : x))).digest('hex').slice(0, 12);
 

@@ -1,0 +1,301 @@
+---
+title: Window function chuyên sâu
+description: "So sánh với hàng trước, hàng sau, tính trung bình trượt và doanh thu theo khung thời gian, xếp nhóm và vị trí tương đối, và đếm theo nhiều điều kiện trên cùng một hàng bằng window function và FILTER."
+order: 12
+---
+
+Bài cơ bản 23 đã dạy window function (hàm cửa sổ) trên các bảng (table): đánh số, xếp hạng, cộng dồn mà không gộp hàng (row). Báo cáo thật của cửa hàng còn hỏi những câu khó hơn: doanh thu tháng này tăng hay giảm bao nhiêu so với tháng trước? Mỗi khách quay lại sau bao nhiêu ngày? Doanh thu của 30 ngày gần nhất tính tới từng đơn là bao nhiêu? Một tháng có bao nhiêu đơn đã giao, bao nhiêu đơn đã hủy, trên cùng một hàng?
+
+Bài này bổ sung bốn công cụ: `LAG`/`LEAD` để nhìn sang hàng bên cạnh, **khung cửa sổ** (`ROWS`, `RANGE`) để quyết định chính xác những hàng nào được tính, một số window function khác (`FIRST_VALUE`, `NTILE`, `PERCENT_RANK`), và `FILTER` để lọc riêng trong từng hàm tổng hợp.
+
+## Nhìn sang hàng bên cạnh: LAG và LEAD
+
+`LAG(biểu_thức)` lấy giá trị của biểu thức (expression) ở **hàng trước**, `LEAD(biểu_thức)` ở **hàng sau**, theo thứ tự `ORDER BY` trong `OVER`. Hàng đầu không có hàng trước nên `LAG` ra NULL; hàng cuối thì `LEAD` ra NULL. Doanh thu từng tháng của các đơn đã giao, so với tháng trước:
+
+<Playground engine="postgres">
+```sql
+WITH thang AS (
+  SELECT DATE_TRUNC('month', o.ordered_on)::DATE AS thang,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY DATE_TRUNC('month', o.ordered_on)::DATE
+)
+SELECT thang,
+       doanh_thu,
+       LAG(doanh_thu) OVER (ORDER BY thang) AS thang_truoc,
+       doanh_thu - LAG(doanh_thu) OVER (ORDER BY thang) AS chenh_lech,
+       LEAD(doanh_thu) OVER (ORDER BY thang) AS thang_sau
+FROM thang
+ORDER BY thang;
+```
+</Playground>
+
+Bảng kết quả (result set) có 8 tháng, từ tháng 3 tới tháng 10/2025 (tháng 11 chưa có đơn nào đã giao). Tháng 3 không có tháng trước nên `thang_truoc` và `chenh_lech` là NULL. Tháng 4 doanh thu 305000, giảm 303000 so với 608000 của tháng 3. Tháng 8 tăng mạnh nhất: 775000, hơn tháng 7 là 555000. Cột `thang_sau` của tháng 10 là NULL vì không còn tháng nào sau nó.
+
+Để ý `LAG` lấy "hàng trước trong cửa sổ", không phải "tháng trước theo lịch": nếu tháng nào đó không có doanh thu, hàng của tháng đó không tồn tại và `LAG` sẽ nhảy qua. Muốn so đúng theo lịch, trước hết lấp đủ mọi tháng bằng `GENERATE_SERIES` (bài 5).
+
+Với `PARTITION BY`, mỗi nhóm có hàng đầu và hàng cuối riêng. Mỗi khách quay lại sau bao nhiêu ngày (ngày trừ ngày ra số ngày, bài 1)?
+
+<Playground engine="postgres">
+```sql
+SELECT customer_id,
+       id,
+       ordered_on,
+       LAG(ordered_on) OVER (PARTITION BY customer_id ORDER BY ordered_on) AS don_truoc,
+       ordered_on - LAG(ordered_on) OVER (PARTITION BY customer_id ORDER BY ordered_on) AS so_ngay
+FROM orders
+WHERE customer_id IN (1, 2, 6)
+ORDER BY customer_id, ordered_on;
+```
+</Playground>
+
+Mỗi khách có hàng đầu với `so_ngay` NULL (đơn đầu tiên của họ). Chị Hà (khách 1) quay lại sau 44, 148 rồi 63 ngày; anh Khoa (khách 2) sau 100 và 144 ngày; chị Linh (khách 6) sau 33 và 98 ngày. `LAG` không bao giờ lấy đơn của khách khác: cửa sổ của mỗi hàng chỉ gồm các đơn cùng `customer_id`.
+
+`LAG(x, 2)` lấy hàng cách 2 hàng về trước; `LAG(x, 1, 0)` cho 0 thay vì NULL khi không có hàng trước.
+
+## Khung cửa sổ: ROWS và RANGE
+
+Với hàm tổng hợp (aggregate function) dùng như window function (`SUM`, `AVG`, `COUNT`… kèm `OVER`), mỗi hàng không tính trên cả phân vùng (partition, nhóm do `PARTITION BY` tạo ra) mà trên một **khung** (frame): một đoạn các hàng quanh hàng đang xét. Khung viết sau `ORDER BY` trong `OVER`:
+
+- `ROWS BETWEEN 2 PRECEDING AND CURRENT ROW`: 2 hàng trước và hàng hiện tại, tính theo **số hàng**.
+- `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`: từ hàng đầu phân vùng tới hàng hiện tại.
+- `1 FOLLOWING`, `UNBOUNDED FOLLOWING`: tương tự, về phía sau.
+- `RANGE` thay cho `ROWS`: tính theo **giá trị** của cột (column) trong `ORDER BY`, không theo số hàng. `RANGE` có khoảng (`n PRECEDING`, `INTERVAL '…' PRECEDING`) chỉ nhận đúng **một** cột trong `ORDER BY`; thêm tiêu chí phụ thì báo `RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column`.
+
+Khi có `ORDER BY` mà không ghi khung, khung mặc định là `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`. Chữ `RANGE` ở đây có nghĩa: "hàng hiện tại" bao gồm cả mọi hàng **hòa** với nó theo `ORDER BY`. Đó chính là hiện tượng "hòa thì cùng giá trị" của tổng lũy kế ở bài cơ bản 23:
+
+<Playground engine="postgres">
+```sql
+SELECT order_id,
+       product_id,
+       quantity * unit_price AS tien,
+       SUM(quantity * unit_price) OVER (ORDER BY order_id) AS mac_dinh,
+       SUM(quantity * unit_price) OVER (
+         ORDER BY order_id
+         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+       ) AS theo_hang
+FROM order_items
+WHERE order_id <= 5
+ORDER BY order_id, product_id;
+```
+</Playground>
+
+Mỗi đơn có thể có nhiều món, nên nhiều hàng hòa nhau theo `order_id`:
+
+- Cột `mac_dinh` (khung `RANGE`) giống nhau trên mọi món của cùng một đơn: hai món của đơn 1 đều là 265000, ba món của đơn 5 đều là 1838000. Mỗi món đã cộng luôn các món cùng đơn đứng sau nó.
+- Cột `theo_hang` (khung `ROWS`) tăng dần từng món (ở lần chạy này): 45000, rồi 265000 ở món thứ hai của đơn 1; đơn 5 đi từ 1473000 lên 1688000 rồi 1838000.
+
+Hai cột bằng nhau ở món cuối của mỗi đơn. Nhưng thứ tự giữa các món **cùng đơn** trong `ORDER BY order_id` không xác định, nên các giá trị trung gian của `theo_hang` có thể khác nếu PostgreSQL đọc các món theo thứ tự khác. Dùng `ROWS` thì nên sắp theo tiêu chí không hòa (ở đây `ORDER BY order_id, product_id`).
+
+Khung `ROWS` có kích thước cố định cho **trung bình trượt** (moving average), còn `RANGE` với khoảng `INTERVAL` cho cửa sổ **theo thời gian**:
+
+<Playground engine="postgres">
+```sql
+WITH don AS (
+  SELECT o.id,
+         o.ordered_on,
+         SUM(oi.quantity * oi.unit_price) AS tien
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY o.id, o.ordered_on
+)
+SELECT id,
+       ordered_on,
+       tien,
+       ROUND(AVG(tien) OVER (
+         ORDER BY ordered_on
+         ROWS BETWEEN 2 PRECEDING AND CURRENT ROW
+       )) AS tb_3_don,
+       SUM(tien) OVER (
+         ORDER BY ordered_on
+         RANGE BETWEEN INTERVAL '30 days' PRECEDING AND CURRENT ROW
+       ) AS dt_30_ngay
+FROM don
+ORDER BY ordered_on;
+```
+</Playground>
+
+Bảng có 12 đơn đã giao:
+
+- `tb_3_don` là trung bình của đơn hiện tại và 2 đơn liền trước. Đơn 1 chỉ có chính nó (265000); đơn 2 là trung bình 2 đơn (304000); từ đơn 3 trở đi luôn đủ 3 đơn, ví dụ đơn 5: (343000 + 305000 + 475000) / 3 ≈ 374333. Trung bình trượt làm mượt những đơn lớn bất thường để thấy xu hướng.
+- `dt_30_ngay` cộng mọi đơn đặt trong vòng 30 ngày tính tới ngày của đơn hiện tại. Đơn 2 (4/3) cộng cả đơn 1 (2/3): 608000. Đơn 3 (15/4) cách đơn 2 hơn 30 ngày nên chỉ còn 305000. Số đơn trong khung thay đổi theo lịch, không cố định như `ROWS`.
+
+## FIRST_VALUE, NTILE, PERCENT_RANK
+
+Một số window function khác hay dùng trong báo cáo:
+
+- `FIRST_VALUE(x)`: giá trị của `x` ở hàng **đầu khung**. Với `PARTITION BY category ORDER BY price`, đó là sản phẩm rẻ nhất danh mục.
+- `NTILE(n)`: chia các hàng (theo `ORDER BY`) thành `n` nhóm gần bằng nhau, đánh số 1 tới `n`.
+- `PERCENT_RANK()`: vị trí tương đối của hàng, từ 0 (đầu) tới 1 (cuối), bằng (hạng − 1) / (số hàng − 1).
+
+<Playground engine="postgres">
+```sql
+SELECT name,
+       category,
+       price,
+       FIRST_VALUE(name) OVER (PARTITION BY category ORDER BY price) AS re_nhat_danh_muc,
+       NTILE(3) OVER (ORDER BY price) AS nhom_gia,
+       ROUND(PERCENT_RANK() OVER (ORDER BY price)::NUMERIC, 2) AS vi_tri
+FROM products
+ORDER BY price;
+```
+</Playground>
+
+- `re_nhat_danh_muc`: mọi sản phẩm Dụng cụ đều ghi "Cà phê phin nhôm" (45000), mọi sản phẩm Trà ghi "Trà ô long 200g" (140000).
+- `nhom_gia`: 12 sản phẩm chia đều 3 nhóm, mỗi nhóm 4: nhóm 1 là 4 sản phẩm rẻ nhất (tới Ly sứ 89000), nhóm 3 là 4 sản phẩm đắt nhất (từ Bình giữ nhiệt 215000). Số hàng không chia hết thì các nhóm đầu nhiều hơn một hàng.
+- `vi_tri`: Cà phê phin nhôm là 0, Máy xay cà phê tay là 1; Cà phê Culi (hạng 7) là 6 / 11 ≈ 0.55, tức đắt hơn 6 trong 11 sản phẩm còn lại (khoảng 55%). `PERCENT_RANK` trả về số thực, nên bài ép sang `NUMERIC` rồi `ROUND` cho dễ đọc.
+
+`FIRST_VALUE` hoạt động đúng với khung mặc định vì hàng đầu khung luôn là hàng đầu phân vùng. Hàm "anh em" của nó, `LAST_VALUE`, thì không: phần Lỗi hay gặp nói vì sao.
+
+## Lọc trong hàm tổng hợp: FILTER
+
+Đếm đơn theo trạng thái cho từng tháng, mỗi tháng **một hàng**, mỗi trạng thái **một cột**: ở bài cơ bản 12 bạn đã đếm có điều kiện bằng `COUNT(CASE WHEN … THEN 1 END)`, ví dụ `COUNT(CASE WHEN status = 'đã giao' THEN 1 END)`. PostgreSQL có cách viết gọn hơn: `COUNT(*) FILTER (WHERE status = 'đã giao')`. Mệnh đề (clause) `FILTER (WHERE …)` đặt sau một hàm tổng hợp chỉ cho những hàng thỏa điều kiện (condition) đi vào hàm đó; các hàm khác trong cùng câu không bị ảnh hưởng.
+
+<Playground engine="postgres">
+```sql
+SELECT DATE_TRUNC('month', ordered_on)::DATE AS thang,
+       COUNT(*) AS tong_don,
+       COUNT(*) FILTER (WHERE status = 'đã giao') AS da_giao,
+       COUNT(*) FILTER (WHERE status = 'đã hủy') AS da_huy,
+       COUNT(*) FILTER (WHERE status IN ('chờ xác nhận', 'đang giao')) AS dang_xu_ly
+FROM orders
+GROUP BY DATE_TRUNC('month', ordered_on)::DATE
+ORDER BY thang;
+```
+</Playground>
+
+Bảng có 9 tháng. Tháng 4 và tháng 9 mỗi tháng có 1 đơn đã hủy. Tháng 11 có 5 đơn, không đơn nào đã giao: cả 5 còn đang xử lý. Cột `tong_don` không có `FILTER` nên đếm mọi đơn của tháng; nó luôn bằng tổng ba cột còn lại vì 4 trạng thái được chia vào đủ 3 cột.
+
+`FILTER` dùng được với mọi hàm tổng hợp (`SUM(…) FILTER (…)`, `AVG(…) FILTER (…)`), kể cả khi hàm đó là window function: `SUM(tien) FILTER (WHERE …) OVER (…)`.
+
+## Bên trong database
+
+PostgreSQL tính window function **sau** `WHERE`, `GROUP BY`, `HAVING`, như bài cơ bản 23 đã nói. Với mỗi `OVER (PARTITION BY … ORDER BY …)` khác nhau, nó sắp xếp các hàng theo đúng thứ tự đó, rồi đi qua từng hàng một lần.
+
+Khung quyết định chi phí. Với `ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`, PostgreSQL giữ một tổng chạy: mỗi hàng chỉ cộng thêm giá trị mới. Với khung trượt như `2 PRECEDING` và các hàm có phép tính ngược như `SUM`, `AVG`, `COUNT`, nó cộng giá trị vào khi hàng bước vào khung và trừ đi khi hàng ra khỏi khung, nên không phải tính lại từ đầu; `MIN`, `MAX` thì không trừ được nên phải tính lại khung. Các câu có nhiều `OVER` giống hệt nhau (như hai cột `LAG` ở trên) chỉ cần sắp một lần; có thể đặt tên chung cho chúng bằng mệnh đề `WINDOW w AS (PARTITION BY … ORDER BY …)` rồi viết `LAG(x) OVER w`.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**`LAST_VALUE` với khung mặc định.** `LAST_VALUE(name) OVER (PARTITION BY category ORDER BY price)` không ra sản phẩm đắt nhất danh mục mà ra **chính sản phẩm của hàng đó**: khung mặc định chỉ kéo tới hàng hiện tại (và các hàng hòa với nó), nên hàng cuối khung là chính nó. Mở rộng khung tới cuối phân vùng: `ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING`, hoặc dùng `FIRST_VALUE` với `ORDER BY price DESC`.
+</Callout>
+
+<Callout type="warn">
+**Nhầm `ROWS` với `RANGE` khi có hàng hòa.** Tổng lũy kế "theo đơn" mà mỗi đơn có nhiều món: khung mặc định (`RANGE`) cho mọi món cùng đơn một giá trị, còn `ROWS` cho giá trị trung gian phụ thuộc thứ tự đọc các món. Chọn rõ ràng: muốn mỗi đơn một mốc thì gom theo đơn trước rồi mới cộng dồn; muốn từng hàng thì dùng `ROWS` kèm `ORDER BY` không hòa.
+</Callout>
+
+<Callout type="warn">
+**Chia cho giá trị của `LAG`.** Tính phần trăm tăng trưởng `(doanh_thu - LAG(doanh_thu) OVER …) * 100 / LAG(doanh_thu) OVER …` gặp ba vấn đề: tháng đầu ra NULL (không có tháng trước); tháng trước có doanh thu 0 thì báo `division by zero`; và `doanh_thu` là số nguyên (`BIGINT`) nên phép chia bỏ phần lẻ (−49 thay vì khoảng −49.84 ở tháng 4). Nhân với `100.0` để ra `NUMERIC`, dùng `NULLIF(…, 0)` (bài 10) cho mẫu số, và nói rõ trong báo cáo vì sao tháng đầu trống.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| `LAG`, `LEAD`, `FIRST_VALUE`, `NTILE`, `PERCENT_RANK` | Có | Có (3.25+) | Có (8.0+) |
+| Khung `ROWS`, `RANGE … PRECEDING` | Có, `RANGE` nhận `INTERVAL` | Có (3.28+), `RANGE` chỉ theo số: ngày phải đổi sang số (ví dụ `JULIANDAY`) | Có, `RANGE` nhận `INTERVAL` |
+| `FILTER (WHERE …)` | Có | Có với hàm tổng hợp (3.30+) | Không có, viết `COUNT(CASE WHEN … THEN 1 END)` |
+
+## Tóm tắt
+
+- `LAG(x)` / `LEAD(x)` lấy giá trị ở hàng trước / sau theo `ORDER BY` trong `OVER`; hàng đầu / cuối (của mỗi phân vùng) ra NULL. "Hàng trước" không phải "tháng trước theo lịch" khi có tháng trống.
+- Khung cửa sổ: `ROWS BETWEEN n PRECEDING AND CURRENT ROW` theo số hàng (trung bình trượt); `RANGE BETWEEN INTERVAL '30 days' PRECEDING AND CURRENT ROW` theo giá trị (cửa sổ thời gian); `UNBOUNDED` tới đầu / cuối phân vùng.
+- Có `ORDER BY` mà không ghi khung thì khung là `RANGE … UNBOUNDED PRECEDING AND CURRENT ROW`: các hàng hòa nhau cùng một giá trị; `LAST_VALUE` cần mở khung tới `UNBOUNDED FOLLOWING`.
+- `FIRST_VALUE` lấy giá trị đầu khung, `NTILE(n)` chia `n` nhóm đều, `PERCENT_RANK()` cho vị trí từ 0 tới 1.
+- `hàm_tổng_hợp(…) FILTER (WHERE …)` chỉ đưa các hàng thỏa điều kiện vào hàm đó: đếm theo nhiều trạng thái trên cùng một hàng.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="Hàm nào nhìn về hàng trước? Phân vùng theo gì, sắp theo gì?">
+Với mỗi sản phẩm, so giá với sản phẩm **rẻ hơn liền trước nó trong cùng danh mục**. Lấy 5 cột theo thứ tự: danh mục, tên, giá, giá của sản phẩm rẻ hơn liền trước (NULL nếu là rẻ nhất danh mục), chênh lệch (giá trừ giá của sản phẩm rẻ hơn liền trước, số dương); sắp theo danh mục rồi theo giá.
+
+```sql
+SELECT category,
+       name,
+       price,
+       LAG(price) OVER (PARTITION BY category ORDER BY price) AS gia_truoc,
+       price - LAG(price) OVER (PARTITION BY category ORDER BY price) AS chenh_lech
+FROM products
+ORDER BY category, price;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Tính tiền của từng đơn trong một CTE (common table expression) trước, rồi dùng khung theo giá trị với một khoảng thời gian.">
+Với mỗi đơn **đã giao**, tính tổng tiền của mọi đơn đã giao được đặt trong **60 ngày** tính tới ngày đặt của đơn đó (gồm cả chính nó và các đơn cùng ngày). Lấy 4 cột: mã đơn, ngày đặt, tiền của đơn, tổng 60 ngày; sắp theo ngày đặt.
+
+```sql
+WITH don AS (
+  SELECT o.id,
+         o.ordered_on,
+         SUM(oi.quantity * oi.unit_price) AS tien
+  FROM orders AS o
+  INNER JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY o.id, o.ordered_on
+)
+SELECT id,
+       ordered_on,
+       tien,
+       SUM(tien) OVER (
+         ORDER BY ordered_on
+         RANGE BETWEEN INTERVAL '60 days' PRECEDING AND CURRENT ROW
+       ) AS dt_60_ngay
+FROM don
+ORDER BY ordered_on;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="COUNT(*) FILTER (WHERE …) cho từng cột đếm có điều kiện.">
+Viết lại bằng `FILTER` (thay cho `COUNT(CASE …)` của bài cơ bản 12): với mỗi danh mục, lấy 4 cột theo thứ tự: danh mục, tổng số sản phẩm, số sản phẩm **hết hàng** (tồn kho bằng 0), số sản phẩm có giá **từ 150000 trở lên**; sắp theo danh mục.
+
+```sql
+SELECT category,
+       COUNT(*) AS so_san_pham,
+       COUNT(*) FILTER (WHERE stock = 0) AS het_hang,
+       COUNT(*) FILTER (WHERE price >= 150000) AS gia_cao
+FROM products
+GROUP BY category
+ORDER BY category;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"SELECT category,\n       name,\n       price,\n       LAST_VALUE(name) OVER (PARTITION BY category ORDER BY price) AS dat_nhat\nFROM products\nORDER BY category, price;\n"} hint="Khung mặc định dừng ở hàng hiện tại. Mở khung tới UNBOUNDED FOLLOWING.">
+Câu lệnh có sẵn muốn ghi cạnh mỗi sản phẩm tên sản phẩm **đắt nhất** cùng danh mục, nhưng cột `dat_nhat` lại ra chính tên sản phẩm. Sửa (vẫn dùng `LAST_VALUE`) để lấy 4 cột: danh mục, tên, giá, tên sản phẩm đắt nhất danh mục; sắp theo danh mục rồi theo giá.
+
+```sql
+SELECT category,
+       name,
+       price,
+       LAST_VALUE(name) OVER (
+         PARTITION BY category
+         ORDER BY price
+         ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+       ) AS dat_nhat
+FROM products
+ORDER BY category, price;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="GROUP BY khách để có tổng chi tiêu; window function chạy được ngay trên kết quả đã gom (bài cơ bản 23).">
+Chia các khách có ít nhất một đơn **đã giao** thành **2 nhóm** theo tổng chi tiêu ở các đơn đã giao: nhóm 1 là nửa chi nhiều hơn, nhóm 2 là nửa còn lại. Lấy 3 cột: mã khách, tổng chi tiêu, nhóm; sắp theo tổng chi tiêu giảm dần.
+
+```sql
+SELECT o.customer_id,
+       SUM(oi.quantity * oi.unit_price) AS tong_chi,
+       NTILE(2) OVER (ORDER BY SUM(oi.quantity * oi.unit_price) DESC) AS nhom
+FROM orders AS o
+INNER JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao'
+GROUP BY o.customer_id
+ORDER BY tong_chi DESC;
+```
+</Exercise>
+
+Window function nhìn được các hàng xung quanh nhưng mỗi hàng vẫn chỉ cho ra một hàng. Bài tiếp theo giới thiệu `LATERAL`: cho mỗi hàng của bảng bên trái chạy một truy vấn con (subquery) riêng, ví dụ lấy 2 đơn gần nhất của **mỗi** khách.
