@@ -7,6 +7,8 @@ import TableWrap from '../../components/TableWrap.astro';
 import Exercise from '../../components/Exercise.astro';
 import ShopDiagram from '../../components/ShopDiagram.astro';
 import TableAnatomy from '../../components/TableAnatomy.astro';
+import MySQL from '../../components/MySQL.astro';
+import Download from '../../components/Download.astro';
 import { trackById, type TrackId } from '../../data/tracks';
 import { withBase } from '../../lib/url';
 import { lessonsByTrack, slugOf, trackOf, urlOf, type Lesson } from '../../lib/lessons';
@@ -100,7 +102,7 @@ const { Content } = await render(lesson);
     <main id="main" class="prose">
       <h1>{lesson.data.title}</h1>
       <p class="lesson-desc">{lesson.data.description}</p>
-      <Content components={{ Playground, Callout, Exercise, ShopDiagram, TableAnatomy, table: TableWrap }} />
+      <Content components={{ Playground, Callout, Exercise, ShopDiagram, TableAnatomy, MySQL, Download, table: TableWrap }} />
 
       <nav class="pager" aria-label="Chuyển bài">
         {prev ? <a href={urlOf(prev)} rel="prev" data-astro-prefetch><span>Bài trước</span>{prev.data.title}</a> : <span />}

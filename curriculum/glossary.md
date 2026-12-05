@@ -58,3 +58,10 @@ Từ ở cột **"Tránh"** sẽ bị `npm run validate` cảnh báo khi xuất 
 | exclusion constraint | ràng buộc loại trừ | | EXCLUDE |
 | partition | phân vùng | | Lần đầu: "phân vùng (partition)" |
 | partition pruning | partition pruning | cắt tỉa | Lần đầu: "partition pruning (cắt tỉa phân vùng)" |
+| character set | bảng mã | | Lần đầu: "bảng mã (character set)"; utf8mb4 |
+| collation | collation | | Quy tắc so sánh và sắp xếp chữ |
+| storage engine | storage engine | | Lần đầu: "storage engine (bộ máy lưu trữ)"; InnoDB |
+| clustered index | clustered index | | Lần đầu: "clustered index (index cụm)" |
+| secondary index | index phụ | | Lần đầu: "index phụ (secondary index)" |
+| generated column | cột sinh | | Lần đầu: "cột sinh (generated column)" |
+| locking read | câu đọc có khóa | | `SELECT … FOR UPDATE`, `FOR SHARE` |

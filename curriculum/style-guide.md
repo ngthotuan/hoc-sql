@@ -93,7 +93,7 @@ SELECT name FROM products;
 - `<Exercise>` chấm bằng cách so **kết quả** (không so chữ), bỏ qua tên cột; chỉ so thứ tự hàng khi lời giải có `ORDER BY` ở cấp ngoài cùng. Vì vậy đề bài cần ORDER BY thì phải nói rõ thứ tự; đề bài không yêu cầu thứ tự thì lời giải đừng có ORDER BY.
 - Bài tập kết thúc bằng một câu SELECT (component so sánh bảng kết quả cuối cùng). Bài tập về thay đổi dữ liệu (INSERT, UPDATE, DELETE) được phép có các câu đó trước SELECT: trình chấm tự khôi phục dữ liệu gốc trước mỗi lần chạy. Câu SELECT cuối phải lộ ra **mọi giá trị** người học tự nhập hoặc sửa, nếu không giá trị sai vẫn được chấm đúng.
 - Bảng Markdown tự cuộn ngang trên điện thoại, không cần xử lý thêm.
-- Code tĩnh (không chạy được, ví dụ cú pháp riêng của MySQL) dùng khối ` ```sql ` thường, và **ghi rõ đây là ví dụ** kèm kết quả mẫu.
+- Code tĩnh (không chạy được, ví dụ cú pháp riêng của MySQL) đặt trong `<MySQL>`: khối ` ```sql ` là câu lệnh, khối ` ```text ` ngay sau là kết quả mẫu lấy từ `node scripts/sql.mjs --mysql` (không tự gõ). Lệnh dòng lệnh (docker, mysql client) dùng ` ```bash `. File tải về dùng `<Download file="datasets/…">`.
 - Không nhắc tới phím tắt cụ thể (Ctrl/⌘) trong bài; nút Chạy tự hiển thị phím tắt đúng với máy.
 
 ## 6. Dataset
@@ -167,4 +167,7 @@ Các lỗi dưới đây đã bị reviewer bắt ở những bài trước. Ki�
 - **Ràng buộc mà trình chấm không thấy** (EXCLUDE, DOMAIN, partition): dựng bài tập để thiếu ràng buộc thì kết quả khác: `INSERT … ON CONFLICT DO NOTHING` bỏ qua hàng vi phạm `EXCLUDE`, `information_schema.columns.domain_name`, `tableoid::REGCLASS::TEXT` (giá trị `REGCLASS` tự sắp theo OID, không theo tên).
 - **Bài tập chấm bằng kế hoạch phải chốt hình dạng lời giải**: nêu đúng cột, thứ tự cột (tăng/giảm), có `INCLUDE` hay không, và dạng điều kiện (`>=` rồi `<`), vì mỗi biến thể đúng cho một chuỗi kế hoạch khác (`Index Scan` so với `Index Scan Backward`, `Index Only Scan`). Không chép sẵn hằng số cần tìm vào đề.
 - **Dùng `EXPLAIN (COSTS OFF)`** (từ bài 24) khi chỉ cần hình dạng kế hoạch, và `EXPLAIN (ANALYZE, BUFFERS OFF)` để số dòng của ô không đổi giữa các lần chạy.
-
+- **Lộ trình MySQL: mọi kết quả mẫu chép từ MySQL thật**, kể cả mọi dòng `Query OK`, `Records:`, cảnh báo của **cả chuỗi** câu trong khung, và các khung chạy theo đúng thứ tự trong bài (bảng/index tạo ở khung trước còn ở khung sau; đừng chạy thêm câu "ẩn" giữa các khung). Kết quả phụ thuộc thời điểm (hai phiên, `data_locks`) phải giữ thứ tự bằng `DO SLEEP` đủ rộng và chạy lại hai lần.
+- **Khẳng định về SQLite trong lộ trình MySQL phải thử trên đúng bản của ô thực hành** (sql.js, SQLite 3.54): SQLite có `IF` (từ 3.48), `CONCAT` bỏ qua NULL, `JSON_EXTRACT` trả giá trị đơn như `->>`, `INSERT OR IGNORE` bỏ cả hàng vi phạm `NOT NULL`/`CHECK`, `LAST_INSERT_ROWID()` là hàng cuối.
+- **MySQL hay khác ở chỗ "chạy được nhưng ra khác"**: collation `ai_ci` (`'ha noi' = 'Hà Nội'`, `Đ` là `D`), `->>` có collation `utf8mb4_bin`, `/` giữ 4 chữ số, `CONCAT` có NULL ra NULL, biến `@` sau GROUP BY, quy tắc tiền tố trái nhất có skip scan. Đề bài "chạy giống nhau trên SQLite và MySQL" phải chọn dữ liệu để lời giải sai cho kết quả khác trong ô thực hành.
+- **Từ khóa đã dạy ở lộ trình PostgreSQL không coi là đã biết ở lộ trình MySQL** (chỉ requires basics): `FOR UPDATE`, `RECURSIVE`, `LAG`, khung `ROWS`… phải được giải thích khi dùng lần đầu và thêm vào `introduces`.

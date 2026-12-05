@@ -1,0 +1,423 @@
+---
+title: Index và EXPLAIN trong MySQL
+description: "Hiểu index phụ của InnoDB trỏ về khóa chính, dùng covering index và quy tắc tiền tố trái nhất của index nhiều cột, và đọc EXPLAIN của MySQL qua các cột type, key, rows, Extra."
+order: 8
+---
+
+Bài 7 kết thúc bằng một con số lạ: index phụ trên `customer_id` nặng 5.5 MB khi khóa chính là `INT`, nhưng 16.6 MB khi khóa chính là chuỗi UUID. Bài này giải thích vì sao, rồi đi tiếp sang những câu hỏi thực tế khi cửa hàng có bảng đơn hàng lớn: index nào thật sự được dùng, index nào nằm không, và làm sao **nhìn** được MySQL định chạy một câu truy vấn (query) ra sao.
+
+Bài dùng bảng `orders_big` của bài cơ bản 31: 200000 đơn của 20000 khách, mỗi khách đúng 10 đơn, chỉ có index của khóa chính (primary key). Các ô thực hành nạp sẵn bảng này. Để chạy các ví dụ MySQL, tải thêm <Download file="datasets/shop-big.mysql.sql">shop-big.mysql.sql</Download> và nạp vào database `shop` như ở bài 2; file sinh đúng 200000 đơn đó theo cùng công thức.
+
+## Index phụ trỏ về khóa chính
+
+Bài cơ bản 31 đã giới thiệu index (chỉ mục): bản sao có sắp xếp của vài cột (column). Với InnoDB, có hai loại:
+
+- **Clustered index** (bài 7): cây của khóa chính, lá chứa toàn bộ hàng (row).
+- **Index phụ** (secondary index): mọi index khác. Lá của nó chứa giá trị các cột được đánh index, kèm **giá trị khóa chính** của hàng đó. Không có con trỏ tới vị trí trên đĩa. MySQL tự tạo index phụ cho mỗi cột khóa ngoại (foreign key, bài cơ bản 27): `orders.customer_id` đã có sẵn index tên `customer_id`.
+
+Vì vậy tra một khách qua index phụ trên `customer_id` là hai bước: tìm trong index phụ để lấy các mã đơn, rồi với mỗi mã đơn, đi xuống cây khóa chính để đọc phần còn lại của hàng. Và khóa chính càng lớn thì mỗi mục của **mọi** index phụ càng lớn: đó là lời giải cho con số 16.6 MB ở bài 7.
+
+SQLite làm giống hệt, chỉ khác ở chỗ index phụ chứa `rowid` thay cho khóa chính. Trước khi có index, tìm đơn của khách 4242 phải đọc cả bảng:
+
+<Playground dataset="shop+shop-big">
+```sql
+EXPLAIN QUERY PLAN
+SELECT id,
+       ordered_on,
+       total
+FROM orders_big
+WHERE customer_id = 4242;
+```
+</Playground>
+
+Cột `detail` ghi `SCAN orders_big`: SQLite đọc lần lượt cả 200000 hàng để tìm 10 hàng của khách 4242. MySQL có câu lệnh (statement) `EXPLAIN` (không có `QUERY PLAN`), in kế hoạch thực thi (execution plan) dạng bảng. (Trên MySQL 9.x, `EXPLAIN` mặc định in dạng cây; viết `EXPLAIN FORMAT=TRADITIONAL` để thấy bảng như trong bài.)
+
+<MySQL>
+```sql
+EXPLAIN
+SELECT id,
+       ordered_on,
+       total
+FROM orders_big
+WHERE customer_id = 4242;
+```
+
+```text
++----+-------------+------------+------------+------+---------------+------+---------+------+--------+----------+-------------+
+| id | select_type | table      | partitions | type | possible_keys | key  | key_len | ref  | rows   | filtered | Extra       |
++----+-------------+------------+------------+------+---------------+------+---------+------+--------+----------+-------------+
+|  1 | SIMPLE      | orders_big | NULL       | ALL  | NULL          | NULL | NULL    | NULL | 199810 |    10.00 | Using where |
++----+-------------+------------+------------+------+---------------+------+---------+------+--------+----------+-------------+
+1 row in set, 1 warning
+```
+</MySQL>
+
+Mỗi bảng (table) trong câu truy vấn là một hàng của `EXPLAIN`. Bốn cột quan trọng nhất:
+
+- `type` là **cách đọc** bảng. `ALL` nghĩa là đọc toàn bộ bảng, tệ nhất.
+- `key` là index được chọn: `NULL`, không có index nào.
+- `rows` là số hàng MySQL **ước lượng** phải đọc: khoảng 199810 (con số ước lượng từ thống kê, có thể lệch chút ít so với 200000 và giữa các lần nạp).
+- `Extra` là ghi chú thêm. `Using where` nghĩa là điều kiện (condition) `WHERE` được kiểm trên từng hàng đọc lên.
+
+Cột `filtered` (10.00) là phần trăm hàng MySQL đoán sẽ còn lại sau `WHERE`. Dòng `1 warning` là một ghi chú chứa câu lệnh sau khi MySQL viết lại, xem được bằng `SHOW WARNINGS`; bạn có thể bỏ qua nó.
+
+## Tạo index và đọc lại EXPLAIN
+
+Tạo index trên `customer_id` rồi xem lại:
+
+<MySQL>
+```sql
+CREATE INDEX idx_ob_kh ON orders_big (customer_id);
+EXPLAIN
+SELECT id,
+       ordered_on,
+       total
+FROM orders_big
+WHERE customer_id = 4242;
+```
+
+```text
+Query OK, 0 rows affected
+Records: 0  Duplicates: 0  Warnings: 0
+
++----+-------------+------------+------------+------+---------------+-----------+---------+-------+------+----------+-------+
+| id | select_type | table      | partitions | type | possible_keys | key       | key_len | ref   | rows | filtered | Extra |
++----+-------------+------------+------------+------+---------------+-----------+---------+-------+------+----------+-------+
+|  1 | SIMPLE      | orders_big | NULL       | ref  | idx_ob_kh     | idx_ob_kh | 4       | const |   10 |   100.00 | NULL  |
++----+-------------+------------+------------+------+---------------+-----------+---------+-------+------+----------+-------+
+1 row in set, 1 warning
+```
+</MySQL>
+
+`type` giờ là `ref`: tìm trong index theo một giá trị, có thể ra nhiều hàng. `key` là `idx_ob_kh`, `rows` là 10 thay vì gần 200000. `ref` là `const`: giá trị so sánh là một hằng số (4242). `key_len` là 4: số byte của phần index được dùng, đúng bằng một cột `INT`. Câu truy vấn đọc `ordered_on` và `total`, hai cột không có trong index, nên với mỗi mã đơn tìm được, MySQL đi xuống cây khóa chính để lấy hàng đầy đủ: bước thứ hai của việc tra index phụ.
+
+Cùng thao tác trong ô thực hành:
+
+<Playground dataset="shop+shop-big">
+```sql
+CREATE INDEX idx_ob_kh ON orders_big (customer_id);
+EXPLAIN QUERY PLAN
+SELECT id,
+       ordered_on,
+       total
+FROM orders_big
+WHERE customer_id = 4242;
+```
+</Playground>
+
+(Chạy lại ô này sẽ báo index đã tồn tại; bấm Khôi phục trước, như ở bài cơ bản 31. Các ô sau cũng vậy.) `detail` đổi thành `SEARCH orders_big USING INDEX idx_ob_kh (customer_id=?)`: SQLite tìm thẳng trong index, rồi tra tiếp bảng theo `rowid` để lấy `ordered_on` và `total`.
+
+Các giá trị của `type` từ tốt tới tệ mà bạn sẽ gặp nhiều nhất:
+
+| `type` | Nghĩa | Ví dụ |
+|---|---|---|
+| `const` | tối đa một hàng, tra theo khóa chính hoặc `UNIQUE` với hằng số | `WHERE id = 5` |
+| `eq_ref` | trong phép nối (JOIN), mỗi hàng của bảng đọc trước khớp đúng một hàng bảng này qua khóa chính/`UNIQUE` | `JOIN customers AS c ON c.id = o.customer_id`, khi MySQL đọc `o` trước rồi tra `c` (nó tự chọn thứ tự đọc, và với bảng nhỏ như `customers` có thể đọc `c` trước) |
+| `ref` | tra index theo một giá trị, có thể nhiều hàng | `WHERE customer_id = 4242` |
+| `range` | đọc một khoảng của index | `WHERE customer_id BETWEEN 100 AND 200` |
+| `index` | đọc **toàn bộ** index (không phải toàn bộ bảng) | xem phần tiền tố trái nhất |
+| `ALL` | đọc toàn bộ bảng | không có index phù hợp |
+
+## Covering index
+
+Đổi câu truy vấn: chỉ cần mã đơn của khách 4242.
+
+<MySQL>
+```sql
+EXPLAIN
+SELECT id
+FROM orders_big
+WHERE customer_id = 4242;
+```
+
+```text
++----+-------------+------------+------------+------+---------------+-----------+---------+-------+------+----------+-------------+
+| id | select_type | table      | partitions | type | possible_keys | key       | key_len | ref   | rows | filtered | Extra       |
++----+-------------+------------+------------+------+---------------+-----------+---------+-------+------+----------+-------------+
+|  1 | SIMPLE      | orders_big | NULL       | ref  | idx_ob_kh     | idx_ob_kh | 4       | const |   10 |   100.00 | Using index |
++----+-------------+------------+------------+------+---------------+-----------+---------+-------+------+----------+-------------+
+1 row in set, 1 warning
+```
+</MySQL>
+
+`Extra` giờ là `Using index`: MySQL trả lời câu truy vấn **chỉ bằng index**, không đi xuống cây khóa chính. Index `idx_ob_kh` chỉ khai báo cột `customer_id`, nhưng như phần đầu bài đã nói, mỗi mục của nó còn chứa khóa chính `id`. Câu hỏi chỉ cần `customer_id` và `id`, cả hai đều nằm sẵn trong index. Một index chứa đủ mọi cột câu truy vấn cần gọi là **covering index** (index bao phủ). Đừng nhầm `Using index` với `Using where`: chữ thứ nhất là tin tốt (không phải đọc bảng), chữ thứ hai chỉ nói `WHERE` được kiểm từng hàng.
+
+<Playground dataset="shop+shop-big">
+```sql
+CREATE INDEX idx_ob_kh ON orders_big (customer_id);
+EXPLAIN QUERY PLAN
+SELECT id
+FROM orders_big
+WHERE customer_id = 4242;
+```
+</Playground>
+
+SQLite ghi rõ hơn: `SEARCH orders_big USING COVERING INDEX idx_ob_kh (customer_id=?)`. Cột `id` ở đây là `rowid`, và index của SQLite cũng luôn chứa `rowid`.
+
+Covering index là một cách tăng tốc hiệu quả cho những câu chạy rất thường xuyên: thêm đúng các cột câu đó cần vào index để bỏ hẳn bước tra bảng. Đổi lại, index to hơn và mỗi lần ghi phải cập nhật nhiều hơn.
+
+## Index nhiều cột và quy tắc tiền tố trái nhất
+
+Index nhiều cột `(customer_id, ordered_on)` sắp các mục theo `customer_id` trước, cùng khách thì theo `ordered_on`, giống danh bạ sắp theo họ rồi mới tới tên. Hệ quả, gọi là **quy tắc tiền tố trái nhất** (leftmost prefix): index chỉ tìm thẳng được khi câu truy vấn (query) có điều kiện trên cột đầu tiên (và các cột liền sau nó, theo thứ tự). Bài cơ bản 31 đã gặp điều này ở SQLite; trên MySQL:
+
+<MySQL>
+```sql
+DROP INDEX idx_ob_kh ON orders_big;
+CREATE INDEX idx_ob_kh_ngay ON orders_big (customer_id, ordered_on);
+EXPLAIN
+SELECT id, ordered_on
+FROM orders_big
+WHERE customer_id = 4242
+  AND ordered_on >= '2025-01-01';
+EXPLAIN
+SELECT id, customer_id
+FROM orders_big
+WHERE ordered_on = '2025-06-01';
+EXPLAIN
+SELECT id, total
+FROM orders_big
+WHERE ordered_on = '2025-06-01';
+```
+
+```text
+Query OK, 0 rows affected
+Records: 0  Duplicates: 0  Warnings: 0
+
+Query OK, 0 rows affected
+Records: 0  Duplicates: 0  Warnings: 0
+
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+------+----------+--------------------------+
+| id | select_type | table      | partitions | type  | possible_keys  | key            | key_len | ref  | rows | filtered | Extra                    |
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+------+----------+--------------------------+
+|  1 | SIMPLE      | orders_big | NULL       | range | idx_ob_kh_ngay | idx_ob_kh_ngay | 7       | NULL |    4 |   100.00 | Using where; Using index |
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+------+----------+--------------------------+
+1 row in set, 1 warning
+
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+--------+----------+--------------------------+
+| id | select_type | table      | partitions | type  | possible_keys  | key            | key_len | ref  | rows   | filtered | Extra                    |
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+--------+----------+--------------------------+
+|  1 | SIMPLE      | orders_big | NULL       | index | idx_ob_kh_ngay | idx_ob_kh_ngay | 7       | NULL | 199810 |    10.00 | Using where; Using index |
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+--------+----------+--------------------------+
+1 row in set, 1 warning
+
++----+-------------+------------+------------+------+---------------+------+---------+------+--------+----------+-------------+
+| id | select_type | table      | partitions | type | possible_keys | key  | key_len | ref  | rows   | filtered | Extra       |
++----+-------------+------------+------------+------+---------------+------+---------+------+--------+----------+-------------+
+|  1 | SIMPLE      | orders_big | NULL       | ALL  | NULL          | NULL | NULL    | NULL | 199810 |    10.00 | Using where |
++----+-------------+------------+------------+------+---------------+------+---------+------+--------+----------+-------------+
+1 row in set, 1 warning
+```
+</MySQL>
+
+(`DROP INDEX` trên MySQL phải ghi `ON tên_bảng`.) Ba câu, ba cách đọc:
+
+- **Khách 4242 từ năm 2025**: `range`, khoảng 4 hàng, `key_len` là 7 = 4 byte của `customer_id` (`INT`) + 3 byte của `ordered_on` (`DATE`, bài 3). `key_len` 7 cho biết MySQL dùng **cả hai** cột của index. `Using index`: covering, vì câu chỉ cần `id`, `ordered_on`.
+- **Mọi đơn ngày 2025-06-01**, chỉ cần `id` và `customer_id`: không có điều kiện trên cột đầu, nên không tìm thẳng được. Nhưng index chứa đủ các cột cần (`customer_id`, `ordered_on`, và khóa chính `id`), nên MySQL đọc **toàn bộ index** (`type` là `index`, gần 200000 mục) thay vì toàn bộ bảng: vẫn đọc hết, chỉ là đọc một cấu trúc nhỏ hơn.
+- **Cùng ngày đó, cần thêm `total`**: index không còn bao phủ, MySQL quay về đọc toàn bộ bảng (`ALL`).
+
+Ô thực hành cho thấy đúng ba trường hợp đó với SQLite:
+
+<Playground dataset="shop+shop-big">
+```sql
+CREATE INDEX idx_ob_kh_ngay ON orders_big (customer_id, ordered_on);
+EXPLAIN QUERY PLAN
+SELECT id, ordered_on
+FROM orders_big
+WHERE customer_id = 4242
+  AND ordered_on >= '2025-01-01';
+EXPLAIN QUERY PLAN
+SELECT id, customer_id
+FROM orders_big
+WHERE ordered_on = '2025-06-01';
+EXPLAIN QUERY PLAN
+SELECT id, total
+FROM orders_big
+WHERE ordered_on = '2025-06-01';
+```
+</Playground>
+
+Ba bảng kết quả: `SEARCH orders_big USING COVERING INDEX idx_ob_kh_ngay (customer_id=? AND ordered_on>?)` (tìm thẳng bằng cả hai cột; SQLite ghi `>` cho cả `>=`), `SCAN orders_big USING COVERING INDEX idx_ob_kh_ngay` (đọc toàn bộ index, như `type` `index` của MySQL), và `SCAN orders_big` (đọc toàn bộ bảng, như `ALL`).
+
+
+Quy tắc tiền tố trái nhất có một ngoại lệ trên MySQL 8: **skip scan**. Nếu index bao phủ câu truy vấn và cột đầu có ít giá trị khác nhau, MySQL có thể nhảy qua từng giá trị của cột đầu, mỗi lần tìm thẳng theo cột thứ hai. Xóa index đúng thứ tự của phần trước (để MySQL không chọn nó), rồi đặt một index "ngược", ngày trước rồi khách sau:
+
+<MySQL>
+```sql
+DROP INDEX idx_ob_kh_ngay ON orders_big;
+CREATE INDEX idx_ob_ngay_kh ON orders_big (ordered_on, customer_id);
+EXPLAIN
+SELECT id, ordered_on
+FROM orders_big
+WHERE customer_id = 4242;
+```
+
+```text
+Query OK, 0 rows affected
+Records: 0  Duplicates: 0  Warnings: 0
+
+Query OK, 0 rows affected
+Records: 0  Duplicates: 0  Warnings: 0
+
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+-------+----------+----------------------------------------+
+| id | select_type | table      | partitions | type  | possible_keys  | key            | key_len | ref  | rows  | filtered | Extra                                  |
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+-------+----------+----------------------------------------+
+|  1 | SIMPLE      | orders_big | NULL       | range | idx_ob_ngay_kh | idx_ob_ngay_kh | 7       | NULL | 20004 |   100.00 | Using where; Using index for skip scan |
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+-------+----------+----------------------------------------+
+1 row in set, 1 warning
+```
+</MySQL>
+
+`Extra` ghi `Using index for skip scan`: cột đầu `ordered_on` có khoảng 1000 ngày khác nhau, MySQL tìm khách 4242 trong từng ngày một. `rows` ước lượng khoảng 20000 mục, so với 10 khi index đặt `customer_id` lên đầu: skip scan đỡ hơn đọc cả index, nhưng còn xa mới bằng index đúng thứ tự. (Ở khung trước, cột đầu `customer_id` có 20000 giá trị khác nhau, nhảy qua từng giá trị còn đắt hơn đọc cả index, nên MySQL không dùng skip scan.)
+
+## Khi index có mà không được dùng
+
+Index chỉ giúp khi MySQL so sánh được **giá trị đã lưu trong index** với điều kiện. Ba trường hợp hay làm hỏng điều đó:
+
+- **Bọc cột trong hàm hoặc phép tính.** `WHERE YEAR(ordered_on) = 2025` hay `WHERE customer_id + 0 = 4242`: index lưu `ordered_on` và `customer_id`, không lưu `YEAR(ordered_on)` hay `customer_id + 0`. Với index `idx_ob_kh_ngay` của phần tiền tố trái nhất, câu `SELECT id FROM orders_big WHERE YEAR(ordered_on) = 2025 AND customer_id + 0 = 4242` cho `possible_keys` `NULL` (không index nào tìm thẳng được), `type` `index` với `key` `idx_ob_kh_ngay` và `rows` khoảng 199810: MySQL vẫn đọc cả index, nhưng chỉ vì index bao phủ được câu (cần mỗi `id`), không phải nhờ điều kiện. Thêm cột `total` vào `SELECT` thì kế hoạch thành `ALL`. Viết lại thành khoảng (`ordered_on >= '2025-01-01' AND ordered_on < '2026-01-01'`) như bài cơ bản 31.
+- **So sánh khác collation** (bài 4 đã hẹn). Index `email` của `customers` sắp theo collation `utf8mb4_0900_ai_ci` của cột. Ép một collation khác vào điều kiện thì thứ tự đó vô dụng:
+
+<MySQL>
+```sql
+EXPLAIN
+SELECT id
+FROM customers
+WHERE email = 'chi.ly@example.com';
+EXPLAIN
+SELECT id
+FROM customers
+WHERE email = 'chi.ly@example.com' COLLATE utf8mb4_0900_as_cs;
+```
+
+```text
++----+-------------+-----------+------------+-------+---------------+-------+---------+-------+------+----------+-------------+
+| id | select_type | table     | partitions | type  | possible_keys | key   | key_len | ref   | rows | filtered | Extra       |
++----+-------------+-----------+------------+-------+---------------+-------+---------+-------+------+----------+-------------+
+|  1 | SIMPLE      | customers | NULL       | const | email         | email | 403     | const |    1 |   100.00 | Using index |
++----+-------------+-----------+------------+-------+---------------+-------+---------+-------+------+----------+-------------+
+1 row in set, 1 warning
+
++----+-------------+-----------+------------+-------+---------------+-------+---------+------+------+----------+--------------------------+
+| id | select_type | table     | partitions | type  | possible_keys | key   | key_len | ref  | rows | filtered | Extra                    |
++----+-------------+-----------+------------+-------+---------------+-------+---------+------+------+----------+--------------------------+
+|  1 | SIMPLE      | customers | NULL       | index | email         | email | 403     | NULL |   12 |    10.00 | Using where; Using index |
++----+-------------+-----------+------------+-------+---------------+-------+---------+------+------+----------+--------------------------+
+1 row in set, 3 warnings
+```
+</MySQL>
+
+Câu đầu là `const`: email là `UNIQUE`, tra thẳng ra một hàng. Câu sau rơi xuống `index` (đọc cả 12 mục của index), và có 3 cảnh báo. Chạy `SHOW WARNINGS;` ngay sau đó sẽ thấy hai cảnh báo mã 1739, cảnh báo đầu là `Cannot use ref access on index 'email' due to type or collation conversion on field 'email'`. Trên bảng 12 hàng không ai thấy khác biệt; trên bảng triệu hàng, đó là khác biệt giữa tra thẳng vài mục và đọc cả index. (`key_len` 403 là 100 ký tự × 4 byte của `utf8mb4` + 2 byte độ dài + 1 byte đánh dấu NULL.)
+- **So sánh khác kiểu**: một cột chữ có index đem so với số (ví dụ `WHERE phone = 912345678` nếu `phone` có index) buộc MySQL đổi từng giá trị của cột sang số, cũng làm mất index. Luôn so cùng kiểu: `WHERE phone = '0912345678'`.
+
+## Bên trong database: rows là ước lượng
+
+`EXPLAIN` không chạy câu truy vấn; nó cho biết MySQL **định** chạy thế nào, dựa trên thống kê về bảng và index (số hàng, số giá trị khác nhau của mỗi cột trong index). InnoDB lấy thống kê bằng cách đọc mẫu vài trang (page) của index, nên `rows` là ước lượng: 199810 chứ không phải 200000. `ANALYZE TABLE orders_big;` cập nhật lại thống kê; InnoDB cũng tự làm khi bảng thay đổi nhiều (khoảng 10% số hàng).
+
+Bộ tối ưu (optimizer) của MySQL so **chi phí** ước lượng của các cách đọc: đọc index rồi tra bảng cho từng hàng có thể đắt hơn đọc thẳng cả bảng nếu điều kiện khớp quá nhiều hàng (ví dụ `status = 'đã giao'` khớp 85% bảng), nên đôi khi MySQL bỏ qua index một cách có chủ đích.
+
+Muốn biết câu truy vấn thật sự chạy ra sao, MySQL 8 có `EXPLAIN ANALYZE`: nó **chạy** câu lệnh và in kế hoạch dạng cây kèm thời gian và số hàng thật ở từng bước.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Tạo index nhiều cột rồi lọc theo cột thứ hai">
+Index `(customer_id, ordered_on)` không tìm thẳng được `WHERE ordered_on = …`. `EXPLAIN` thường cho `type` `index` (đọc cả index) hoặc `ALL`, `rows` gần bằng cả bảng; khi cột đầu có ít giá trị khác nhau, MySQL có thể dùng skip scan, vẫn đọc nhiều hơn hẳn. Đặt cột hay lọc bằng `=` lên đầu, hoặc tạo index riêng cho cột kia.
+</Callout>
+
+<Callout type="warn" title="Bọc cột trong hàm, hoặc so khác kiểu, khác collation">
+`YEAR(ordered_on) = 2025`, `customer_id + 0 = 4242`, `phone = 912345678`, `email = … COLLATE …` đều khiến index trên cột đó không được dùng để tìm thẳng. Dấu hiệu: `possible_keys` là `NULL`, hoặc `type` là `index`/`ALL` dù có index trên cột. Viết điều kiện trên cột "trần", cùng kiểu và cùng collation với cột.
+</Callout>
+
+<Callout type="warn" title="Index thừa">
+Đã có `(customer_id, ordered_on)` thì index `(customer_id)` là thừa: mọi câu dùng được index một cột cũng dùng được tiền tố trái nhất của index hai cột. Index thừa vẫn tốn chỗ và làm chậm mỗi lần ghi. Kiểm danh sách index bằng `SHOW INDEX FROM orders_big;` và xóa bản thừa.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Xem kế hoạch | `EXPLAIN QUERY PLAN` | `EXPLAIN` (dạng cây) | `EXPLAIN` (dạng bảng), `EXPLAIN FORMAT=TREE` |
+| Chạy thật kèm thời gian | không có | `EXPLAIN ANALYZE` | `EXPLAIN ANALYZE` |
+| Index phụ chứa | `rowid` | vị trí hàng trên đĩa | giá trị khóa chính |
+| Covering index | `USING COVERING INDEX` | `Index Only Scan` | `Extra: Using index` |
+| Đọc cả bảng | `SCAN bảng` | `Seq Scan` | `type: ALL` |
+| Xóa index | `DROP INDEX tên` | `DROP INDEX tên` | `DROP INDEX tên ON bảng` |
+| Index cho khóa ngoại | không tự tạo | không tự tạo | tự tạo |
+
+## Tóm tắt
+
+- Index phụ của InnoDB chứa giá trị cột được đánh index **kèm khóa chính**; tra qua nó là hai bước (index phụ → cây khóa chính). Khóa chính lớn làm mọi index phụ lớn theo.
+- `EXPLAIN` của MySQL in mỗi bảng một hàng: `type` (từ tốt tới tệ: `const`, `eq_ref`, `ref`, `range`, `index`, `ALL`), `key` (index được chọn), `key_len` (số byte của phần index dùng tới), `rows` (ước lượng số hàng phải đọc), `Extra`.
+- `Extra: Using index` là covering index: index chứa đủ mọi cột câu cần (kể cả khóa chính ẩn trong mỗi mục), không phải tra bảng. `Using where` chỉ nói `WHERE` được kiểm trên từng hàng.
+- Index nhiều cột theo quy tắc tiền tố trái nhất: tìm thẳng khi có điều kiện trên cột đầu; chỉ lọc cột sau thì thường phải đọc cả index (`type: index`), hoặc MySQL 8 nhảy qua từng giá trị cột đầu (`Using index for skip scan`), vẫn chậm hơn index đúng thứ tự. `key_len` cho biết dùng mấy cột.
+- Bọc cột trong hàm, so khác kiểu hoặc khác collation (Warning 1739) làm mất khả năng tìm thẳng. `rows` là ước lượng từ thống kê (`ANALYZE TABLE`), `EXPLAIN ANALYZE` chạy thật.
+
+## Bài tập
+
+<Exercise dataset="shop+shop-big" hint="Cột lọc bằng = đứng đầu, cột còn lại câu cần đứng sau; đặt đúng tên như đề bài.">
+Trang "đơn của tôi" chạy rất thường xuyên câu: lấy trạng thái của mọi đơn của một khách, `SELECT status FROM orders_big WHERE customer_id = 4242;`. Tạo **một** index tên `idx_ob_kh_tt` gồm đúng hai cột, sao cho câu này tìm thẳng tới khách và không phải tra bảng (index bao phủ câu truy vấn), rồi chạy `EXPLAIN QUERY PLAN` cho đúng câu đó.
+
+```sql
+CREATE INDEX idx_ob_kh_tt ON orders_big (customer_id, status);
+EXPLAIN QUERY PLAN
+SELECT status
+FROM orders_big
+WHERE customer_id = 4242;
+```
+</Exercise>
+
+<Exercise dataset="shop+shop-big" hint="Quy tắc tiền tố trái nhất: câu truy vấn lọc theo cột nào bằng dấu =? Cột đó phải đứng đầu index." starter={"CREATE INDEX idx_ob_ngay_kh ON orders_big (ordered_on, customer_id);\nEXPLAIN QUERY PLAN\nSELECT id, ordered_on\nFROM orders_big\nWHERE customer_id = 4242;"}>
+Một đồng nghiệp tạo index để tăng tốc câu tìm các đơn của khách 4242, nhưng kế hoạch vẫn là `SCAN … USING COVERING INDEX` (đọc cả index). Sửa câu `CREATE INDEX`: giữ đúng hai cột đó, đổi thứ tự để SQLite tìm thẳng tới khách 4242, và đổi tên index thành `idx_ob_kh_ngay` cho khớp quy ước tên (bảng, rồi các cột theo thứ tự). Giữ nguyên câu `EXPLAIN QUERY PLAN`. (Trên MySQL 8, index sai thứ tự này còn được dùng bằng skip scan, nhưng vẫn ước lượng đọc khoảng 20000 mục thay vì 10.)
+
+```sql
+CREATE INDEX idx_ob_kh_ngay ON orders_big (customer_id, ordered_on);
+EXPLAIN QUERY PLAN
+SELECT id, ordered_on
+FROM orders_big
+WHERE customer_id = 4242;
+```
+</Exercise>
+
+<Exercise dataset="shop+shop-big" hint="Lọc khách và trạng thái ở WHERE, sắp theo ngày giảm dần rồi LIMIT. Trình chấm so kết quả; tự kiểm index bằng EXPLAIN QUERY PLAN rồi xóa câu đó trước khi chấm.">
+Lấy **3 đơn đã giao gần nhất** của khách 4242. Lấy 3 cột theo thứ tự: mã đơn, ngày đặt, tổng tiền; sắp theo ngày đặt giảm dần. Trước câu `SELECT`, tạo index tên `idx_ob_kh_ngay` trên mã khách rồi ngày đặt.
+
+```sql
+CREATE INDEX idx_ob_kh_ngay ON orders_big (customer_id, ordered_on);
+SELECT id,
+       ordered_on,
+       total
+FROM orders_big
+WHERE customer_id = 4242
+  AND status = 'đã giao'
+ORDER BY ordered_on DESC
+LIMIT 3;
+```
+</Exercise>
+
+<details>
+<summary>Đọc kế hoạch của câu trên khi chạy trên MySQL</summary>
+
+Trên MySQL 8.4, với index `idx_ob_kh_ngay`, `EXPLAIN` của câu bài tập cho một hàng: `type` `ref`, `key` `idx_ob_kh_ngay`, `key_len` 4, `ref` `const`, `rows` 10, `filtered` 10.00, `Extra` `Using where; Backward index scan`. Nghĩa là:
+
+- `ref` với `key_len` 4: MySQL tìm thẳng theo **một** cột của index (4 byte, `customer_id`), ước lượng 10 mục.
+- Không có `Using index`: index không có `status` và `total`, nên mỗi mục phải tra tiếp cây khóa chính. `Using where` là điều kiện `status = 'đã giao'` kiểm trên từng hàng đọc lên; `filtered` 10.00 là MySQL đoán chỉ khoảng 10% số đó còn lại.
+- `Backward index scan`: trong một khách, index đã sắp theo `ordered_on`, nên MySQL đọc index **từ cuối lên** để có thứ tự giảm dần mà không phải sắp xếp lại, và dừng khi đủ 3 hàng.
+</details>
+
+<Exercise dataset="shop+shop-big" hint="DROP INDEX tên; rồi đọc sqlite_master với type = 'index' và tbl_name = 'orders_big' (bài 2)." starter={"CREATE INDEX idx_ob_kh ON orders_big (customer_id);\nCREATE INDEX idx_ob_kh_ngay ON orders_big (customer_id, ordered_on);\nCREATE INDEX idx_ob_ngay ON orders_big (ordered_on);\n\n-- Xóa index thừa ở đây\n\nSELECT name\nFROM sqlite_master\nWHERE type = 'index'\n  AND tbl_name = 'orders_big'\nORDER BY name;"}>
+Bảng `orders_big` đang có ba index có sẵn trong ô làm bài. Một trong số đó là thừa theo quy tắc tiền tố trái nhất: mọi câu dùng được nó cũng dùng được một index khác. Xóa index thừa đó, rồi giữ câu `SELECT` cuối có sẵn trong ô làm bài để liệt kê tên các index còn lại của bảng, sắp theo tên.
+
+```sql
+CREATE INDEX idx_ob_kh ON orders_big (customer_id);
+CREATE INDEX idx_ob_kh_ngay ON orders_big (customer_id, ordered_on);
+CREATE INDEX idx_ob_ngay ON orders_big (ordered_on);
+
+DROP INDEX idx_ob_kh;
+
+SELECT name
+FROM sqlite_master
+WHERE type = 'index'
+  AND tbl_name = 'orders_big'
+ORDER BY name;
+```
+</Exercise>
+
+Bạn đã đọc được kế hoạch của MySQL và biết index nào giúp được câu nào. Bài tiếp theo chuyển sang một tính năng của MySQL 8 hay dùng trong web: kiểu `JSON`, cách đọc nó bằng `->`, `->>` và `JSON_EXTRACT`, biến JSON thành bảng bằng `JSON_TABLE`, và đánh index cho dữ liệu nằm trong JSON.

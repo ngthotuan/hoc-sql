@@ -1,0 +1,386 @@
+---
+title: Cài đặt và kết nối
+description: "Chạy MySQL 8.4 trên máy bằng Docker, kết nối bằng client mysql và một công cụ có giao diện, nạp dữ liệu cửa hàng vào, rồi kiểm tra dữ liệu đã nạp đúng."
+order: 2
+---
+
+Trước khi chuyển trang bán hàng sang gói hosting có MySQL, bạn muốn thử dữ liệu cửa hàng trên một MySQL ngay trên máy mình, để thấy tận mắt những khác biệt ở bài 1. Bài này giúp bạn làm điều đó: cài MySQL 8.4, kết nối vào, nạp dữ liệu cửa hàng, và tự chạy lại những ví dụ ấy. Từ đây trở đi, mỗi khung "Ví dụ trên MySQL 8.4" đều là thứ bạn tự chạy được.
+
+Bạn không bắt buộc phải cài: mọi bài vẫn đọc và làm bài tập được trên trang. Nhưng tự gõ lệnh trên MySQL thật là cách nhanh nhất để nhớ những chỗ MySQL khác SQLite.
+
+## Chạy MySQL 8.4 bằng Docker
+
+Cách gọn nhất là dùng **Docker**: một công cụ chạy phần mềm trong "container", một môi trường đóng gói sẵn mọi thứ cần thiết, tách biệt với phần còn lại của máy. MySQL không được cài vào hệ điều hành: mọi thứ nằm trong container, volume và image của Docker. Cài Docker Desktop (Windows, macOS) hoặc Docker Engine (Linux) theo hướng dẫn trên trang chủ Docker, rồi mở cửa sổ dòng lệnh (Terminal trên macOS/Linux, PowerShell trên Windows) và chạy:
+
+```bash
+docker run --name hoc-mysql \
+  -e MYSQL_ROOT_PASSWORD=matkhau123 \
+  -p 127.0.0.1:3306:3306 \
+  -v hoc-mysql-data:/var/lib/mysql \
+  -d mysql:8.4
+```
+
+Dấu `\` ở cuối dòng nối lệnh sang dòng sau trong Terminal của macOS/Linux. Trên PowerShell, viết cả lệnh trên **một dòng**, bỏ các dấu `\`. Từng phần của lệnh:
+
+- `--name hoc-mysql`: đặt tên container, để các lệnh sau gọi tới nó.
+- `-e MYSQL_ROOT_PASSWORD=matkhau123`: mật khẩu của tài khoản quản trị `root`. Mật khẩu đơn giản thế này chỉ dùng để học trên máy mình.
+- `-p 127.0.0.1:3306:3306`: mở cổng 3306 của MySQL ra máy bạn. Phần `127.0.0.1` nghĩa là chỉ chính máy bạn kết nối được, máy khác trong mạng thì không.
+- `-v hoc-mysql-data:/var/lib/mysql`: lưu thư mục dữ liệu của MySQL vào một "volume" của Docker, để dữ liệu còn nguyên khi container bị xóa và tạo lại.
+- `-d mysql:8.4`: chạy nền (detached) từ bản MySQL 8.4 chính thức. Lần đầu, Docker tải về vài trăm MB.
+
+Lần chạy đầu, MySQL cần khoảng nửa phút để khởi tạo. Xem nó đã sẵn sàng chưa:
+
+```bash
+docker logs hoc-mysql
+```
+
+Đọc những dòng cuối: khi thấy dòng chứa `ready for connections` có nhắc `port: 3306`, server đã nhận kết nối. (Lúc khởi tạo, MySQL chạy tạm một server với `port: 0`; dòng đó chưa tính.) Những lần sau, dùng `docker stop hoc-mysql` để tắt và `docker start hoc-mysql` để bật lại; dữ liệu vẫn còn. Khi học xong và muốn dọn sạch: `docker rm -f hoc-mysql` (xóa container), `docker volume rm hoc-mysql-data` (xóa dữ liệu), `docker rmi mysql:8.4` (xóa bản tải về).
+
+## Kết nối bằng client mysql
+
+MySQL theo mô hình client–server (bài 1): server `mysqld` đang chạy trong container, giờ bạn cần một client. Client dòng lệnh `mysql` có sẵn trong container, nên không phải cài thêm gì:
+
+```bash
+docker exec -it -e LANG=C.UTF-8 hoc-mysql mysql -u root -p
+```
+
+`docker exec -it` chạy một chương trình bên trong container và nối nó với bàn phím của bạn. `-u root` là tên tài khoản, `-p` bảo client hỏi mật khẩu (gõ `matkhau123`, chữ không hiện ra khi gõ). Phần `-e LANG=C.UTF-8` bảo client dùng UTF-8 để chữ tiếng Việt hiện đúng; phần Lỗi hay gặp sẽ cho thấy chuyện gì xảy ra nếu thiếu nó.
+
+Kết nối thành công, bạn thấy dấu nhắc `mysql>`. Gõ câu lệnh (statement) SQL, kết thúc bằng dấu `;`, rồi Enter. Câu dài có thể xuống dòng: client hiện `->` ở đầu dòng tiếp theo, nghĩa là "chưa gặp dấu `;`, đang chờ phần còn lại".
+
+```text
+mysql> SELECT VERSION();
++-----------+
+| VERSION() |
++-----------+
+| 8.4.13    |
++-----------+
+1 row in set (0.00 sec)
+
+mysql> SELECT COUNT(*)
+    -> FROM mysql.user;
+...
+mysql> exit
+Bye
+```
+
+Vài lệnh của riêng client `mysql` (không phải SQL) hay dùng: `exit` hoặc `\q` để thoát; `\c` để bỏ câu đang gõ dở; kết thúc câu bằng `\G` thay cho `;` để in mỗi cột (column) một dòng, dễ đọc khi bảng (table) có nhiều cột.
+
+Nếu đã cài client `mysql` trên máy (đi kèm MySQL, hoặc gói `mysql-client`), bạn kết nối từ ngoài container:
+
+```bash
+mysql -h 127.0.0.1 -P 3306 -u root -p
+```
+
+`-h` là địa chỉ máy chủ, `-P` (viết hoa) là cổng. Hãy ghi `127.0.0.1` chứ không ghi `localhost`: với tên `localhost`, client `mysql` không đi qua cổng mạng mà tìm một file socket của server chạy trên cùng máy (trên macOS và Linux), và báo lỗi vì server của bạn nằm trong container.
+
+## Nạp dữ liệu cửa hàng
+
+Tải file dữ liệu cửa hàng dành cho MySQL: <Download file="datasets/shop.mysql.sql">shop.mysql.sql</Download>. File chứa cùng 4 bảng, cùng dữ liệu với các ô thực hành, chỉ đổi kiểu cột cho hợp MySQL. Trong client `mysql`, tạo một database tên `shop`:
+
+<MySQL>
+```sql
+CREATE DATABASE shop;
+```
+
+```text
+Query OK, 1 row affected
+```
+</MySQL>
+
+Một server MySQL chứa nhiều database, mỗi database là một nhóm bảng riêng. `CREATE DATABASE` tạo một database rỗng. Dòng `Query OK, 1 row affected` là cách client báo một câu lệnh không trả về bảng đã chạy xong; với `CREATE DATABASE`, con số "1 row" không mang ý nghĩa gì đặc biệt.
+
+Gõ `exit` để ra ngoài. Từ cửa sổ dòng lệnh, đứng ở thư mục chứa file vừa tải, chép file vào container rồi cho client `mysql` trong container đọc nó:
+
+```bash
+docker cp shop.mysql.sql hoc-mysql:/tmp/
+docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop.mysql.sql"
+```
+
+`docker cp` chép file từ máy bạn vào thư mục `/tmp` của container. Lệnh thứ hai chạy một câu lệnh shell bên trong container: dấu `<` đưa nội dung file vào client như thể bạn gõ từng câu, `shop` là database cần dùng. Vì phần có dấu `<` chạy trong container, hai lệnh này chạy được ở mọi cửa sổ dòng lệnh, kể cả PowerShell (vốn không hiểu dấu `<`). Lần này viết mật khẩu liền sau `-p` (không có dấu cách) vì không có bàn phím để gõ; client in cảnh báo `Using a password on the command line interface can be insecure`, điều đó chấp nhận được trên máy học. Ngoài cảnh báo đó, không thấy thông báo lỗi nào là đã nạp xong.
+
+Câu lệnh đầu tiên của file (sau các dòng chú thích) là `SET NAMES utf8mb4;`: nó báo cho server rằng chữ trong file được mã hóa UTF-8, nên chữ tiếng Việt được lưu đúng dù client đang dùng bảng mã nào. Bài 4 sẽ giải thích bảng mã kỹ hơn.
+
+## Xem database có gì
+
+Vào lại client, chọn database và xem các bảng:
+
+<MySQL>
+```sql
+USE shop;
+SHOW TABLES;
+```
+
+```text
+Database changed
++----------------+
+| Tables_in_shop |
++----------------+
+| customers      |
+| order_items    |
+| orders         |
+| products       |
++----------------+
+4 rows in set
+```
+</MySQL>
+
+`USE shop` chọn database làm việc cho cả phiên (session): từ đây, tên bảng không kèm tên database sẽ được tìm trong `shop`. `SHOW TABLES` liệt kê các bảng của database đang chọn: đủ 4 bảng quen thuộc. `SHOW` không thuộc chuẩn SQL, nó là lệnh riêng của MySQL để xem thông tin của server.
+
+Ô thực hành SQLite không có `SHOW TABLES`. SQLite ghi danh sách bảng trong một bảng hệ thống tên `sqlite_master`, và bạn đọc nó bằng `SELECT`:
+
+<Playground>
+```sql
+SELECT name
+FROM sqlite_master
+WHERE type = 'table'
+ORDER BY name;
+```
+</Playground>
+
+Kết quả (result set) có 4 hàng (row): `customers`, `order_items`, `orders`, `products`, cùng 4 bảng như MySQL. Điều kiện (condition) `type = 'table'` bỏ qua những thứ khác cũng được ghi trong `sqlite_master` như index (chỉ mục) và view.
+
+Để xem cấu trúc một bảng, MySQL có `DESCRIBE`:
+
+<MySQL>
+```sql
+DESCRIBE customers;
+```
+
+```text
++-------------+--------------+------+-----+---------+-------+
+| Field       | Type         | Null | Key | Default | Extra |
++-------------+--------------+------+-----+---------+-------+
+| id          | int          | NO   | PRI | NULL    |       |
+| name        | varchar(100) | NO   |     | NULL    |       |
+| city        | varchar(50)  | NO   |     | NULL    |       |
+| email       | varchar(100) | YES  | UNI | NULL    |       |
+| phone       | varchar(15)  | YES  |     | NULL    |       |
+| referred_by | int          | YES  | MUL | NULL    |       |
+| joined_on   | date         | NO   |     | NULL    |       |
++-------------+--------------+------+-----+---------+-------+
+7 rows in set
+```
+</MySQL>
+
+Mỗi cột của bảng là một hàng trong kết quả. Cột `Null` cho biết cột có nhận NULL không (`NO` là có ràng buộc (constraint) `NOT NULL`, hoặc là khóa chính). Cột `Key` cho biết cột thuộc loại khóa nào: `PRI` là khóa chính (primary key), `UNI` là cột `UNIQUE` (email), `MUL` là cột có index cho phép giá trị lặp lại, ở đây là `referred_by`: MySQL tự tạo index cho cột khóa ngoại (foreign key).
+
+Câu tương ứng trong SQLite là `PRAGMA table_info`:
+
+<Playground>
+```sql
+PRAGMA table_info(customers);
+```
+</Playground>
+
+Ô thực hành cũng cho 7 hàng, mỗi cột một hàng, nhưng kiểu dữ liệu (data type) khác: `id` là `INTEGER`, `name` và `city` là `TEXT`, trong khi MySQL ghi `int`, `varchar(100)`, `varchar(50)`. Đó là vì file `shop.mysql.sql` đã chọn kiểu theo MySQL: `VARCHAR(n)` giới hạn độ dài và thật sự được kiểm tra (bài cơ bản 26). Cột `notnull` bằng 1 tương ứng với `NO` ở cột `Null` của MySQL, trừ cột `id`: MySQL luôn coi khóa chính là `NOT NULL` nên ghi `NO`, còn SQLite chỉ đánh dấu nó ở cột `pk` (bằng 1) và để `notnull` là 0. Bài 3 sẽ đi qua các kiểu dữ liệu của MySQL.
+
+## Kiểm tra dữ liệu đã nạp đúng
+
+Nạp xong, đừng tin ngay: hãy đếm. Câu dưới đây đếm số hàng của từng bảng bằng `UNION ALL` (bài cơ bản 21), và chạy giống nhau trên SQLite và MySQL:
+
+<Playground>
+```sql
+SELECT 'customers' AS bang,
+       COUNT(*) AS so_hang
+FROM customers
+UNION ALL
+SELECT 'products',
+       COUNT(*)
+FROM products
+UNION ALL
+SELECT 'orders',
+       COUNT(*)
+FROM orders
+UNION ALL
+SELECT 'order_items',
+       COUNT(*)
+FROM order_items;
+```
+</Playground>
+
+Ô thực hành cho 12 khách, 12 sản phẩm, 20 đơn và 34 mục đơn hàng. Chạy trên MySQL vừa nạp:
+
+<MySQL>
+```sql
+SELECT 'customers' AS bang,
+       COUNT(*) AS so_hang
+FROM customers
+UNION ALL
+SELECT 'products',
+       COUNT(*)
+FROM products
+UNION ALL
+SELECT 'orders',
+       COUNT(*)
+FROM orders
+UNION ALL
+SELECT 'order_items',
+       COUNT(*)
+FROM order_items;
+```
+
+```text
++-------------+---------+
+| bang        | so_hang |
++-------------+---------+
+| customers   |      12 |
+| products    |      12 |
+| orders      |      20 |
+| order_items |      34 |
++-------------+---------+
+4 rows in set
+```
+</MySQL>
+
+Bốn con số khớp nhau. Đếm hàng chỉ bắt được lỗi mất hàng. Để bắt lỗi sai giá trị, kiểm thêm vài con số "dấu vân tay": một tổng tiền, một số đếm NULL, một ngày, và một tên có dấu:
+
+<Playground>
+```sql
+SELECT (SELECT name FROM customers WHERE id = 3) AS khach_so_3,
+       (SELECT SUM(quantity * unit_price) FROM order_items) AS tong_tien,
+       (SELECT COUNT(*) FROM customers WHERE phone IS NULL) AS khach_khong_sdt,
+       (SELECT MAX(ordered_on) FROM orders) AS don_moi_nhat;
+```
+</Playground>
+
+Ô thực hành cho khách số 3 là Lê Bảo Ngọc, tổng tiền mọi mục đơn hàng 7342000 đồng, 5 khách không có số điện thoại, và đơn mới nhất đặt ngày 2025-11-16. Câu này chạy nguyên vẹn trên MySQL và cho đúng bốn giá trị đó, nếu bạn nạp đúng. Mỗi giá trị bắt một kiểu lỗi: tổng tiền sai khi có số bị cắt hoặc đổi; số khách không có số điện thoại sai khi NULL bị nạp thành chuỗi rỗng `''` hay chữ `'NULL'`; ngày sai khi định dạng ngày bị hiểu nhầm; tên có dấu hiện sai khi bảng mã sai.
+
+## Công cụ có giao diện
+
+Client dòng lệnh đủ dùng, nhưng nhiều người thích một công cụ có giao diện để xem bảng, sửa dữ liệu, lưu câu lệnh hay dùng. Vài lựa chọn phổ biến:
+
+- **MySQL Workbench**: công cụ chính thức của Oracle, miễn phí, chỉ cho MySQL.
+- **DBeaver** (bản Community miễn phí): dùng cho cả MySQL, PostgreSQL, SQLite và nhiều database khác.
+- **DataGrip**, **TablePlus**: trả phí, có bản dùng thử.
+
+Công cụ nào cũng hỏi cùng một bộ thông tin kết nối: máy chủ (host) `127.0.0.1`, cổng (port) `3306`, tài khoản `root`, mật khẩu `matkhau123`, database `shop`. Ở bài 15, bạn sẽ tạo tài khoản riêng với quyền hạn chế thay cho `root`.
+
+## Bên trong database: database, file và các database hệ thống
+
+Trong MySQL, **database** và **schema** là một: `CREATE SCHEMA shop` làm đúng điều `CREATE DATABASE shop` làm. Mỗi database bạn tạo là một thư mục trong thư mục dữ liệu `/var/lib/mysql` (chính là thư mục bạn gắn vào volume khi chạy Docker), và mỗi bảng InnoDB của nó mặc định nằm trong một file riêng đuôi `.ibd`, ví dụ `shop/customers.ibd`.
+
+`SHOW DATABASES` liệt kê mọi database trên server. Ngoài `shop`, bạn sẽ thấy 4 database có sẵn: `mysql` (tài khoản, quyền, cấu hình), `information_schema` (các bảng mô tả mọi database, bảng, cột theo chuẩn SQL; đây là database ảo, không có thư mục trên đĩa), `performance_schema` (số liệu đo hoạt động của server), và `sys` (các view dễ đọc dựng trên `performance_schema`). Đừng sửa dữ liệu trong các database này bằng tay.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Chữ tiếng Việt hiện thành dấu hỏi hoặc ký tự lạ">
+Chạy `docker exec -it hoc-mysql mysql -u root -p` (không có `-e LANG=C.UTF-8`) rồi `SELECT name FROM shop.customers WHERE id = 3;`, bạn nhận về một thứ như `L� B?o Ng?c` thay cho `Lê Bảo Ngọc`. Dữ liệu không hỏng: container không khai báo ngôn ngữ, nên client chọn bảng mã `latin1`, và server đổi chữ sang bảng mã đó trước khi gửi. Chữ nào `latin1` không có (`ả`, `ọ`, `Đ`) thành `?`; chữ `latin1` có (`ê`, `à`) được gửi bằng mã `latin1` mà cửa sổ dòng lệnh dùng UTF-8 không hiển thị được, nên thành `�` hay ký tự rác. Thêm `-e LANG=C.UTF-8`, hoặc thêm tùy chọn `--default-character-set=utf8mb4` cho client.
+</Callout>
+
+<Callout type="warn" title="Chữ bị nạp thành ký tự lạ">
+Nguy hiểm hơn là lúc **nạp** file. Nếu bỏ dòng `SET NAMES utf8mb4;` khỏi đầu file rồi nạp qua client đang dùng `latin1`, server hiểu sai từng byte của chữ có dấu và lưu thành chuỗi rác: tên chị Hà thành `Nguyá»…n Thu HÃ`, và lần này dữ liệu hỏng thật. Câu kiểm tra "dấu vân tay" với tên khách số 3 bắt được lỗi này khi bạn xem bằng client UTF-8 (có `-e LANG=C.UTF-8`); xem bằng client `latin1` thì chuỗi rác lại hiện như chữ đúng, nên đừng tin mắt. Cách chắc chắn hơn là đếm ký tự trên MySQL: `SELECT CHAR_LENGTH(name) FROM customers WHERE id = 3;` phải ra 11 (Lê Bảo Ngọc có 11 ký tự), dữ liệu nạp hỏng cho số lớn hơn, bất kể client nào (bài 3 sẽ nói kỹ `CHAR_LENGTH` khác `LENGTH` ra sao). Cách sửa: nạp lại file có dòng `SET NAMES utf8mb4` (hoặc thêm `--default-character-set=utf8mb4` cho client); file tự xóa các bảng cũ (`DROP TABLE IF EXISTS`) trước khi tạo lại.
+</Callout>
+
+<Callout type="warn" title="Không kết nối được">
+Bốn thông báo hay gặp, và ý nghĩa của chúng:
+
+- `ERROR 2002 (HY000): Can't connect to local MySQL server through socket '/tmp/mysql.sock' (2)` (đường dẫn tùy hệ điều hành): bạn ghi `-h localhost` (hoặc bỏ `-h`), client tìm socket trên máy mình. Ghi `-h 127.0.0.1`.
+- `ERROR 1045 (28000): Access denied for user 'root'@'…' (using password: YES)`: sai mật khẩu, hoặc bạn đang kết nối nhầm sang một MySQL khác đã cài sẵn trên máy (xem ý cuối).
+- `ERROR 1049 (42000): Unknown database 'matkhau123'`: bạn viết `-p matkhau123` có dấu cách, nên client hỏi mật khẩu rồi coi `matkhau123` là tên database. Viết liền `-pmatkhau123`, hoặc chỉ ghi `-p` rồi gõ mật khẩu khi được hỏi.
+- `docker run` báo `port is already allocated` hoặc `address already in use`: một chương trình khác (thường là một MySQL đã cài sẵn) đang giữ cổng 3306. Tắt nó đi, hoặc đổi thành `-p 127.0.0.1:3307:3306` và kết nối bằng `-P 3307`. Có công cụ Docker không báo lỗi trong trường hợp này; nếu máy bạn từng cài MySQL, dùng luôn cổng 3307 cho chắc.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL (`psql`) | MySQL (`mysql`) |
+|---|---|---|---|
+| Liệt kê bảng | `SELECT name FROM sqlite_master WHERE type = 'table';` | `\dt` | `SHOW TABLES;` |
+| Xem cấu trúc bảng | `PRAGMA table_info(customers);` | `\d customers` | `DESCRIBE customers;` |
+| Liệt kê database | mỗi file là một database | `\l` | `SHOW DATABASES;` |
+| Chọn database | mở file khác | `\c shop` | `USE shop;` |
+| Database và schema | mỗi file mở ra là một schema (`main`) | khác nhau: database chứa nhiều schema | là một |
+
+`\dt`, `\d`, `\l`, `\c` là lệnh của client `psql` đi kèm PostgreSQL, làm việc tương tự `SHOW` và `USE` của MySQL.
+
+## Tóm tắt
+
+- Chạy MySQL 8.4 bằng `docker run … -p 127.0.0.1:3306:3306 -v …:/var/lib/mysql -d mysql:8.4`; `docker stop`/`docker start` để tắt bật, volume giữ dữ liệu.
+- Kết nối bằng client `mysql -h 127.0.0.1 -P 3306 -u root -p` (hoặc `docker exec -it -e LANG=C.UTF-8 hoc-mysql mysql -u root -p`); `localhost` đi qua socket, không qua cổng mạng. Công cụ có giao diện dùng cùng bộ host, port, tài khoản, mật khẩu, database.
+- `CREATE DATABASE shop;` tạo database, `docker cp` rồi `mysql … shop < /tmp/shop.mysql.sql` trong container để nạp file; `USE` chọn database, `SHOW TABLES`, `DESCRIBE`, `SHOW DATABASES` xem cấu trúc. Trong SQLite, cùng thông tin nằm ở `sqlite_master` và `PRAGMA table_info`.
+- Nạp xong thì kiểm: đếm hàng từng bảng, rồi so vài "dấu vân tay" (tổng tiền, số NULL, ngày, tên có dấu).
+- Chữ tiếng Việt hiện thành `?` hay `�` khi client dùng bảng mã `latin1` là lỗi hiển thị, sửa bằng `LANG=C.UTF-8` hoặc `--default-character-set=utf8mb4`; nạp file với bảng mã sai thì dữ liệu hỏng thật (kiểm bằng `CHAR_LENGTH`), phải nạp lại với `SET NAMES utf8mb4`.
+
+## Bài tập
+
+<Exercise hint="Bảng hệ thống sqlite_master có cột type cho biết loại đối tượng, và cột tbl_name cho biết nó thuộc bảng nào.">
+Ngoài bảng, `sqlite_master` còn ghi những index mà SQLite tự tạo để bảo đảm khóa chính ghép và cột `UNIQUE` (MySQL ghi chúng ở cột `Key` của `DESCRIBE`). Liệt kê các index đó: lấy 2 cột theo thứ tự, tên index và tên bảng của nó; sắp theo tên index.
+
+```sql
+SELECT name, tbl_name
+FROM sqlite_master
+WHERE type = 'index'
+ORDER BY name;
+```
+</Exercise>
+
+<Exercise hint="COUNT(*) đếm mọi hàng, COUNT(cột) bỏ qua NULL. Hiệu của hai số là số hàng NULL ở cột đó.">
+Một lỗi nạp dữ liệu hay gặp là NULL bị đổi thành chuỗi rỗng. Viết câu đếm NULL của bảng khách hàng để so với MySQL của bạn. Lấy 4 cột theo thứ tự, trong một hàng: tổng số khách, số khách không có email, số khách không có số điện thoại, số khách không có người giới thiệu.
+
+```sql
+SELECT COUNT(*) AS so_khach,
+       COUNT(*) - COUNT(email) AS thieu_email,
+       COUNT(*) - COUNT(phone) AS thieu_sdt,
+       COUNT(*) - COUNT(referred_by) AS tu_tim_den
+FROM customers;
+```
+</Exercise>
+
+<Exercise hint="Nối orders với order_items, gom theo trạng thái. Một đơn có nhiều mục, nên đếm đơn bằng COUNT(DISTINCT …).">
+Một cách kiểm tra dữ liệu sau khi nạp là so tổng tiền theo trạng thái đơn. Với mỗi trạng thái, lấy 3 cột theo thứ tự: trạng thái, số đơn, tổng tiền các mục của những đơn đó (tính từ giá lúc bán). Sắp theo tổng tiền giảm dần.
+
+```sql
+SELECT o.status,
+       COUNT(DISTINCT o.id) AS so_don,
+       SUM(oi.quantity * oi.unit_price) AS tong_tien
+FROM orders AS o
+JOIN order_items AS oi
+  ON oi.order_id = o.id
+GROUP BY o.status
+ORDER BY tong_tien DESC;
+```
+</Exercise>
+
+<Exercise hint="Trong một chuỗi UNION ALL, ORDER BY chỉ được đặt một lần, ở cuối cùng, và áp cho cả kết quả." starter={"SELECT 'Cà phê' AS danh_muc,\n       COUNT(*) AS so_san_pham\nFROM products\nWHERE category = 'Cà phê'\nORDER BY so_san_pham DESC\nUNION ALL\nSELECT 'Trà',\n       COUNT(*)\nFROM products\nWHERE category = 'Trà'\nUNION ALL\nSELECT 'Bánh',\n       COUNT(*)\nFROM products\nWHERE category = 'Bánh';"}>
+Câu kiểm tra dưới đây đếm số sản phẩm của ba danh mục Cà phê, Trà, Bánh, nhưng chạy báo lỗi. Sửa để nó chạy được: giữ 2 cột (tên danh mục, số sản phẩm), sắp theo số sản phẩm giảm dần, nếu hòa thì theo tên danh mục tăng dần.
+
+```sql
+SELECT 'Cà phê' AS danh_muc,
+       COUNT(*) AS so_san_pham
+FROM products
+WHERE category = 'Cà phê'
+UNION ALL
+SELECT 'Trà',
+       COUNT(*)
+FROM products
+WHERE category = 'Trà'
+UNION ALL
+SELECT 'Bánh',
+       COUNT(*)
+FROM products
+WHERE category = 'Bánh'
+ORDER BY so_san_pham DESC, danh_muc;
+```
+</Exercise>
+
+<Exercise hint="Tính trong CTE (common table expression): mỗi khách có bao nhiêu đơn (LEFT JOIN để giữ khách chưa có đơn). Rồi gom theo số đơn.">
+Thêm một "dấu vân tay" kết hợp nhiều bảng: phân bố khách theo số đơn đã đặt (tính mọi trạng thái, kể cả khách chưa có đơn nào). Lấy 2 cột theo thứ tự: số đơn, số khách có đúng ngần ấy đơn. Sắp theo số đơn tăng dần.
+
+```sql
+WITH don_moi_khach AS (
+  SELECT c.id,
+         COUNT(o.id) AS so_don
+  FROM customers AS c
+  LEFT JOIN orders AS o
+    ON o.customer_id = c.id
+  GROUP BY c.id
+)
+SELECT so_don,
+       COUNT(*) AS so_khach
+FROM don_moi_khach
+GROUP BY so_don
+ORDER BY so_don;
+```
+</Exercise>
+
+Giờ bạn đã có MySQL thật với dữ liệu cửa hàng, và đã thấy `DESCRIBE` ghi `int`, `varchar(100)` thay cho `INTEGER`, `TEXT`. Bài tiếp theo đi vào các kiểu dữ liệu của MySQL: số nguyên đủ cỡ và `UNSIGNED`, `DECIMAL`, `VARCHAR` và `TEXT`, `DATETIME` khác `TIMESTAMP` ra sao.

@@ -1,0 +1,420 @@
+---
+title: CTE và window function trong MySQL 8
+description: "Biết MySQL 8 hỗ trợ những gì về CTE (kể cả CTE đệ quy) và window function (LAG, LEAD, khung cửa sổ), những gì còn thiếu so với PostgreSQL, và viết lại các truy vấn kiểu cũ dùng biến @ của MySQL 5.7 bằng window function."
+order: 10
+---
+
+Ở lộ trình cơ bản, bạn đã viết CTE (common table expression) bằng `WITH` (bài cơ bản 22) và window function (hàm cửa sổ) với `OVER`, `PARTITION BY`, `ROW_NUMBER`, `RANK` (bài cơ bản 23). Bài cơ bản 23 cũng nhắc: MySQL 5.7 trở về trước không có window function, và các hệ thống cũ mô phỏng chúng bằng biến người dùng. Cửa hàng của chúng ta đang thừa hưởng đúng một mớ báo cáo như vậy từ phần mềm cũ.
+
+Bài này trả lời ba câu hỏi: MySQL 8 làm được gì với CTE và window function, nó còn thiếu gì so với PostgreSQL, và vì sao cần viết lại những câu dùng biến `@` ngay khi chuyển sang MySQL 8.
+
+## MySQL 8 có những gì
+
+Từ MySQL 8.0, gần như mọi thứ bạn đã học ở lộ trình cơ bản chạy nguyên vẹn trên các cột (column) và bảng (table) quen thuộc: `WITH` (nhiều CTE, CTE dùng CTE trước), mọi window function của bài cơ bản 23, và thêm:
+
+- **`LAG(cột)` / `LEAD(cột)`**: giá trị của hàng (row) đứng trước / đứng sau trong cửa sổ.
+- **Khung cửa sổ** (window frame) `ROWS BETWEEN … AND …`: chỉ tính trên một đoạn hàng quanh hàng hiện tại, ví dụ tổng 3 tháng gần nhất.
+- **Cửa sổ đặt tên** `WINDOW w AS (…)`: khai báo một lần, dùng lại ở nhiều hàm.
+- **CTE đệ quy** `WITH RECURSIVE`: CTE tự gọi lại chính nó, dùng cho dữ liệu dạng cây.
+
+SQLite có đủ những thứ này, nên phần lớn bài chạy được trong ô thực hành. Bắt đầu với `LAG` và `LEAD` trên các đơn của chị Hà (khách 1):
+
+<Playground>
+```sql
+SELECT id,
+       ordered_on,
+       LAG(ordered_on) OVER w AS don_truoc,
+       LEAD(ordered_on) OVER w AS don_sau
+FROM orders
+WHERE customer_id = 1
+WINDOW w AS (ORDER BY ordered_on)
+ORDER BY ordered_on;
+```
+</Playground>
+
+Kết quả (result set) có 4 đơn theo ngày đặt. Đơn 3 (2025-04-15) có `don_truoc` là 2025-03-02 (đơn 1) và `don_sau` là 2025-09-10 (đơn 11). Đơn đầu tiên không có đơn trước nên `don_truoc` là NULL; đơn cuối (đơn 18) không có đơn sau nên `don_sau` là NULL. Hai hàm dùng chung một cửa sổ, nên câu khai báo nó một lần bằng `WINDOW w AS (ORDER BY ordered_on)` (đặt sau `WHERE`, trước `ORDER BY`) và mỗi hàm chỉ ghi `OVER w`. Trên MySQL, cùng câu này cho cùng 4 hàng.
+
+## Khung cửa sổ: tổng 3 tháng gần nhất
+
+Bài cơ bản 23 dùng `SUM(…) OVER (ORDER BY …)` cho tổng lũy kế: cộng mọi hàng đứng trước hoặc ngang hàng với hàng hiện tại. **Khung cửa sổ** (window frame) cho phép chọn đoạn khác, theo một trong ba đơn vị:
+
+- `ROWS` đếm từng hàng: `ROWS BETWEEN 2 PRECEDING AND CURRENT ROW` là 2 hàng ngay trước và hàng hiện tại.
+- `RANGE` gom các hàng có cùng giá trị `ORDER BY`. Khung mặc định khi có `ORDER BY` là `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` (từ đầu tới hàng hiện tại cùng mọi hàng ngang giá trị với nó): đó là lý do bài cơ bản 23 thấy các hàng hòa nhau có cùng tổng lũy kế.
+- `GROUPS` đếm theo **nhóm** giá trị bằng nhau (PostgreSQL và SQLite có, MySQL chưa có).
+
+Ví dụ: doanh thu đơn đã giao theo tháng, kèm tổng 3 tháng gần nhất:
+
+<Playground>
+```sql
+WITH thang AS (
+  SELECT STRFTIME('%Y-%m', o.ordered_on) AS thang,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM orders AS o
+  JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY STRFTIME('%Y-%m', o.ordered_on)
+)
+SELECT thang,
+       doanh_thu,
+       SUM(doanh_thu) OVER (ORDER BY thang ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS tong_3_thang
+FROM thang
+ORDER BY thang;
+```
+</Playground>
+
+`ROWS BETWEEN 2 PRECEDING AND CURRENT ROW` nghĩa là "2 hàng trước và hàng hiện tại". Tháng 2025-05 có `tong_3_thang` là 1388000 = 608000 (tháng 3) + 305000 (tháng 4) + 475000 (tháng 5). Tháng 2025-03 chưa có hàng trước nên chỉ cộng chính nó (608000), tháng 2025-04 cộng hai tháng (913000). Lưu ý "2 hàng trước" là hai **hàng**, không phải hai tháng theo lịch: nếu một tháng không có doanh thu thì không có hàng cho tháng đó, và khung sẽ lấy tháng xa hơn.
+
+Trên MySQL, chỉ một chỗ khác: SQLite tách năm-tháng bằng `STRFTIME('%Y-%m', …)`, MySQL dùng `DATE_FORMAT(…, '%Y-%m')`:
+
+<MySQL>
+```sql
+WITH thang AS (
+  SELECT DATE_FORMAT(o.ordered_on, '%Y-%m') AS thang,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM orders AS o
+  JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY DATE_FORMAT(o.ordered_on, '%Y-%m')
+)
+SELECT thang,
+       doanh_thu,
+       SUM(doanh_thu) OVER (ORDER BY thang ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS tong_3_thang
+FROM thang
+ORDER BY thang;
+```
+
+```text
++---------+-----------+--------------+
+| thang   | doanh_thu | tong_3_thang |
++---------+-----------+--------------+
+| 2025-03 |    608000 |       608000 |
+| 2025-04 |    305000 |       913000 |
+| 2025-05 |    475000 |      1388000 |
+| 2025-06 |    739000 |      1519000 |
+| 2025-07 |    220000 |      1434000 |
+| 2025-08 |    775000 |      1734000 |
+| 2025-09 |    390000 |      1385000 |
+| 2025-10 |    925000 |      2090000 |
++---------+-----------+--------------+
+8 rows in set
+```
+</MySQL>
+
+Cùng 8 hàng, cùng mọi con số. Tháng 11 không có đơn nào đã giao nên không có hàng.
+
+## CTE đệ quy: chuỗi giới thiệu
+
+Cột `referred_by` cho biết ai giới thiệu khách. Chị Hà (1) giới thiệu Ngọc (3), Linh (6), Yến (12); Linh lại giới thiệu Thịnh (9); Ngọc giới thiệu Tuấn (7). Để lấy cả "cây" những người chị Hà kéo về, trực tiếp hay gián tiếp, bạn cần đi xuống từng tầng mà không biết trước có bao nhiêu tầng. Đó là việc của **CTE đệ quy** (recursive CTE):
+
+<Playground>
+```sql
+WITH RECURSIVE chuoi AS (
+  SELECT id,
+         name,
+         1 AS doi
+  FROM customers
+  WHERE id = 1
+  UNION ALL
+  SELECT c.id,
+         c.name,
+         ch.doi + 1
+  FROM customers AS c
+  JOIN chuoi AS ch
+    ON c.referred_by = ch.id
+)
+SELECT id,
+       name,
+       doi
+FROM chuoi
+ORDER BY doi, id;
+```
+</Playground>
+
+CTE đệ quy có hai phần nối bằng `UNION ALL` (bài cơ bản 21):
+
+- **Phần gốc** (trước `UNION ALL`): chạy một lần, cho chị Hà ở đời 1.
+- **Phần đệ quy** (sau `UNION ALL`): nối `customers` với **chính `chuoi`** để tìm những ai được giới thiệu bởi các hàng vừa tìm ra. Lần chạy đầu, nó dùng hàng của chị Hà, tìm ra Ngọc, Linh, Yến (đời 2). Lần sau dùng ba người đó, tìm ra Tuấn (do Ngọc giới thiệu) và Thịnh (do Linh giới thiệu), đời 3. Lần sau nữa không tìm thêm được ai, và việc lặp dừng lại.
+
+Kết quả có 6 hàng: chị Hà đời 1; Ngọc, Linh, Yến đời 2; Tuấn, Thịnh đời 3. Câu `WITH RECURSIVE` chạy nguyên vẹn trên MySQL 8 và cho đúng 6 hàng đó.
+
+MySQL có một hàng rào an toàn mà SQLite không có: biến `cte_max_recursion_depth` (mặc định 1000) giới hạn số lần lặp. Câu nào lặp quá giới hạn, dù vì quên điều kiện (condition) dừng hay vì thật sự cần sâu hơn, đều bị dừng và báo lỗi, không trả về hàng nào. Ví dụ dưới thuộc trường hợp thứ hai:
+
+<MySQL>
+```sql
+WITH RECURSIVE dem AS (
+  SELECT 1 AS n
+  UNION ALL
+  SELECT n + 1
+  FROM dem
+  WHERE n < 2000
+)
+SELECT COUNT(*) AS so_hang
+FROM dem;
+```
+
+```text
+ERROR 3636 (HY000): Recursive query aborted after 1001 iterations. Try increasing @@cte_max_recursion_depth to a larger value.
+```
+</MySQL>
+
+Câu này sinh các số từ 1 tới 2000, tức khoảng 2000 lần lặp, vượt giới hạn 1000 (MySQL dừng ngay ở lần lặp đầu tiên vượt giới hạn, tức lần thứ 1001, nên thông báo ghi 1001). Khi thật sự cần nhiều hơn, tăng giới hạn cho phiên (session): `SET SESSION cte_max_recursion_depth = 5000;` rồi chạy lại, câu trả về 2000.
+
+## Biến @: cách làm cũ và vì sao phải bỏ
+
+Trước MySQL 8, không có `ROW_NUMBER`, người ta đánh số và cộng dồn bằng **biến người dùng** (user variable), tên bắt đầu bằng `@`, gán giá trị ngay trong `SELECT` bằng `:=`:
+
+<MySQL>
+```sql
+SET @hang := 0;
+SELECT @hang := @hang + 1 AS hang,
+       name,
+       price
+FROM products
+WHERE category = 'Cà phê'
+ORDER BY price DESC;
+```
+
+```text
+Query OK, 0 rows affected
+
++------+---------------------+--------+
+| hang | name                | price  |
++------+---------------------+--------+
+|    1 | Cà phê Arabica 250g | 165000 |
+|    2 | Cà phê Culi 500g    | 145000 |
+|    3 | Cà phê Robusta 500g | 120000 |
++------+---------------------+--------+
+3 rows in set, 1 warning
+
+Warning (Code 1287): Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'.
+```
+</MySQL>
+
+Kết quả trông đúng, nhưng MySQL 8 đã cảnh báo: gán biến bên trong biểu thức (expression) là cách dùng lỗi thời, sẽ bị bỏ. Lý do sâu hơn là MySQL **không hứa** biểu thức gán biến được tính theo thứ tự nào so với `ORDER BY` hay `GROUP BY`. Thử cộng dồn tổng giá theo danh mục, sắp từ lớn tới nhỏ:
+
+<MySQL>
+```sql
+SET @luy_ke := 0;
+SELECT category,
+       SUM(price) AS tong,
+       @luy_ke := @luy_ke + SUM(price) AS luy_ke
+FROM products
+GROUP BY category
+ORDER BY tong DESC;
+```
+
+```text
+Query OK, 0 rows affected
+
++----------+--------+--------+
+| category | tong   | luy_ke |
++----------+--------+--------+
+| Dụng cụ  | 799000 | 799000 |
+| Trà      | 790000 | 790000 |
+| Cà phê   | 430000 | 430000 |
+| Bánh     | 130000 | 130000 |
++----------+--------+--------+
+4 rows in set, 1 warning
+
+Warning (Code 1287): Setting user variables within expressions is deprecated and will be removed in a future release. Consider alternatives: 'SET variable=expression, ...', or 'SELECT expression(s) INTO variables(s)'.
+```
+</MySQL>
+
+Cột `luy_ke` sai hoàn toàn: mỗi hàng chỉ bằng chính `tong` của nó, không cộng dồn gì. Không có lỗi, chỉ có cảnh báo về chuyện lỗi thời. Đây là kiểu sai nguy hiểm nhất: báo cáo chạy, con số trông hợp lý, và không ai biết. Window function cho đúng ý ngay:
+
+<Playground>
+```sql
+SELECT category,
+       SUM(price) AS tong,
+       SUM(SUM(price)) OVER (ORDER BY SUM(price) DESC) AS luy_ke
+FROM products
+GROUP BY category
+ORDER BY tong DESC;
+```
+</Playground>
+
+`luy_ke` giờ là 799000, 1589000, 2019000, 2149000: Dụng cụ, rồi cộng Trà, rồi Cà phê, rồi Bánh. Cách viết `SUM(SUM(price)) OVER (…)` nghĩa là: `SUM(price)` bên trong là hàm tổng hợp (aggregate function) của `GROUP BY` (tổng của mỗi danh mục), `SUM(…) OVER` bên ngoài cộng dồn các tổng đó theo thứ tự của cửa sổ. Window function chạy **sau** `GROUP BY` (bài cơ bản 23), nên nó dùng được kết quả gộp. Câu này chạy y hệt trên MySQL 8 và cho cùng 4 con số. Khi gặp `@biến :=` trong một câu `SELECT` cũ, hãy viết lại bằng `ROW_NUMBER`, `RANK`, `SUM … OVER` hoặc `LAG`.
+
+## MySQL còn thiếu gì so với PostgreSQL
+
+Một số thứ PostgreSQL có mà MySQL 8.4 chưa có. Chạy thử, MySQL báo lỗi cú pháp hoặc báo "chưa hỗ trợ":
+
+| PostgreSQL | Trên MySQL 8.4 | Cách làm thay trên MySQL |
+|---|---|---|
+| `COUNT(*) FILTER (WHERE …)` | `ERROR 1064` (lỗi cú pháp) | `COUNT(CASE WHEN … THEN 1 END)`, `SUM(CASE …)` |
+| Khung `GROUPS BETWEEN …` | `ERROR 1235: This version of MySQL doesn't yet support 'GROUPS'` | `ROWS` (khi `ORDER BY` không có giá trị trùng) |
+| `EXCLUDE CURRENT ROW` (bỏ hàng hiện tại khỏi khung) | `ERROR 1235: … doesn't yet support 'EXCLUDE'` | trừ giá trị của chính hàng: `SUM(x) OVER (…) - x` |
+| `COUNT(DISTINCT …) OVER (…)` | `ERROR 1235: … doesn't yet support '<window function>(DISTINCT ..)'` | tính trong CTE rồi nối lại |
+| `WITH x AS MATERIALIZED (…)` | `ERROR 1064` | MySQL tự quyết định có lưu tạm CTE hay không |
+| Câu ghi bên trong CTE: `WITH x AS (DELETE … RETURNING …) SELECT …` | lỗi cú pháp | chạy từng câu trong một transaction (giao dịch); MySQL vẫn cho `WITH … DELETE/UPDATE` khi CTE chỉ đọc |
+| `DISTINCT ON (…)` (giữ hàng đầu tiên của mỗi nhóm) | không có | `ROW_NUMBER()` trong CTE rồi lọc `= 1` |
+
+`FILTER` là thứ bạn sẽ thấy nhiều nhất trong code PostgreSQL: `COUNT(*) FILTER (WHERE đk)` đếm các hàng thỏa điều kiện. SQLite và PostgreSQL có nó, MySQL thì không. Cách viết bằng `CASE` chạy được ở cả ba. Ví dụ đếm đơn chưa gửi theo trạng thái:
+
+<Playground>
+```sql
+SELECT status,
+       COUNT(*) AS so_don,
+       COUNT(CASE WHEN shipped_on IS NULL THEN 1 END) AS chua_gui
+FROM orders
+GROUP BY status
+ORDER BY so_don DESC, status;
+```
+</Playground>
+
+`chua_gui` là 3 cho `chờ xác nhận`, 2 cho `đã hủy`, 0 cho `đang giao` và `đã giao`. `COUNT(CASE WHEN … THEN 1 END)` đếm các hàng mà điều kiện đúng, vì `CASE` không có `ELSE` cho NULL ở các hàng còn lại, và `COUNT` bỏ qua NULL (bài cơ bản 12). Câu chạy nguyên vẹn trên MySQL.
+
+## Bên trong database: CTE được gộp hay lưu tạm
+
+Khi gặp một CTE không đệ quy, MySQL có hai cách: **gộp** (merge) nó vào câu chính như thể bạn viết truy vấn con (subquery) ngay tại chỗ, hoặc **lưu tạm** (materialize) kết quả của nó vào một bảng tạm rồi đọc từ đó. CTE gộp được (chỉ có `SELECT`, `FROM`, `WHERE`, `JOIN`) được gộp vào **từng chỗ** dùng nó, kể cả khi dùng nhiều lần. CTE có `GROUP BY`, `DISTINCT`, window function, `LIMIT` thì không gộp được, nên được lưu tạm **một lần** rồi dùng chung. Từ MySQL 8.0.22, điều kiện của câu chính vẫn được đẩy vào bên trong CTE lưu tạm nếu được, nên index (chỉ mục) vẫn dùng được:
+
+<MySQL>
+```sql
+EXPLAIN
+WITH c AS (
+  SELECT customer_id,
+         COUNT(*) AS n
+  FROM orders
+  GROUP BY customer_id
+)
+SELECT customer_id, n
+FROM c
+WHERE customer_id = 3;
+```
+
+```text
++----+-------------+------------+------------+--------+---------------+-------------+---------+-------+------+----------+-------------+
+| id | select_type | table      | partitions | type   | possible_keys | key         | key_len | ref   | rows | filtered | Extra       |
++----+-------------+------------+------------+--------+---------------+-------------+---------+-------+------+----------+-------------+
+|  1 | PRIMARY     | <derived2> | NULL       | system | NULL          | NULL        | NULL    | NULL  |    1 |   100.00 | NULL        |
+|  2 | DERIVED     | orders     | NULL       | ref    | customer_id   | customer_id | 4       | const |    2 |   100.00 | Using index |
++----+-------------+------------+------------+--------+---------------+-------------+---------+-------+------+----------+-------------+
+2 rows in set, 1 warning
+```
+</MySQL>
+
+Bảng tạm hiện ra với tên `<derived2>` (tạo từ câu có `id` 2); câu bên trong có `select_type` là `DERIVED`. Câu bên trong đọc `orders` bằng `ref` trên index `customer_id` với `const`: điều kiện `customer_id = 3` của câu chính đã được đẩy vào trong CTE trước khi gom, nên MySQL chỉ đếm 2 đơn của khách 3 thay vì gom cả bảng.
+
+CTE đệ quy luôn được lưu tạm: MySQL chạy phần gốc, ghi kết quả vào bảng tạm, rồi lặp lại phần đệ quy trên **các hàng mới** của lần lặp trước, tới khi một lần lặp không sinh ra hàng nào. `cte_max_recursion_depth` đếm số lần lặp đó.
+
+Window function được tính sau `WHERE`, `GROUP BY`, `HAVING`, trước `ORDER BY` và `LIMIT` của câu, giống mọi database. Với mỗi cửa sổ khác nhau (khác `PARTITION BY` hoặc `ORDER BY`), MySQL phải sắp xếp lại các hàng một lần; dùng chung một cửa sổ đặt tên giúp đọc câu dễ hơn, và các hàm cùng cửa sổ chỉ cần sắp một lần.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Giữ lại biến @ khi chuyển sang MySQL 8">
+Câu đánh số hay cộng dồn bằng `@biến := …` chạy được trên MySQL 8, chỉ kèm cảnh báo 1287, nhưng có thể cho kết quả sai mà không báo lỗi (cộng dồn sau `GROUP BY` ở trên). Viết lại bằng window function; tìm trong code các chỗ có `:=` bên trong `SELECT`.
+</Callout>
+
+<Callout type="warn" title="CTE đệ quy không có điều kiện dừng">
+Phần đệ quy phải có lúc không sinh ra hàng mới: bằng điều kiện `WHERE n < …`, hoặc vì dữ liệu hết (khách cuối cùng không giới thiệu ai). Dữ liệu có vòng (A giới thiệu B, B giới thiệu A) làm câu lặp mãi; MySQL cắt ở 1000 lần với `ERROR 3636`, SQLite thì không có giới hạn.
+</Callout>
+
+<Callout type="warn" title="Chép FILTER, GROUPS từ code PostgreSQL">
+`COUNT(*) FILTER (WHERE …)` và khung `GROUPS` báo lỗi trên MySQL. Đổi `FILTER` thành `COUNT(CASE WHEN … THEN 1 END)`, đổi `GROUPS` thành `ROWS` khi `ORDER BY` không có giá trị trùng (khi đó hai khung cho cùng kết quả).
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| CTE, CTE đệ quy | có | có | có (từ 8.0) |
+| Giới hạn đệ quy | không | không | `cte_max_recursion_depth` (mặc định 1000) |
+| `LAG`, `LEAD`, khung `ROWS`/`RANGE`, `WINDOW w AS` | có | có | có |
+| Khung `GROUPS`, `EXCLUDE` | có | có | không |
+| `FILTER (WHERE …)` | có | có | không, dùng `CASE` |
+| Tách năm-tháng | `STRFTIME('%Y-%m', d)` | `TO_CHAR(d, 'YYYY-MM')` | `DATE_FORMAT(d, '%Y-%m')` |
+| Biến người dùng `@x` | không có | không có | có, gán trong biểu thức đã lỗi thời |
+
+## Tóm tắt
+
+- MySQL 8 có `WITH` và `WITH RECURSIVE`, mọi window function của lộ trình cơ bản, thêm `LAG`/`LEAD`, khung `ROWS BETWEEN n PRECEDING AND CURRENT ROW` (đếm theo hàng, không theo lịch; khung mặc định khi có `ORDER BY` là `RANGE`, gom hàng ngang giá trị) và cửa sổ đặt tên `WINDOW w AS (…)`.
+- CTE đệ quy gồm phần gốc `UNION ALL` phần đệ quy nối với chính CTE; lặp trên các hàng mới cho tới khi không sinh thêm hàng. MySQL cắt ở `cte_max_recursion_depth` (1000) với `ERROR 3636`.
+- Biến `@x := …` trong `SELECT` là cách cũ của MySQL 5.7: lỗi thời (cảnh báo 1287) và có thể sai lặng lẽ (cộng dồn sau `GROUP BY` ra chính giá trị của hàng). Viết lại bằng `ROW_NUMBER`, `SUM(…) OVER`, `LAG`.
+- MySQL 8.4 chưa có `FILTER` (dùng `COUNT(CASE WHEN … THEN 1 END)`), khung `GROUPS`, `DISTINCT` trong window function, `MATERIALIZED`, câu ghi bên trong CTE, `DISTINCT ON`.
+- MySQL tự chọn gộp hay lưu tạm một CTE; CTE đệ quy luôn lưu tạm. Tách năm-tháng trên MySQL bằng `DATE_FORMAT(d, '%Y-%m')`.
+
+## Bài tập
+
+<Exercise hint="Dùng LAG như ví dụ đầu bài, và chia cửa sổ theo khách để đơn trước là đơn của chính khách đó.">
+Với các đơn của khách 2 và khách 6 (tính mọi trạng thái), lấy 4 cột theo thứ tự: mã khách, mã đơn, ngày đặt, ngày đặt của đơn **trước đó của chính khách này** (NULL nếu là đơn đầu tiên của khách). Sắp theo mã khách, rồi theo ngày đặt.
+
+```sql
+SELECT customer_id,
+       id,
+       ordered_on,
+       LAG(ordered_on) OVER (PARTITION BY customer_id ORDER BY ordered_on) AS don_truoc
+FROM orders
+WHERE customer_id IN (2, 6)
+ORDER BY customer_id, ordered_on;
+```
+</Exercise>
+
+<Exercise hint="Tính tiền mỗi đơn trong một CTE, rồi SUM(…) OVER với PARTITION BY khách, ORDER BY ngày đặt và khung ROWS BETWEEN 1 PRECEDING AND CURRENT ROW." starter={"-- Câu cũ trên MySQL 5.7 (không chạy trong ô thực hành): dùng biến @ để cộng tiền\n-- của đơn hiện tại với đơn liền trước của cùng khách.\n-- SELECT customer_id, id, tien,\n--        tien + IF(@kh = customer_id, @truoc, 0) AS hai_don,\n--        @truoc := tien, @kh := customer_id\n-- FROM (… tiền mỗi đơn …) AS t, (SELECT @kh := 0, @truoc := 0) AS khoi_tao\n-- ORDER BY customer_id, ordered_on;\n"}>
+Câu cũ trong ô làm bài dùng biến `@` để tính, cho mỗi đơn, tổng tiền của **đơn đó cộng đơn liền trước của cùng khách** (đơn đầu tiên của khách thì chỉ có chính nó). Viết lại bằng window function cho các đơn của khách 1 và khách 2 (tính mọi trạng thái, tiền từ giá lúc bán). Lấy 4 cột theo thứ tự: mã khách, mã đơn, tiền của đơn, tổng hai đơn; sắp theo mã khách rồi ngày đặt.
+
+```sql
+WITH tien AS (
+  SELECT o.customer_id,
+         o.id,
+         o.ordered_on,
+         SUM(oi.quantity * oi.unit_price) AS tien
+  FROM orders AS o
+  JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.customer_id IN (1, 2)
+  GROUP BY o.id, o.customer_id, o.ordered_on
+)
+SELECT customer_id,
+       id,
+       tien,
+       SUM(tien) OVER (PARTITION BY customer_id ORDER BY ordered_on ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS hai_don
+FROM tien
+ORDER BY customer_id, ordered_on;
+```
+</Exercise>
+
+<Exercise hint="Đi ngược lên: phần gốc là khách 9; phần đệ quy nối customers với CTE theo c.id = cte.referred_by.">
+Anh Thịnh (khách 9) được ai giới thiệu, và người đó được ai giới thiệu, cứ thế lên tới người đầu tiên? Viết CTE đệ quy đi **ngược lên** theo `referred_by`. Lấy 3 cột theo thứ tự: số bước tính từ anh Thịnh (anh Thịnh là 0), mã khách, tên; sắp theo số bước.
+
+```sql
+WITH RECURSIVE len AS (
+  SELECT id,
+         name,
+         referred_by,
+         0 AS buoc
+  FROM customers
+  WHERE id = 9
+  UNION ALL
+  SELECT c.id,
+         c.name,
+         c.referred_by,
+         l.buoc + 1
+  FROM customers AS c
+  JOIN len AS l
+    ON c.id = l.referred_by
+)
+SELECT buoc,
+       id,
+       name
+FROM len
+ORDER BY buoc;
+```
+</Exercise>
+
+<Exercise hint="Gom theo STRFTIME('%Y-%m', ordered_on), đếm đơn hủy bằng COUNT(CASE …). Window function chạy sau GROUP BY, nên có thể cộng dồn chính kết quả đếm (như ví dụ cộng dồn theo danh mục).">
+Một báo cáo PostgreSQL viết `COUNT(*) FILTER (WHERE status = 'đã hủy')`. Viết lại theo cách chạy được trên MySQL (và trong ô thực hành): với mỗi tháng đặt hàng, lấy 4 cột theo thứ tự: tháng (dạng `2025-03`), số đơn (mọi trạng thái), số đơn đã hủy, số đơn lũy kế từ tháng đầu tới tháng đó. Sắp theo tháng.
+
+```sql
+SELECT STRFTIME('%Y-%m', ordered_on) AS thang,
+       COUNT(*) AS so_don,
+       COUNT(CASE WHEN status = 'đã hủy' THEN 1 END) AS da_huy,
+       SUM(COUNT(*)) OVER (ORDER BY STRFTIME('%Y-%m', ordered_on)) AS luy_ke
+FROM orders
+GROUP BY STRFTIME('%Y-%m', ordered_on)
+ORDER BY thang;
+```
+</Exercise>
+
+Các báo cáo đã chạy đúng trên một kết nối. Bài tiếp theo chuyển sang chuyện nhiều kết nối cùng đọc ghi: transaction của InnoDB, mức cô lập mặc định `REPEATABLE READ`, và cách InnoDB chặn "hàng ma" bằng gap lock.

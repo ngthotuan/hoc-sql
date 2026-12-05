@@ -1,0 +1,467 @@
+---
+title: Kiểu dữ liệu trong MySQL
+description: "Chọn đúng kiểu cho từng cột trong MySQL: số nguyên đủ cỡ và UNSIGNED, DECIMAL cho tiền, VARCHAR và TEXT, DATETIME khác TIMESTAMP ở múi giờ và phạm vi, ENUM và BOOLEAN thực chất là gì."
+order: 3
+---
+
+Ở bài trước, `DESCRIBE customers` cho thấy file `shop.mysql.sql` dùng `int`, `varchar(100)`, `date`. Đó là những lựa chọn đơn giản, an toàn. Nhưng khi thiết kế bảng (table) mới cho cửa hàng, bạn sẽ gặp những câu hỏi cụ thể hơn: tồn kho chỉ vài trăm thì có cần 4 byte không, giá tiền dùng kiểu gì, thời điểm đặt hàng nên lưu bằng `DATETIME` hay `TIMESTAMP`?
+
+Bài cơ bản 26 đã cho thấy SQLite coi kiểu khai báo chỉ là gợi ý, còn MySQL thì kiểm tra thật. Bài này đi qua các kiểu dữ liệu (data type) chính của MySQL, những gì MySQL từ chối, và vài cái bẫy chỉ MySQL mới có. Ô thực hành (SQLite) dùng để khảo sát dữ liệu trước khi chọn kiểu; khung ví dụ cho thấy MySQL làm gì với từng kiểu.
+
+## Số nguyên: TINYINT tới BIGINT
+
+MySQL có năm kiểu số nguyên, khác nhau ở số byte và phạm vi:
+
+| Kiểu | Byte | Phạm vi có dấu | Phạm vi `UNSIGNED` |
+|---|---|---|---|
+| `TINYINT` | 1 | -128 tới 127 | 0 tới 255 |
+| `SMALLINT` | 2 | -32768 tới 32767 | 0 tới 65535 |
+| `MEDIUMINT` | 3 | khoảng ±8,4 triệu | 0 tới 16777215 |
+| `INT` | 4 | khoảng ±2,1 tỷ | 0 tới 4294967295 |
+| `BIGINT` | 8 | khoảng ±9,2 × 10¹⁸ | 0 tới khoảng 1,8 × 10¹⁹ |
+
+`UNSIGNED` (không dấu) bỏ phần số âm, đổi lấy phạm vi dương gấp đôi. Để chọn kiểu cho một cột (column), trước hết hãy xem dữ liệu đang có trải từ đâu tới đâu:
+
+<Playground>
+```sql
+SELECT MIN(stock) AS ton_it_nhat,
+       MAX(stock) AS ton_nhieu_nhat,
+       MAX(price) AS gia_cao_nhat
+FROM products;
+```
+</Playground>
+
+Tồn kho hiện nằm trong khoảng 0 tới 150, giá cao nhất là 450000 đồng. Nhìn con số thì `TINYINT UNSIGNED` (0 tới 255) chứa được tồn kho, và `MEDIUMINT UNSIGNED` (tới 16,7 triệu) chứa được giá. Nhưng phạm vi phải tính cho **tương lai**, không chỉ cho dữ liệu hôm nay. Thử một bảng kho dùng `TINYINT UNSIGNED`:
+
+<MySQL>
+```sql
+CREATE TABLE kho (
+  product_id INT PRIMARY KEY,
+  stock TINYINT UNSIGNED NOT NULL
+);
+INSERT INTO kho (product_id, stock) VALUES (1, 120);
+INSERT INTO kho (product_id, stock) VALUES (9, 300);
+INSERT INTO kho (product_id, stock) VALUES (5, -1);
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
+ERROR 1264 (22003): Out of range value for column 'stock' at row 1
+
+ERROR 1264 (22003): Out of range value for column 'stock' at row 1
+```
+</MySQL>
+
+Hàng (row) có tồn kho 120 được nhận. Nhập một lô 300 gói bánh thì MySQL từ chối, vì 300 vượt 255; số âm -1 cũng bị từ chối, vì cột không dấu. Đây là chế độ nghiêm ngặt (strict mode), bật sẵn từ MySQL 5.7: giá trị ngoài phạm vi là lỗi. Bản cũ hơn, hoặc server tắt chế độ này (bài 5), sẽ lặng lẽ cắt thành 255 hoặc 0, kèm một cảnh báo ít ai đọc.
+
+Bài học rút ra: `INT` là lựa chọn mặc định hợp lý cho số lượng, mã, tiền đồng (tới 2,1 tỷ). Dùng `BIGINT` cho những gì có thể vượt 2,1 tỷ: mã của bảng ghi nhật ký rất lớn, tổng tiền của cả năm. Kiểu nhỏ hơn chỉ đáng dùng khi bạn **chắc chắn** về giới hạn (tháng 1–12, số sao đánh giá 1–5) hoặc khi bảng có hàng trăm triệu hàng và từng byte đều đáng kể.
+
+<Callout type="note">
+Bạn sẽ gặp `INT(11)` trong các bài hướng dẫn và file sao lưu cũ. Số trong ngoặc **không** giới hạn số chữ số hay phạm vi, nó chỉ là "độ rộng hiển thị", và đã bị đánh dấu lỗi thời (deprecated) từ MySQL 8.0.17, sẽ bị bỏ ở bản sau: `CREATE TABLE so (a INT(11))` chạy được kèm cảnh báo `Integer display width is deprecated`. `INT(11)` và `INT` chứa cùng phạm vi.
+</Callout>
+
+## UNSIGNED và cái bẫy của phép trừ
+
+`UNSIGNED` có vẻ hợp với tồn kho: tồn kho không bao giờ âm. Nhưng nó có một hệ quả bất ngờ. Giả sử cửa hàng muốn biết tồn kho còn lại nếu bán thêm 150 cái. Trong ô thực hành:
+
+<Playground>
+```sql
+SELECT name,
+       stock,
+       stock - 150 AS sau_khi_ban
+FROM products
+WHERE stock >= 100;
+```
+</Playground>
+
+Kết quả (result set) có hai sản phẩm có tồn kho từ 100 trở lên: Cà phê phin nhôm (120) ra -30, nghĩa là thiếu 30 cái; Bánh đậu xanh Hải Dương (150) ra 0. Một con số âm ở đây là thông tin hữu ích. Cùng phép tính trên bảng `kho` vừa tạo, với cột `TINYINT UNSIGNED`:
+
+<MySQL>
+```sql
+SELECT product_id,
+       stock - 150 AS sau_khi_ban
+FROM kho;
+```
+
+```text
+ERROR 1690 (22003): BIGINT UNSIGNED value is out of range in '(`shop`.`kho`.`stock` - 150)'
+```
+</MySQL>
+
+MySQL báo lỗi ngay trong một câu `SELECT`. Quy tắc của MySQL: phép trừ giữa hai số nguyên mà một bên là `UNSIGNED` thì kết quả cũng là số không dấu (tính bằng `BIGINT UNSIGNED`), nên kết quả âm không biểu diễn được. Câu `UPDATE kho SET stock = stock - 150` cũng hỏng vì cùng lý do. Muốn có số âm, đổi giá trị sang kiểu có dấu (`SIGNED`) trước khi trừ:
+
+<MySQL>
+```sql
+SELECT product_id,
+       CAST(stock AS SIGNED) - 150 AS sau_khi_ban
+FROM kho;
+```
+
+```text
++------------+-------------+
+| product_id | sau_khi_ban |
++------------+-------------+
+|          1 |         -30 |
++------------+-------------+
+1 row in set
+```
+</MySQL>
+
+Sản phẩm 1 (tồn 120) giờ ra -30, giống ô thực hành.
+
+Vì cái bẫy này, nhiều người chọn `INT` có dấu kèm `CHECK (stock >= 0)` (bài cơ bản 27) thay cho `UNSIGNED`: vẫn chặn được số âm khi ghi, mà phép trừ trong câu truy vấn (query) không bất ngờ. File `shop.mysql.sql` làm đúng như vậy. `UNSIGNED` hợp nhất với cột mã tự tăng, nơi không ai trừ.
+
+## DECIMAL cho tiền
+
+Bài cơ bản 10 và 26 đã cho thấy số thực có sai số (129600.00000000001, 87.80000000000001). Ví dụ gọn nhất là `0.1 + 0.1 + 0.1`:
+
+<Playground>
+```sql
+SELECT 0.1 + 0.1 + 0.1 AS tong,
+       0.1 + 0.1 + 0.1 = 0.3 AS bang_0_3;
+```
+</Playground>
+
+Ô thực hành cho `tong` là 0.30000000000000004 và `bang_0_3` là 0 (sai). Số thực lưu ở hệ nhị phân, mà 0.1 không biểu diễn chính xác được ở hệ nhị phân. MySQL có hai kiểu số thực, `FLOAT` (4 byte) và `DOUBLE` (8 byte), và một kiểu số thập phân chính xác, `DECIMAL(p, s)`: tổng cộng `p` chữ số, trong đó `s` chữ số sau dấu thập phân.
+
+<MySQL>
+```sql
+CREATE TABLE gia (
+  a FLOAT,
+  b DOUBLE,
+  c DECIMAL(10, 2)
+);
+INSERT INTO gia VALUES (0.1, 0.1, 0.1);
+SELECT a + a + a AS tong_float,
+       b + b + b AS tong_double,
+       c + c + c AS tong_decimal
+FROM gia;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
++---------------------+---------------------+--------------+
+| tong_float          | tong_double         | tong_decimal |
++---------------------+---------------------+--------------+
+| 0.30000000447034836 | 0.30000000000000004 |         0.30 |
++---------------------+---------------------+--------------+
+1 row in set
+```
+</MySQL>
+
+`DOUBLE` sai số giống SQLite; `FLOAT` còn sai nhiều hơn vì chỉ có 4 byte; `DECIMAL` cho đúng 0.30. Vì vậy tiền trong MySQL dùng `DECIMAL`, hoặc số nguyên theo đơn vị nhỏ nhất như cửa hàng đang làm với tiền đồng.
+
+`DECIMAL(10, 2)` chứa tối đa 8 chữ số trước dấu chấm và 2 chữ số sau. Ghi `12345678.999` thì MySQL làm tròn thành `12345679.00` kèm một ghi chú `Data truncated for column 'c'`; ghi `123456789` (9 chữ số phần nguyên) thì báo lỗi `Out of range value`. Chọn `p` đủ lớn cho số tiền lớn nhất có thể gặp, ví dụ `DECIMAL(15, 2)`.
+
+## Chữ: VARCHAR và TEXT
+
+`VARCHAR(n)` chứa tối đa `n` **ký tự** (không phải byte). Trước khi chọn `n`, hãy đo độ dài dữ liệu có thật. Trong ô thực hành, `LENGTH` đếm ký tự:
+
+<Playground>
+```sql
+SELECT MAX(LENGTH(name)) AS ten_dai_nhat,
+       MAX(LENGTH(email)) AS email_dai_nhat,
+       MAX(LENGTH(city)) AS thanh_pho_dai_nhat
+FROM customers;
+```
+</Playground>
+
+Tên khách dài nhất 16 ký tự, email dài nhất 24, thành phố dài nhất 9 (Hải Phòng). File `shop.mysql.sql` chọn `VARCHAR(100)` cho tên và email, `VARCHAR(50)` cho thành phố: dư nhiều so với dữ liệu hiện tại, vì một tên khách 30 ký tự là chuyện bình thường. Giới hạn quá sát sẽ làm hỏng câu `INSERT` sau này:
+
+<MySQL>
+```sql
+CREATE TABLE ten (name VARCHAR(10));
+INSERT INTO ten VALUES ('Trà sen Tây Hồ');
+INSERT INTO ten VALUES ('Trà ô long');
+SELECT name,
+       CHAR_LENGTH(name) AS so_ky_tu,
+       LENGTH(name) AS so_byte
+FROM ten;
+```
+
+```text
+Query OK, 0 rows affected
+
+ERROR 1406 (22001): Data too long for column 'name' at row 1
+
+Query OK, 1 row affected
+
++------------+----------+---------+
+| name       | so_ky_tu | so_byte |
++------------+----------+---------+
+| Trà ô long |       10 |      12 |
++------------+----------+---------+
+1 row in set
+```
+</MySQL>
+
+"Trà sen Tây Hồ" có 14 ký tự nên bị từ chối với lỗi `Data too long`. "Trà ô long" có đúng 10 ký tự nên được nhận, dù chiếm 12 byte: chữ `à` và `ô` mỗi chữ 2 byte trong UTF-8. Đây cũng là cái bẫy mà bài cơ bản 10 đã hẹn: trên MySQL, `LENGTH` đếm **byte**, còn `CHAR_LENGTH` mới đếm ký tự. Với tiếng Việt, luôn dùng `CHAR_LENGTH` khi muốn đếm chữ.
+
+Khi chữ có thể rất dài (mô tả sản phẩm, nội dung bài viết), dùng họ `TEXT`: `TEXT` tối đa 64 KB, `MEDIUMTEXT` 16 MB, `LONGTEXT` 4 GB. `VARCHAR` cũng chứa được nhiều nghìn ký tự, nhưng tổng kích thước mọi cột `VARCHAR` trong một hàng không được vượt 65535 byte, và một ký tự `utf8mb4` có thể chiếm tới 4 byte. Quy tắc dễ nhớ: dữ liệu ngắn, có giới hạn rõ (tên, email, mã) dùng `VARCHAR(n)`; văn bản dài, không đoán trước độ dài thì dùng `TEXT`.
+
+## Ngày giờ: DATETIME và TIMESTAMP
+
+`DATE` lưu ngày (`2025-11-16`), như cột `ordered_on`. Khi cần cả giờ, MySQL có hai kiểu trông giống hệt nhau, `DATETIME` và `TIMESTAMP`, nhưng khác nhau ở cách lưu:
+
+- `DATETIME` lưu đúng con số bạn ghi vào, như một tờ lịch. Phạm vi từ năm 1000 tới năm 9999. Nó không biết gì về múi giờ.
+- `TIMESTAMP` lưu một **thời điểm**: khi ghi, MySQL đổi giờ theo múi giờ của phiên (session) về giờ UTC; khi đọc, đổi ngược lại theo múi giờ của phiên lúc đọc. Phạm vi chỉ từ 1970-01-01 00:00:01 tới 2038-01-19 03:14:07 UTC.
+
+Ví dụ dưới ghi cùng một giờ vào hai cột khi phiên đang ở giờ Việt Nam (`+07:00`), rồi đọc lại khi phiên chuyển sang giờ UTC (`+00:00`):
+
+<MySQL>
+```sql
+CREATE TABLE moc (
+  ghi_chu VARCHAR(20),
+  dt DATETIME,
+  ts TIMESTAMP
+);
+SET time_zone = '+07:00';
+INSERT INTO moc VALUES ('đặt lúc 9h sáng', '2025-11-16 09:00:00', '2025-11-16 09:00:00');
+SET time_zone = '+00:00';
+SELECT ghi_chu,
+       dt,
+       ts
+FROM moc;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
+Query OK, 0 rows affected
+
++-----------------+---------------------+---------------------+
+| ghi_chu         | dt                  | ts                  |
++-----------------+---------------------+---------------------+
+| đặt lúc 9h sáng | 2025-11-16 09:00:00 | 2025-11-16 02:00:00 |
++-----------------+---------------------+---------------------+
+1 row in set
+```
+</MySQL>
+
+`SET time_zone = '+07:00'` đổi múi giờ của phiên hiện tại (mặc định là múi giờ của máy chủ); nó dùng `SET` theo cách khác `UPDATE … SET`: đặt giá trị cho một biến của phiên. Cột `dt` vẫn là 9 giờ, vì `DATETIME` không đổi gì. Cột `ts` thành 2 giờ: 9 giờ sáng giờ Việt Nam đúng là 2 giờ sáng giờ UTC, cùng một khoảnh khắc. Nếu đọc lại với `+07:00`, `ts` lại hiện 09:00:00. `TIMESTAMP` hợp với "thời điểm một việc xảy ra" khi người dùng ở nhiều múi giờ; `DATETIME` hợp với giờ hẹn theo lịch địa phương, hạn bảo hành có giờ. Ngày sinh không có giờ nên dùng `DATE` (và ngày sinh trước 1970 cũng không vào được `TIMESTAMP`).
+
+Giới hạn năm 2038 của `TIMESTAMP` đến từ cách lưu: số giây tính từ 1970-01-01 00:00:00 UTC, trong một số nguyên 4 byte có dấu. Ô thực hành tính được số giây đó bằng `STRFTIME('%s', …)` (bài cơ bản 10):
+
+<Playground>
+```sql
+SELECT STRFTIME('%s', '2038-01-19 03:14:07') AS so_giay;
+```
+</Playground>
+
+Kết quả là 2147483647, đúng bằng số lớn nhất của `INT` có dấu (khoảng 2,1 tỷ trong bảng ở đầu bài). Một giây sau đó, `TIMESTAMP` không còn chỗ để đếm. Ghi `'2040-01-01 00:00:00'` vào cột `ts` thì MySQL báo `ERROR 1292 (22007): Incorrect datetime value`, còn cột `dt` nhận bình thường. Với hạn bảo hành, ngày hết hạn hợp đồng, hãy dùng `DATETIME` hoặc `DATE`.
+
+MySQL cũng kiểm tra ngày có thật: ghi `'2025-02-30 10:00:00'` vào cột `DATETIME` báo cùng lỗi `Incorrect datetime value`, khác với SQLite nhận mọi chuỗi (bài cơ bản 26).
+
+## ENUM và BOOLEAN
+
+`ENUM` là kiểu liệt kê (enum): cột chỉ nhận một trong các giá trị cho trước. Trạng thái đơn hàng là ví dụ điển hình:
+
+<MySQL>
+```sql
+CREATE TABLE don (
+  id INT PRIMARY KEY,
+  status ENUM('chờ xác nhận', 'đang giao', 'đã giao', 'đã hủy') NOT NULL
+);
+INSERT INTO don VALUES (1, 'đã giao'), (2, 'chờ xác nhận'), (3, 'đã hủy'), (4, 'đang giao');
+INSERT INTO don VALUES (5, 'đã gửi');
+SELECT id,
+       status,
+       status + 0 AS thu_tu
+FROM don
+ORDER BY status;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 4 rows affected
+Records: 4  Duplicates: 0  Warnings: 0
+
+ERROR 1265 (01000): Data truncated for column 'status' at row 1
+
++----+--------------+--------+
+| id | status       | thu_tu |
++----+--------------+--------+
+|  2 | chờ xác nhận |      1 |
+|  4 | đang giao    |      2 |
+|  1 | đã giao      |      3 |
+|  3 | đã hủy       |      4 |
++----+--------------+--------+
+4 rows in set
+```
+</MySQL>
+
+Câu thêm bốn hàng thành công; dòng `Records: 4  Duplicates: 0  Warnings: 0` là cách client tóm tắt một câu `INSERT` nhiều hàng. Giá trị `'đã gửi'` không có trong danh sách nên bị từ chối (thông báo `Data truncated` hơi khó hiểu, nhưng nghĩa là "giá trị không hợp lệ").
+
+Bên trong, MySQL lưu `ENUM` bằng **số thứ tự** của giá trị trong danh sách, bắt đầu từ 1, chỉ tốn 1 byte. `status + 0` lộ ra con số đó. Vì vậy `ORDER BY status` sắp theo thứ tự trong danh sách (chờ xác nhận, đang giao, đã giao, đã hủy), **không** theo chữ cái. Ở đây đó là điều ta muốn (thứ tự xử lý đơn), nhưng sẽ là bất ngờ nếu bạn quên. Muốn sắp theo chữ thì viết `ORDER BY CAST(status AS CHAR)`. Thêm một trạng thái mới về sau cần `ALTER TABLE` đổi danh sách; vì vậy nhiều đội chọn `VARCHAR` kèm `CHECK`, hoặc một bảng trạng thái riêng có khóa ngoại (foreign key).
+
+MySQL không có kiểu đúng/sai thật. `BOOLEAN` chỉ là tên gọi khác của `TINYINT(1)`:
+
+<MySQL>
+```sql
+CREATE TABLE co (con_hang BOOLEAN);
+INSERT INTO co VALUES (TRUE), (FALSE), (5);
+SELECT con_hang,
+       con_hang = TRUE AS bang_true,
+       con_hang IS TRUE AS la_true
+FROM co;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 3 rows affected
+Records: 3  Duplicates: 0  Warnings: 0
+
++----------+-----------+---------+
+| con_hang | bang_true | la_true |
++----------+-----------+---------+
+|        1 |         1 |       1 |
+|        0 |         0 |       0 |
+|        5 |         0 |       1 |
++----------+-----------+---------+
+3 rows in set
+```
+</MySQL>
+
+`TRUE` được lưu thành 1, `FALSE` thành 0, và cột nhận luôn cả số 5. Với hàng có giá trị 5, `con_hang = TRUE` là sai (vì `TRUE` chỉ là số 1, và 5 khác 1), còn `con_hang IS TRUE` là đúng (mọi số khác 0 đều được coi là đúng). Chạy `SHOW CREATE TABLE co` sẽ thấy cột được ghi là `tinyint(1)`. SQLite cũng làm tương tự:
+
+<Playground>
+```sql
+SELECT name,
+       stock > 0 AS con_hang,
+       TYPEOF(stock > 0) AS kieu
+FROM products
+WHERE category = 'Bánh';
+```
+</Playground>
+
+Bánh pía sầu riêng (hết hàng) có `con_hang` là 0, Bánh đậu xanh Hải Dương là 1, và `TYPEOF` cho biết kết quả là `integer`. Cả SQLite lẫn MySQL đều biểu diễn đúng/sai bằng số 1/0; PostgreSQL thì có kiểu `BOOLEAN` thật, hiện `true`/`false`.
+
+## Bên trong database: kích thước một hàng
+
+MySQL lưu dữ liệu InnoDB theo từng **trang** (page) 16 KB (bài 7 sẽ nói kỹ). Hàng càng nhỏ, một trang chứa càng nhiều hàng, và một lần đọc đĩa mang về càng nhiều dữ liệu có ích. Một số kích thước cần nhớ:
+
+- Số nguyên: 1, 2, 3, 4, 8 byte như bảng đầu bài. `DECIMAL` gói mỗi 9 chữ số vào 4 byte.
+- `DATE` 3 byte, `DATETIME` 5 byte, `TIMESTAMP` 4 byte (cộng thêm vài byte nếu lưu phần lẻ của giây, ví dụ `DATETIME(3)` cho mili giây).
+- `VARCHAR` lưu 1–2 byte độ dài cộng đúng số byte của chữ thật, không phải `n` × 4. `VARCHAR(100)` chứa "Huế" chỉ tốn vài byte. Vì vậy chọn `n` rộng rãi không làm tốn đĩa. Nhưng giới hạn 65535 byte của một hàng tính theo `n` khai báo (`n` × 4 với `utf8mb4`), nên `n` quá lớn vẫn có thể khiến câu `CREATE TABLE` bị từ chối; `n` nên phản ánh giới hạn thật để chặn dữ liệu rác.
+- `ENUM` 1 byte (tới 255 giá trị), `BOOLEAN` 1 byte.
+
+Kích thước càng đáng kể với cột nằm trong index (chỉ mục) và khóa chính (primary key), vì giá trị của chúng được chép vào nhiều chỗ. Bài 7 và 8 sẽ giải thích vì sao.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Phép trừ trên cột UNSIGNED báo lỗi">
+`stock - 150` trên cột `UNSIGNED` báo `BIGINT UNSIGNED value is out of range` khi kết quả âm, kể cả trong `SELECT` hay `WHERE stock - 150 < 0`. Sửa bằng `CAST(stock AS SIGNED) - 150`, hoặc viết lại điều kiện (condition) thành `stock < 150`. Khi thiết kế bảng, cân nhắc `INT` kèm `CHECK (… >= 0)` thay cho `UNSIGNED`.
+</Callout>
+
+<Callout type="warn" title="TIMESTAMP đổi giờ theo phiên và dừng ở năm 2038">
+Hai ứng dụng kết nối với hai múi giờ khác nhau sẽ thấy cùng một giá trị `TIMESTAMP` khác nhau; đó là chủ ý, nhưng gây nhầm nếu bạn tưởng nó là giờ cố định. Và `TIMESTAMP` không chứa được ngày sau 2038-01-19. Cho giờ theo lịch hay ngày xa trong tương lai, dùng `DATETIME`.
+</Callout>
+
+<Callout type="warn" title="Lọc cột BOOLEAN bằng = TRUE">
+Cột `BOOLEAN` là `TINYINT(1)` nên nhận cả 2, 5, -1. `WHERE con_hang = TRUE` chỉ khớp giá trị 1 và bỏ sót những giá trị khác 0 khác. Viết `WHERE con_hang` (hoặc `con_hang <> 0`), và chặn giá trị lạ bằng `CHECK (con_hang IN (0, 1))`.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Kiểu khai báo | gợi ý, nhận mọi giá trị | luật | luật (chế độ nghiêm ngặt mặc định) |
+| Số nguyên | một kiểu `INTEGER` tới 8 byte | `SMALLINT`, `INTEGER`, `BIGINT` | `TINYINT` … `BIGINT`, có `UNSIGNED` |
+| Tiền | số nguyên (đơn vị nhỏ nhất) | `NUMERIC(p, s)` | `DECIMAL(p, s)` |
+| Đếm ký tự | `LENGTH` | `LENGTH` | `CHAR_LENGTH` (`LENGTH` đếm byte) |
+| Ngày giờ có múi giờ | không có, lưu chữ | `TIMESTAMPTZ` | `TIMESTAMP` (lưu UTC, tới năm 2038) |
+| Đúng/sai | số 1/0 | `BOOLEAN` thật | `TINYINT(1)` |
+| Danh sách giá trị cố định | `CHECK (… IN (…))` | kiểu `ENUM` riêng (`CREATE TYPE`) | `ENUM(…)` ngay trên cột |
+
+## Tóm tắt
+
+- Số nguyên có `TINYINT` (1 byte), `SMALLINT`, `MEDIUMINT`, `INT` (4 byte, khoảng ±2,1 tỷ), `BIGINT` (8 byte); `UNSIGNED` bỏ số âm, gấp đôi phạm vi dương. Chọn theo phạm vi tương lai; giá trị ngoài phạm vi bị từ chối. `INT(11)` chỉ là độ rộng hiển thị, đã lỗi thời.
+- Phép trừ có toán hạng `UNSIGNED` ra số không dấu, kết quả âm thì lỗi `BIGINT UNSIGNED value is out of range`; dùng `CAST(… AS SIGNED)` hoặc thiết kế `INT` + `CHECK`.
+- Tiền dùng `DECIMAL(p, s)` (chính xác) hoặc số nguyên đơn vị nhỏ nhất, không dùng `FLOAT`/`DOUBLE`.
+- `VARCHAR(n)` giới hạn `n` ký tự, quá dài thì lỗi `Data too long`; `CHAR_LENGTH` đếm ký tự, `LENGTH` đếm byte. Văn bản dài dùng `TEXT`.
+- `DATETIME` lưu nguyên giờ ghi vào (năm 1000–9999); `TIMESTAMP` lưu thời điểm theo UTC, đổi theo `time_zone` của phiên, chỉ tới 2038-01-19.
+- `ENUM` lưu số thứ tự trong danh sách (sắp theo thứ tự đó, từ chối giá trị lạ); `BOOLEAN` là `TINYINT(1)`, nhận mọi số, nên lọc bằng `WHERE cot` thay cho `= TRUE`.
+
+## Bài tập
+
+<Exercise hint="Dùng MIN và MAX (hàm tổng hợp, aggregate function) trên hai cột của order_items: bốn biểu thức trong một hàng.">
+Bạn chuẩn bị chọn kiểu cho hai cột `quantity` và `unit_price` của bảng `order_items` trên MySQL. Khảo sát phạm vi dữ liệu hiện có: lấy 4 cột theo thứ tự, trong một hàng: số lượng nhỏ nhất, số lượng lớn nhất, đơn giá nhỏ nhất, đơn giá lớn nhất.
+
+```sql
+SELECT MIN(quantity) AS sl_nho_nhat,
+       MAX(quantity) AS sl_lon_nhat,
+       MIN(unit_price) AS gia_nho_nhat,
+       MAX(unit_price) AS gia_lon_nhat
+FROM order_items;
+```
+</Exercise>
+
+<details>
+<summary>Với kết quả trên, nên chọn kiểu gì cho hai cột?</summary>
+
+Số lượng từ 1 tới 6 thì `TINYINT UNSIGNED` (tới 255) chứa được, nhưng một đơn sỉ 300 gói sẽ hỏng; `SMALLINT` hoặc `INT` kèm `CHECK (quantity > 0)` an toàn hơn. Đơn giá từ 45000 tới 450000 đồng vượt `SMALLINT` (tới 32767); `MEDIUMINT UNSIGNED` (tới 16,7 triệu) chứa được giá hiện tại, nhưng một máy pha cà phê 20 triệu đồng bán sau này sẽ vượt, nên `INT` là lựa chọn hợp lý.
+</details>
+
+<Exercise hint="Trong ô thực hành, LENGTH đếm ký tự. 'Dài hơn 20 ký tự' nghĩa là từ 21 ký tự trở lên." starter={"SELECT id,\n       name,\n       LENGTH(name) AS so_ky_tu\nFROM products\nWHERE LENGTH(name) >= 20;"}>
+Cửa hàng định đổi cột tên sản phẩm sang `VARCHAR(20)`. Câu dưới đây được viết để tìm những sản phẩm sẽ bị từ chối vì tên **dài hơn** 20 ký tự, nhưng nó liệt kê thừa. Sửa điều kiện; giữ 3 cột: mã, tên, số ký tự.
+
+```sql
+SELECT id,
+       name,
+       LENGTH(name) AS so_ky_tu
+FROM products
+WHERE LENGTH(name) > 20;
+```
+</Exercise>
+
+<Exercise hint="Tồn kho trừ 50 cho số còn lại; CASE so sánh tồn kho với 50 để ghi nhãn.">
+Đợt khuyến mãi dự kiến bán thêm 50 cái mỗi sản phẩm thuộc danh mục Dụng cụ. Nếu cột tồn kho trên MySQL là `UNSIGNED`, phép trừ cho sản phẩm không đủ hàng sẽ báo lỗi, nên cửa hàng kiểm trước trên ô thực hành. Lấy 4 cột theo thứ tự: tên, tồn kho, tồn kho còn lại sau khi bán 50 cái (có thể âm), và nhãn `'thiếu hàng'` nếu tồn kho dưới 50, ngược lại `'đủ hàng'`. Sắp theo tồn kho còn lại tăng dần.
+
+```sql
+SELECT name,
+       stock,
+       stock - 50 AS con_lai,
+       CASE
+         WHEN stock < 50 THEN 'thiếu hàng'
+         ELSE 'đủ hàng'
+       END AS nhan
+FROM products
+WHERE category = 'Dụng cụ'
+ORDER BY con_lai;
+```
+</Exercise>
+
+<Exercise hint="CASE trả về 1, 2, 3, 4 theo thứ tự trong danh sách ENUM. Nối orders với customers để lọc thành phố; ngày đặt lọc bằng >=.">
+Trên MySQL, cột `status` kiểu `ENUM('chờ xác nhận', 'đang giao', 'đã giao', 'đã hủy')` có `status + 0` là số thứ tự trong danh sách. Mô phỏng con số đó trong ô thực hành cho các đơn đặt từ ngày 2025-09-01 của khách ở Hà Nội hoặc TP.HCM. Lấy 3 cột theo thứ tự: mã đơn, trạng thái, số thứ tự của trạng thái (1 tới 4 như danh sách trên). Sắp theo số thứ tự tăng dần, rồi theo mã đơn.
+
+```sql
+SELECT o.id,
+       o.status,
+       CASE o.status
+         WHEN 'chờ xác nhận' THEN 1
+         WHEN 'đang giao' THEN 2
+         WHEN 'đã giao' THEN 3
+         WHEN 'đã hủy' THEN 4
+       END AS thu_tu
+FROM orders AS o
+JOIN customers AS c
+  ON c.id = o.customer_id
+WHERE c.city IN ('Hà Nội', 'TP.HCM')
+  AND o.ordered_on >= '2025-09-01'
+ORDER BY thu_tu, o.id;
+```
+</Exercise>
+
+Bạn đã thấy `VARCHAR(10)` chứa "Trà ô long" trong 12 byte, và tên chị Hà biến thành ký tự lạ khi nạp sai bảng mã ở bài 2. Bài tiếp theo giải thích tận gốc: bảng mã `utf8mb4` khác `utf8` thế nào, và collation quyết định việc so sánh, sắp xếp chữ tiếng Việt ra sao.

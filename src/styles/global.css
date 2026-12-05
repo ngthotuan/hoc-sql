@@ -277,6 +277,37 @@ code, kbd, pre { font-family: var(--font-code); }
 }
 
 /* =========================================================================
+   VÍ DỤ MYSQL: <MySQL> (câu lệnh + kết quả mẫu, không chạy trên trang)
+   ========================================================================= */
+.mysql-ex {
+  margin: var(--space-5) 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  overflow: hidden;
+}
+.mysql-ex-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  padding: var(--space-2) 1.1rem;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--step--1);
+  color: var(--ink-soft);
+}
+.mysql-ex-head strong { color: var(--ink); font-weight: 600; }
+.prose .mysql-ex pre.astro-code { margin: 0; border: 0; border-radius: 0; }
+/* Kết quả mẫu: nền chìm như vùng kết quả của playground */
+.prose .mysql-ex pre.astro-code + pre.astro-code {
+  --astro-code-background: var(--surface-sunken);
+  background: var(--surface-sunken);
+  border-top: 1px solid var(--rule);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+/* =========================================================================
    CALLOUT: <Callout type="try|note|warn">
    ========================================================================= */
 .callout {

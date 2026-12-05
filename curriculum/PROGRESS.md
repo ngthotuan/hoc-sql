@@ -2,7 +2,7 @@
 
 > File này do `npm run validate` tự sinh từ `syllabus.json`. Đừng sửa tay.
 
-**Bài cần làm tiếp theo:** `mysql/01-gioi-thieu` (Làm quen MySQL), trạng thái: Bản nháp cũ, cần viết lại
+**Bài cần làm tiếp theo:** `mysql/11-transaction-isolation` (Transaction và mức cô lập trong InnoDB), trạng thái: Chưa viết
 
 ## SQL từ con số 0: 33/33 bài xong
 
@@ -72,20 +72,20 @@
 | 24 | Thiết kế nâng cao | Phân vùng bảng | Xong |
 | 25 | Tổng kết | Dự án: hệ thống đơn hàng trên PostgreSQL | Xong |
 
-## MySQL chuyên sâu: 0/17 bài xong
+## MySQL chuyên sâu: 10/17 bài xong
 
 | # | Module | Bài | Trạng thái |
 |---|---|---|---|
-| 1 | Nền tảng | Làm quen MySQL | Bản nháp cũ, cần viết lại |
-| 2 | Nền tảng | Cài đặt và kết nối | Chưa viết |
-| 3 | Nền tảng | Kiểu dữ liệu trong MySQL | Chưa viết |
-| 4 | Nền tảng | Bảng mã và collation | Chưa viết |
-| 5 | Khác biệt với SQL chuẩn | Những điểm MySQL khác SQL chuẩn | Chưa viết |
-| 6 | Khác biệt với SQL chuẩn | AUTO_INCREMENT và UPSERT | Chưa viết |
-| 7 | Bên trong InnoDB | InnoDB và clustered index | Chưa viết |
-| 8 | Bên trong InnoDB | Index và EXPLAIN trong MySQL | Chưa viết |
-| 9 | Tính năng MySQL 8 | Kiểu JSON trong MySQL | Chưa viết |
-| 10 | Tính năng MySQL 8 | CTE và window function trong MySQL 8 | Chưa viết |
+| 1 | Nền tảng | Làm quen MySQL | Xong |
+| 2 | Nền tảng | Cài đặt và kết nối | Xong |
+| 3 | Nền tảng | Kiểu dữ liệu trong MySQL | Xong |
+| 4 | Nền tảng | Bảng mã và collation | Xong |
+| 5 | Khác biệt với SQL chuẩn | Những điểm MySQL khác SQL chuẩn | Xong |
+| 6 | Khác biệt với SQL chuẩn | AUTO_INCREMENT và UPSERT | Xong |
+| 7 | Bên trong InnoDB | InnoDB và clustered index | Xong |
+| 8 | Bên trong InnoDB | Index và EXPLAIN trong MySQL | Xong |
+| 9 | Tính năng MySQL 8 | Kiểu JSON trong MySQL | Xong |
+| 10 | Tính năng MySQL 8 | CTE và window function trong MySQL 8 | Xong |
 | 11 | Đồng thời | Transaction và mức cô lập trong InnoDB | Chưa viết |
 | 12 | Đồng thời | Khóa và deadlock trong InnoDB | Chưa viết |
 | 13 | Đối tượng trong database | Stored procedure và function | Chưa viết |

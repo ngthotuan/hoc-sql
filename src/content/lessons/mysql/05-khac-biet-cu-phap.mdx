@@ -1,0 +1,417 @@
+---
+title: Những điểm MySQL khác SQL chuẩn
+description: "Biết những chỗ cú pháp MySQL khác SQL chuẩn và SQLite: nháy kép và backtick, sql_mode, IFNULL, IF, CONCAT với NULL, LIMIT offset, số lượng, lỗi ONLY_FULL_GROUP_BY, và cách đưa NULL xuống cuối khi sắp xếp."
+order: 5
+---
+
+Cửa hàng có sẵn một bộ câu truy vấn (query) báo cáo viết trên SQLite. Chuyển sang MySQL, phần lớn chạy ngay, như bài 1 đã thấy. Nhưng có những câu báo lỗi, có những câu chạy mà ra kết quả khác, và có những câu viết theo thói quen MySQL mà mang sang database khác thì hỏng.
+
+Bài này gom những điểm khác biệt hay gặp nhất: cách MySQL hiểu dấu nháy, thiết lập `sql_mode` quyết định MySQL dễ dãi hay nghiêm ngặt, các hàm `IFNULL`, `IF`, `CONCAT`, cú pháp `LIMIT`, lỗi GROUP BY quen thuộc, và cách sắp NULL xuống cuối khi MySQL không có `NULLS LAST`.
+
+## Nháy kép, backtick và tên
+
+Trong SQL chuẩn, nháy đơn bao **chuỗi**, nháy kép bao **tên** của bảng (table) hay cột (column). PostgreSQL theo đúng chuẩn. SQLite thì dễ dãi: nháy kép không trùng tên cột nào thì được coi là chuỗi (bài cơ bản 4). MySQL đi xa hơn: mặc định, nháy kép **luôn** là chuỗi, giống nháy đơn.
+
+<MySQL>
+```sql
+SELECT name
+FROM customers
+WHERE city = "Huế";
+```
+
+```text
++--------------+
+| name         |
++--------------+
+| Bùi Anh Tuấn |
++--------------+
+1 row in set
+```
+</MySQL>
+
+Câu này chạy được trên MySQL (và trên SQLite), nhưng PostgreSQL báo lỗi vì tìm một cột tên `Huế`. Để câu SQL chạy được ở mọi nơi, luôn viết chuỗi bằng nháy đơn.
+
+Vậy MySQL bao tên bằng gì? Bằng dấu **backtick** `` ` `` (dấu huyền trên bàn phím). Bạn sẽ thấy nó khắp nơi trong file sao lưu và câu lệnh do công cụ sinh ra. SQLite cũng hiểu backtick, vì lý do tương thích với MySQL:
+
+<Playground>
+```sql
+SELECT `name`, `city`
+FROM `customers`
+WHERE `id` = 7;
+```
+</Playground>
+
+Ô thực hành trả về Bùi Anh Tuấn ở Huế: backtick quanh tên không thay đổi gì. Khi nào thì **cần** backtick? Khi tên trùng một từ khóa (keyword) của MySQL. Ví dụ `RANK` trở thành từ khóa từ MySQL 8.0 (window function):
+
+<MySQL>
+```sql
+CREATE TABLE xep_hang (id INT PRIMARY KEY, rank INT);
+CREATE TABLE xep_hang (id INT PRIMARY KEY, `rank` INT);
+```
+
+```text
+ERROR 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'rank INT)' at line 1
+
+Query OK, 0 rows affected
+```
+</MySQL>
+
+Câu đầu báo lỗi cú pháp, câu thứ hai (có backtick) chạy được. Nhiều hệ thống nâng cấp từ MySQL 5.7 lên 8.0 đã gặp đúng lỗi này với cột tên `rank`. Cách bền nhất là **đặt tên không trùng từ khóa** (`xep_hang`, `thu_hang`), để không bao giờ cần dấu bao.
+
+Một chỗ khác về tên mà bài 1 đã nhắc: trên Linux, MySQL phân biệt hoa thường ở **tên bảng** (`Customers` khác `customers`), vì mỗi bảng là một file và hệ thống file của Linux phân biệt hoa thường. Tên cột thì không. Viết tên bằng chữ thường như khóa học vẫn làm là đủ an toàn.
+
+## sql_mode: MySQL dễ dãi hay nghiêm ngặt
+
+Nhiều hành vi của MySQL do biến `sql_mode` quyết định. Giá trị mặc định của MySQL 8.4:
+
+<MySQL>
+```sql
+SELECT @@sql_mode;
+```
+
+```text
++-----------------------------------------------------------------------------------------------------------------------+
+| @@sql_mode                                                                                                            |
++-----------------------------------------------------------------------------------------------------------------------+
+| ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION |
++-----------------------------------------------------------------------------------------------------------------------+
+1 row in set
+```
+</MySQL>
+
+`@@` đọc giá trị của một biến hệ thống (system variable). Mỗi mục trong danh sách bật một luật: `STRICT_TRANS_TABLES` là chế độ nghiêm ngặt (strict mode; giá trị sai kiểu, quá dài, ngoài phạm vi là lỗi, như bài 3), `NO_ZERO_DATE` cấm ngày `0000-00-00`, `ONLY_FULL_GROUP_BY` là luật GROUP BY ở phần sau. Thử tắt hết bằng `SET SESSION sql_mode = ''` (chỉ áp cho phiên (session) làm việc hiện tại):
+
+<MySQL>
+```sql
+SET SESSION sql_mode = '';
+CREATE TABLE ghi_chu (id INT PRIMARY KEY, ten VARCHAR(10), ngay DATE);
+INSERT INTO ghi_chu VALUES (1, 'Phin giấy lọc giá rẻ', '2025-02-30');
+SELECT id,
+       ten,
+       ngay
+FROM ghi_chu;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 1 row affected, 2 warnings
+
+Warning (Code 1265): Data truncated for column 'ten' at row 1
+Warning (Code 1264): Out of range value for column 'ngay' at row 1
+
++----+-----------+------------+
+| id | ten       | ngay       |
++----+-----------+------------+
+|  1 | Phin giấy | 0000-00-00 |
++----+-----------+------------+
+1 row in set
+```
+</MySQL>
+
+Câu `INSERT` "thành công" kèm 2 cảnh báo, nhưng dữ liệu đã hỏng: tên bị cắt còn 10 ký tự, ngày không có thật thành `0000-00-00`. Trong chế độ mặc định, cùng câu đó báo `ERROR 1406 (22001): Data too long for column 'ten' at row 1` và không ghi gì. Đây là "MySQL dễ dãi" mà bài 1 nhắc tới: nhiều ứng dụng cũ, hoặc file cấu hình chép từ mạng, đặt `sql_mode = ''` để "hết lỗi", và đổi lại là dữ liệu sai lặng lẽ. Đừng tắt chế độ nghiêm ngặt.
+
+`sql_mode` còn có những mục giúp MySQL gần chuẩn hơn, không bật sẵn: `ANSI_QUOTES` biến nháy kép thành dấu bao tên (khi đó `city = "Huế"` báo `Unknown column 'Huế' in 'where clause'`), và `PIPES_AS_CONCAT` biến `||` thành phép nối chuỗi. Không bật `PIPES_AS_CONCAT` thì `||` là phép "hoặc" logic: `SELECT 'Hà' || ' Nội'` ra `0` (như bảng ở bài 1 đã nêu) kèm ba cảnh báo (warning): hai cảnh báo nói MySQL đã cố đổi `'Hà'` và `' Nội'` thành số, và một cảnh báo nói cách dùng `||` này đã lỗi thời. Trên MySQL, nối chuỗi bằng hàm `CONCAT`.
+
+<Callout type="note">
+Một biến phiên khác đáng biết là `sql_safe_updates`, cái mà bài cơ bản 25 đã nhắc. Sau `SET SESSION sql_safe_updates = 1;`, MySQL từ chối `UPDATE`/`DELETE` không có `WHERE` dùng cột khóa (key): `UPDATE products SET price = price * 110 / 100;` báo `ERROR 1175 (HY000): You are using safe update mode and you tried to update a table without a WHERE that uses a KEY column.`. Thêm `WHERE id IN (6, 7)` thì chạy được (`Rows matched: 2  Changed: 2`). MySQL Workbench bật sẵn chế độ này.
+</Callout>
+
+## IFNULL, IF và CONCAT
+
+MySQL có vài hàm riêng mà người viết MySQL rất hay dùng:
+
+- `IFNULL(a, b)`: trả về `a`, hoặc `b` nếu `a` là NULL. Giống `COALESCE(a, b)` của bài cơ bản 7, nhưng chỉ nhận đúng hai đối số (argument).
+- `IF(điều_kiện, a, b)`: `a` nếu điều kiện đúng, ngược lại `b`. Là dạng rút gọn của `CASE WHEN … THEN a ELSE b END`, như bài cơ bản 11 đã hẹn.
+- `CONCAT(a, b, …)`: nối chuỗi. `CONCAT_WS(dấu_nối, a, b, …)` nối với một dấu ngăn cách (WS: with separator).
+
+SQLite có `IFNULL`, `CONCAT` và `CONCAT_WS`, nên ô thực hành chạy được:
+
+<Playground>
+```sql
+SELECT name,
+       phone,
+       CONCAT(name, ' - ', phone) AS lien_he,
+       CONCAT_WS(' - ', name, phone) AS lien_he_ws,
+       IFNULL(phone, 'chưa có') AS sdt
+FROM customers
+WHERE id IN (4, 5);
+```
+</Playground>
+
+Anh Huy (khách 4) có số điện thoại, mọi cột đều bình thường. Chị Tâm (khách 5) không có số: `IFNULL` thay bằng `chưa có`, `CONCAT_WS` bỏ qua giá trị NULL nên chỉ còn tên, còn `CONCAT` cho `Võ Thanh Tâm - ` (bỏ NULL đi, giữ dấu nối). Cùng câu đó trên MySQL:
+
+<MySQL>
+```sql
+SELECT name,
+       phone,
+       CONCAT(name, ' - ', phone) AS lien_he,
+       CONCAT_WS(' - ', name, phone) AS lien_he_ws,
+       IFNULL(phone, 'chưa có') AS sdt
+FROM customers
+WHERE id IN (4, 5);
+```
+
+```text
++---------------+------------+----------------------------+----------------------------+------------+
+| name          | phone      | lien_he                    | lien_he_ws                 | sdt        |
++---------------+------------+----------------------------+----------------------------+------------+
+| Phạm Quốc Huy | 0909876543 | Phạm Quốc Huy - 0909876543 | Phạm Quốc Huy - 0909876543 | 0909876543 |
+| Võ Thanh Tâm  | NULL       | NULL                       | Võ Thanh Tâm               | chưa có    |
++---------------+------------+----------------------------+----------------------------+------------+
+2 rows in set
+```
+</MySQL>
+
+Khác ở đúng một ô: trên MySQL, `CONCAT` có một đối số NULL thì **cả kết quả là NULL**, giống phép `||` của chuẩn SQL (bài cơ bản 3). `CONCAT` của SQLite lại coi NULL như chuỗi rỗng. Một báo cáo "tên - số điện thoại" chạy đẹp trên SQLite sẽ có những ô trống trơn trên MySQL. Muốn kết quả giống nhau ở mọi nơi, xử lý NULL trước khi nối: dùng `CONCAT_WS`, bọc từng giá trị bằng `IFNULL`/`COALESCE`, hoặc tách trường hợp bằng `CASE`.
+
+SQLite có `IF` từ bản 3.48 (trước đó hàm này chỉ có tên `IIF`), nên ô thực hành chạy được ví dụ dưới, và MySQL cho cùng kết quả:
+
+<Playground>
+```sql
+SELECT name,
+       IF(stock > 0, 'còn hàng', 'hết hàng') AS tinh_trang
+FROM products
+WHERE category = 'Bánh';
+```
+</Playground>
+
+Bánh pía sầu riêng (tồn kho 0) là `hết hàng`, Bánh đậu xanh Hải Dương là `còn hàng`.
+
+`IF` gọn, nhưng PostgreSQL không có nó, và SQLite trước bản 3.48 cũng không; `CASE WHEN stock > 0 THEN 'còn hàng' ELSE 'hết hàng' END` cho cùng kết quả ở mọi database. Trong code chỉ dành cho MySQL, dùng `IF` là bình thường; trong code cần chạy nhiều nơi, dùng `CASE` và `COALESCE`.
+
+## LIMIT offset, số lượng
+
+Bài cơ bản 9 đã dạy `LIMIT n OFFSET k`. MySQL (và SQLite) còn nhận cách viết ngắn `LIMIT k, n`: số **đầu** là số hàng (row) bỏ qua, số **sau** là số hàng lấy. Thứ tự này ngược với cách đọc "LIMIT 5 OFFSET 10", nên rất dễ nhầm.
+
+<Playground>
+```sql
+SELECT id,
+       name,
+       price
+FROM products
+ORDER BY price DESC, id
+LIMIT 10, 5;
+```
+</Playground>
+
+`LIMIT 10, 5` nghĩa là bỏ qua 10 hàng, lấy tối đa 5 hàng tiếp theo. Có 12 sản phẩm nên chỉ còn 2 hàng: Bánh đậu xanh Hải Dương (55000) và Cà phê phin nhôm (45000), hai sản phẩm rẻ nhất. Nếu bạn định viết "5 hàng, bỏ qua 10" mà đảo thành `LIMIT 5, 10`, câu vẫn chạy và trả về 7 hàng, từ hàng thứ 6 tới hàng thứ 12: sai mà không báo lỗi. PostgreSQL không nhận dạng `LIMIT k, n`; cách viết `LIMIT n OFFSET k` chạy ở cả ba database và khó nhầm hơn.
+
+## GROUP BY và ONLY_FULL_GROUP_BY
+
+Bài cơ bản 13 đã nêu luật: cột trong `SELECT` của câu có GROUP BY phải nằm trong GROUP BY hoặc trong hàm tổng hợp (aggregate function). SQLite không kiểm luật này:
+
+<Playground>
+```sql
+SELECT c.city,
+       c.name,
+       COUNT(*) AS so_don
+FROM customers AS c
+JOIN orders AS o
+  ON o.customer_id = c.id
+GROUP BY c.city
+ORDER BY so_don DESC;
+```
+</Playground>
+
+Ô thực hành trả về 5 thành phố, mỗi thành phố kèm **một** cái tên, ví dụ Hà Nội 9 đơn với tên Nguyễn Thu Hà. Nhưng 9 đơn đó của 3 khách khác nhau (riêng chị Hà chỉ có 4 đơn); SQLite chỉ lấy tên của một hàng bất kỳ trong nhóm, và người đọc báo cáo dễ tưởng chị Hà đặt cả 9 đơn. Mục `ONLY_FULL_GROUP_BY` của `sql_mode` khiến MySQL từ chối câu này:
+
+<MySQL>
+```sql
+SELECT c.city,
+       c.name,
+       COUNT(*) AS so_don
+FROM customers AS c
+JOIN orders AS o
+  ON o.customer_id = c.id
+GROUP BY c.city
+ORDER BY so_don DESC;
+```
+
+```text
+ERROR 1055 (42000): Expression #2 of SELECT list is not in GROUP BY clause and contains nonaggregated column 'shop.c.name' which is not functionally dependent on columns in GROUP BY clause; this is incompatible with sql_mode=only_full_group_by
+```
+</MySQL>
+
+Thông báo nói: cột thứ 2 trong `SELECT` (`c.name`) không nằm trong GROUP BY, không nằm trong hàm tổng hợp, và "không phụ thuộc hàm" (not functionally dependent) vào các cột GROUP BY. Cụm cuối quan trọng: MySQL **cho phép** một cột không có trong GROUP BY nếu nó được xác định duy nhất bởi các cột đã gom. Gom theo khóa chính (primary key) `c.id` thì mỗi nhóm là một khách, nên `c.name` chỉ có một giá trị, và câu dưới chạy được:
+
+<MySQL>
+```sql
+SELECT c.id,
+       c.name,
+       COUNT(*) AS so_don
+FROM customers AS c
+JOIN orders AS o
+  ON o.customer_id = c.id
+GROUP BY c.id
+ORDER BY c.id
+LIMIT 3;
+```
+
+```text
++----+----------------+--------+
+| id | name           | so_don |
++----+----------------+--------+
+|  1 | Nguyễn Thu Hà  |      4 |
+|  2 | Trần Minh Khoa |      3 |
+|  3 | Lê Bảo Ngọc    |      2 |
++----+----------------+--------+
+3 rows in set
+```
+</MySQL>
+
+Khi thật sự chỉ cần "một giá trị bất kỳ trong nhóm", MySQL có hàm `ANY_VALUE(cột)` để nói rõ ý đó. Còn lại, sửa lỗi 1055 bằng một trong hai cách: thêm cột vào GROUP BY (nếu muốn chia nhóm nhỏ hơn), hoặc bọc nó trong hàm tổng hợp như `MIN`, `MAX`, `COUNT`.
+
+## NULL khi sắp xếp
+
+MySQL coi NULL nhỏ hơn mọi giá trị: sắp tăng dần thì NULL đứng đầu, giống SQLite. MySQL không có `NULLS FIRST`/`NULLS LAST` (bài cơ bản 8). Cách làm tương đương, như bài cơ bản 8 đã hẹn, là sắp theo biểu thức `cột IS NULL` trước:
+
+<Playground>
+```sql
+SELECT id, shipped_on
+FROM orders
+WHERE customer_id = 1
+ORDER BY shipped_on IS NULL, shipped_on;
+```
+</Playground>
+
+Chị Hà có 4 đơn. `shipped_on IS NULL` là 0 (sai) với 3 đơn đã gửi và 1 (đúng) với đơn 18 chưa gửi; sắp tăng dần theo nó thì các hàng 0 đứng trước, hàng 1 xuống cuối. Trong các hàng 0, `shipped_on` sắp tiếp theo ngày: đơn 1 (2025-03-04), đơn 3 (2025-04-16), đơn 11 (2025-09-11), rồi đơn 18. Bỏ phần `shipped_on IS NULL, ` thì đơn 18 nhảy lên đầu. Câu này chạy y hệt trên MySQL, vì MySQL cũng biểu diễn đúng/sai bằng 1/0 (bài 3).
+
+<MySQL>
+```sql
+SELECT id, shipped_on
+FROM orders
+WHERE customer_id = 1
+ORDER BY shipped_on IS NULL, shipped_on;
+```
+
+```text
++----+------------+
+| id | shipped_on |
++----+------------+
+|  1 | 2025-03-04 |
+|  3 | 2025-04-16 |
+| 11 | 2025-09-11 |
+| 18 | NULL       |
++----+------------+
+4 rows in set
+```
+</MySQL>
+
+Kết quả giống ô thực hành. Muốn NULL lên đầu khi sắp giảm dần, đảo lại: `ORDER BY shipped_on IS NULL DESC, shipped_on DESC`.
+
+## Bên trong database: sql_mode là biến của phiên
+
+`sql_mode` có hai bản: bản toàn cục (`GLOBAL`, đặt trong file cấu hình của server) và bản của từng phiên (`SESSION`, sao chép từ bản toàn cục khi kết nối). `SET SESSION sql_mode = …` chỉ đổi phiên của bạn; ứng dụng khác vẫn chạy với giá trị cũ. Vì vậy cùng một câu `INSERT` có thể thành công trong ứng dụng này và báo lỗi trong ứng dụng khác trên cùng server: đó là dấu hiệu một bên đã tự đặt `sql_mode`. Khi gặp hành vi lạ, hãy chạy `SELECT @@sql_mode;` trên đúng kết nối đó.
+
+Một số mục của `sql_mode` tác động ngay từ lúc MySQL **đọc** câu lệnh: `ANSI_QUOTES` đổi cách hiểu nháy kép, `PIPES_AS_CONCAT` đổi nghĩa của `||`. Một số khác tác động lúc **ghi** dữ liệu (chế độ nghiêm ngặt) hoặc lúc **kiểm tra** câu truy vấn (`ONLY_FULL_GROUP_BY`). Để biết cột nào "phụ thuộc hàm" vào cột GROUP BY, MySQL dựa vào khóa chính và `UNIQUE NOT NULL` của bảng, cùng các điều kiện `=` trong `WHERE`/`ON`; nó không đoán dựa trên dữ liệu thực tế.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="CONCAT với NULL ra NULL">
+Trên MySQL, `CONCAT(name, ' (', phone, ')')` ra NULL cho mọi khách không có số điện thoại; trên SQLite, nó ra `Ngô Đức Thịnh ()`. Cả hai đều không phải điều bạn muốn. Dùng `CONCAT_WS`, `IFNULL`, hoặc `CASE WHEN phone IS NULL THEN … ELSE CONCAT(…) END`.
+</Callout>
+
+<Callout type="warn" title="Tắt chế độ nghiêm ngặt cho hết lỗi">
+Gặp `Data too long` hay `Incorrect integer value`, đặt `sql_mode = ''` sẽ làm lỗi biến mất, nhưng dữ liệu bị cắt, bị đổi thành 0 hay `0000-00-00` mà chỉ để lại cảnh báo. Sửa dữ liệu hoặc sửa kiểu cột, đừng sửa `sql_mode`.
+</Callout>
+
+<Callout type="warn" title="Đảo hai số của LIMIT">
+`LIMIT 10, 5` là "bỏ 10, lấy 5", không phải "lấy 10, bỏ 5". Câu đảo ngược vẫn chạy và trả về sai trang. Khi phân trang, viết `LIMIT 5 OFFSET 10` cho rõ.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| `"Huế"` | chuỗi nếu không trùng tên cột | tên cột | chuỗi (trừ khi bật `ANSI_QUOTES`) |
+| Bao tên | `"…"`, `` `…` ``, `[…]` | `"…"` | `` `…` `` |
+| Nối chuỗi | `\|\|` (có NULL ra NULL), `CONCAT` (bỏ NULL) | `\|\|` (có NULL ra NULL), `CONCAT` (bỏ NULL) | `CONCAT` (có NULL ra NULL) |
+| Giá trị thay NULL | `COALESCE`, `IFNULL` | `COALESCE` | `COALESCE`, `IFNULL` |
+| Hai nhánh | `CASE`, `IIF`, `IF` (từ 3.48) | `CASE` | `CASE`, `IF` |
+| `LIMIT k, n` | có | không, dùng `LIMIT n OFFSET k` | có |
+| Cột ngoài GROUP BY | chạy, lấy giá trị bất kỳ | lỗi (trừ khi gom theo khóa chính) | lỗi 1055 (trừ khi phụ thuộc hàm), có `ANY_VALUE` |
+| NULL khi sắp tăng dần | đầu | cuối | đầu |
+| `NULLS LAST` | có | có | không, dùng `ORDER BY cột IS NULL, cột` |
+
+## Tóm tắt
+
+- MySQL mặc định coi nháy kép là chuỗi; tên được bao bằng backtick, chỉ cần khi tên trùng từ khóa (`rank` từ 8.0). Luôn viết chuỗi bằng nháy đơn và đặt tên không trùng từ khóa.
+- `sql_mode` quyết định nhiều hành vi: chế độ nghiêm ngặt (`STRICT_TRANS_TABLES`), `ONLY_FULL_GROUP_BY`, `ANSI_QUOTES`, `PIPES_AS_CONCAT`. Đặt `sql_mode = ''` làm dữ liệu sai lặng lẽ; `||` mặc định là phép "hoặc". `SET SESSION` chỉ đổi phiên hiện tại.
+- `IFNULL(a, b)` thay NULL, `IF(đk, a, b)` là `CASE` rút gọn, `CONCAT` nối chuỗi nhưng ra NULL nếu có đối số NULL (SQLite thì bỏ qua NULL); `CONCAT_WS` bỏ qua NULL.
+- `LIMIT k, n` bỏ `k` hàng, lấy `n` hàng; dễ đảo nhầm, `LIMIT n OFFSET k` rõ hơn.
+- `ONLY_FULL_GROUP_BY` từ chối cột không gom, không tổng hợp, không phụ thuộc hàm (lỗi 1055); gom theo khóa chính thì các cột khác của bảng đó dùng được.
+- MySQL xếp NULL đầu khi tăng dần và không có `NULLS LAST`; dùng `ORDER BY cột IS NULL, cột`.
+
+## Bài tập
+
+<Exercise hint="IFNULL nhận cả một cột làm giá trị thay thế, không chỉ một hằng chuỗi.">
+Lập danh sách liên hệ cho khách ở TP.HCM: lấy 2 cột theo thứ tự, tên và cách liên hệ, là số điện thoại nếu có, không có thì dùng email. Sắp theo mã khách. Dùng hàm hai đối số của bài này.
+
+```sql
+SELECT name,
+       IFNULL(phone, email) AS lien_he
+FROM customers
+WHERE city = 'TP.HCM'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Tách hai trường hợp bằng CASE: có số điện thoại thì nối, không có thì chỉ lấy tên.">
+In nhãn gửi hàng cho khách ở Hà Nội theo dạng `Tên (số điện thoại)`, ví dụ `Nguyễn Thu Hà (0912345678)`; khách không có số thì nhãn chỉ có tên, không có cặp ngoặc rỗng. Câu lệnh phải cho cùng kết quả trên SQLite và MySQL, nên không được dựa vào cách `CONCAT` xử lý NULL. Lấy 2 cột theo thứ tự: mã khách, nhãn; sắp theo mã khách.
+
+```sql
+SELECT id,
+       CASE
+         WHEN phone IS NULL THEN name
+         ELSE CONCAT(name, ' (', phone, ')')
+       END AS nhan
+FROM customers
+WHERE city = 'Hà Nội'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="LIMIT k, n: k là số hàng bỏ qua, n là số hàng lấy. Trang 3 với 4 hàng mỗi trang bỏ qua bao nhiêu hàng?" starter={"SELECT id,\n       ordered_on,\n       status\nFROM orders\nORDER BY ordered_on DESC, id\nLIMIT 4, 8;"}>
+Trang quản lý đơn hàng liệt kê đơn mới nhất trước (theo ngày đặt giảm dần, cùng ngày thì theo mã đơn), mỗi trang 4 đơn. Câu dưới đây được viết để lấy **trang 3** nhưng trả về 8 hàng. Sửa phần `LIMIT`, giữ dạng `LIMIT k, n`; giữ 3 cột mã đơn, ngày đặt, trạng thái.
+
+```sql
+SELECT id,
+       ordered_on,
+       status
+FROM orders
+ORDER BY ordered_on DESC, id
+LIMIT 8, 4;
+```
+</Exercise>
+
+<Exercise hint="c.name dùng được vì gom theo khóa chính c.id. Cột ngày đặt thì không: bọc nó trong hàm tổng hợp phù hợp với 'gần nhất'." starter={"SELECT c.id,\n       c.name,\n       COUNT(*) AS so_don,\n       o.ordered_on AS don_gan_nhat\nFROM customers AS c\nJOIN orders AS o\n  ON o.customer_id = c.id\nGROUP BY c.id\nORDER BY c.id;"}>
+Câu dưới đây chạy được trong ô thực hành nhưng MySQL báo lỗi 1055 ở cột ngày đặt. Nó cần cho mỗi khách đã đặt đơn: mã khách, tên, số đơn (mọi trạng thái), ngày đặt của đơn **gần nhất**; sắp theo mã khách. Sửa để câu chạy được trên MySQL và cho đúng ngày gần nhất.
+
+```sql
+SELECT c.id,
+       c.name,
+       COUNT(*) AS so_don,
+       MAX(o.ordered_on) AS don_gan_nhat
+FROM customers AS c
+JOIN orders AS o
+  ON o.customer_id = c.id
+GROUP BY c.id
+ORDER BY c.id;
+```
+</Exercise>
+
+<Exercise hint="Sắp theo shipped_on IS NULL trước, rồi theo shipped_on, rồi theo mã đơn để các hàng NULL có thứ tự.">
+Liệt kê các đơn **chưa giao xong** (mọi trạng thái trừ `đã giao`), để đơn đã gửi đi lên trước theo ngày gửi tăng dần, đơn chưa gửi (ngày gửi NULL) xuống cuối. Lấy 2 cột: mã đơn, ngày gửi. Sắp như mô tả; các đơn cùng ngày gửi (kể cả cùng NULL) xếp theo mã đơn. Câu phải cho cùng thứ tự trên SQLite và MySQL, nên không dùng `NULLS LAST`.
+
+```sql
+SELECT id, shipped_on
+FROM orders
+WHERE status <> 'đã giao'
+ORDER BY shipped_on IS NULL, shipped_on, id;
+```
+</Exercise>
+
+Bạn đã thấy những chỗ cú pháp MySQL đi riêng. Bài tiếp theo đi vào hai tính năng ghi dữ liệu rất "MySQL": cột tự tăng `AUTO_INCREMENT` cùng `LAST_INSERT_ID`, và các cách "thêm, nếu trùng thì cập nhật" như `INSERT … ON DUPLICATE KEY UPDATE`, `INSERT IGNORE`, `REPLACE`.

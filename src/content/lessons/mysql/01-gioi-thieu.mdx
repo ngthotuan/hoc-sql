@@ -1,42 +1,337 @@
 ---
 title: Làm quen MySQL
-description: MySQL khác SQL chuẩn ở đâu, và cách lộ trình này giúp bạn thực hành.
+description: "Biết MySQL là gì, đứng ở đâu so với PostgreSQL và SQLite, và cách lộ trình này cho bạn thực hành: phần SQL chung chạy ngay trên trang, phần riêng của MySQL đọc qua ví dụ có kết quả thật."
 order: 1
 ---
 
-MySQL là database mã nguồn mở phổ biến nhất cho web, đứng sau rất nhiều hệ thống như WordPress hay Shopify.
+Cửa hàng cà phê của chúng ta chuẩn bị chuyển trang bán hàng sang một gói hosting mới. Nhà cung cấp cho sẵn một database **MySQL**. Bạn đã viết được câu truy vấn (query) với JOIN, GROUP BY, CTE (common table expression) ở lộ trình cơ bản, nên câu hỏi đặt ra là: những gì bạn đã biết có chạy được trên MySQL không, và chỗ nào sẽ khác?
+
+Câu trả lời ngắn: phần lớn chạy nguyên vẹn, nhưng có vài chỗ MySQL cho ra kết quả (result set) khác mà không báo lỗi gì. Bài này giới thiệu MySQL, đặt nó cạnh PostgreSQL và SQLite, rồi chỉ cho bạn cách học trong lộ trình này, khi MySQL chưa chạy được trong trình duyệt.
+
+## MySQL là gì
+
+MySQL là một hệ quản trị database mã nguồn mở, ra đời năm 1995 ở Thụy Điển. Từ năm 2010, MySQL thuộc về Oracle. Một nhóm lập trình viên gốc của MySQL tách ra làm **MariaDB** (2009), một nhánh ban đầu gần như giống hệt MySQL.
+
+MySQL phổ biến nhất ở mảng web. Bộ công cụ quen thuộc một thời là LAMP (Linux, Apache, MySQL, PHP), và WordPress, nền tảng làm web rất phổ biến, cần MySQL hoặc MariaDB để chạy. Vì vậy gần như gói hosting nào cũng có sẵn MySQL.
+
+Về phiên bản, bạn sẽ gặp các mốc sau:
+
+- **MySQL 5.7**: bản cũ, đã hết hỗ trợ từ 2023 nhưng còn nhiều trên các hệ thống lâu năm. Chưa có window function (hàm cửa sổ) và CTE.
+- **MySQL 8.0** (2018): thêm window function, CTE, kiểu JSON tốt hơn, bảng mã (character set) `utf8mb4` làm mặc định. Đã hết hỗ trợ từ tháng 4/2026.
+- **MySQL 8.4** (2024) và **MySQL 9.7** (4/2026): hai bản hỗ trợ dài hạn (LTS) còn được cập nhật, 8.4 tới năm 2032, 9.7 tới năm 2034. Từ giữa năm 2026, các bản mới ra vài tháng một lần được đánh số theo năm và tháng (26.7, 26.10), dành cho ai muốn thử tính năng mới sớm.
+
+Lộ trình này dùng **MySQL 8.4**: bản LTS còn được hỗ trợ tới 2032, cú pháp gần như trùng với 8.0 mà nhiều hệ thống đang chạy. Các ví dụ của bài này cho cùng kết quả trên 9.7 (trừ số phiên bản); chỗ nào hai bản khác nhau, bài sẽ ghi rõ.
+
+Những điểm người ta hay nhắc khi chọn MySQL: dễ cài, dễ vận hành, có mặt ở khắp nơi, và có sẵn cơ chế sao chép dữ liệu sang máy khác (replication) từ rất sớm. Phần lưu trữ dữ liệu do **InnoDB** đảm nhận, bài 7 sẽ đi sâu vào nó.
+
+## MySQL, PostgreSQL và SQLite
+
+Cả ba đều là database quan hệ: dữ liệu nằm trong bảng (table), có hàng (row) và cột (column), truy vấn bằng SQL. Khác nhau nằm ở cách chạy và tính cách:
+
+- **SQLite** là database nhúng: một thư viện chạy ngay trong chương trình, đọc ghi một file. Không có máy chủ, hợp cho ứng dụng điện thoại, phần mềm trên máy, và cho việc học.
+- **MySQL** và **PostgreSQL** đều theo mô hình client–server (máy khách – máy chủ): một chương trình server chạy liên tục, giữ dữ liệu, phục vụ nhiều kết nối cùng lúc. Cả hai đều có transaction (giao dịch), khóa ngoại (foreign key), window function, CTE, JSON.
+- **PostgreSQL** theo sát chuẩn SQL và có nhiều kiểu dữ liệu hơn (mảng, khoảng, kiểu tự định nghĩa), cùng hệ thống extension (phần mở rộng).
+- **MySQL** thì có lịch sử dễ dãi hơn: các bản cũ lặng lẽ cắt bớt dữ liệu sai thay vì báo lỗi. Từ 5.7, chế độ nghiêm ngặt được bật mặc định, nhưng vẫn còn những chỗ MySQL làm khác chuẩn, và bạn cần biết chúng.
+
+Chọn database nào thường phụ thuộc vào hệ thống đang có và đội ngũ quen gì hơn là vào cú pháp. Lộ trình PostgreSQL và lộ trình này độc lập với nhau: bạn chỉ cần lộ trình cơ bản.
 
 ## Cách thực hành trong lộ trình này
 
-MySQL chưa có bản chạy được trên trình duyệt. Vì vậy:
+MySQL chưa có bản chạy được trong trình duyệt. Vì vậy lộ trình này dùng hai cách trình bày:
 
-- Những câu lệnh giống nhau giữa các database sẽ chạy thật bằng SQLite ngay trên trang.
-- Những cú pháp chỉ MySQL mới có sẽ được trình bày kèm kết quả mẫu, đánh dấu rõ là ví dụ.
-- Muốn chạy MySQL thật, bạn có thể dùng Docker trên máy mình:
+- **Ô thực hành** chạy **SQLite**, giống lộ trình cơ bản, cho những câu lệnh (statement) chạy giống nhau trên SQLite và MySQL. Bạn sửa và chạy thoải mái.
+- **Ví dụ MySQL** là khung có tiêu đề "Ví dụ trên MySQL 8.4": câu lệnh ở trên, kết quả bên dưới. Kết quả được lấy bằng cách chạy thật câu lệnh đó trên MySQL 8.4, nạp cùng dữ liệu cửa hàng, nên bạn có thể tin từng con số. Bạn không chạy được khung này trên trang; bài 2 hướng dẫn cài MySQL trên máy để tự chạy.
 
-```bash
-docker run --name hoc-mysql -e MYSQL_ROOT_PASSWORD=matkhau -p 3306:3306 -d mysql:8
-```
-
-## Phần giống nhau: chạy được ngay
+Ô dưới đây hỏi phiên bản của database đang chạy trong ô thực hành:
 
 <Playground>
 ```sql
-SELECT category, COUNT(*) AS so_san_pham
-FROM products
-GROUP BY category;
+SELECT SQLITE_VERSION() AS phien_ban;
 ```
 </Playground>
 
-## Phần riêng của MySQL: ví dụ
+Kết quả là một chuỗi bắt đầu bằng `3.`, ví dụ `3.54.1`: SQLite bản 3. Con số cụ thể có thể khác khi trang được cập nhật. Đây là lời nhắc rằng ô thực hành **không phải** MySQL.
 
-MySQL dùng dấu backtick để bọc tên bảng/cột, và có cú pháp "thêm mới, nếu trùng khóa thì cập nhật":
+Còn đây là câu tương ứng trên MySQL. Hàm `VERSION()` trả về phiên bản server:
 
+<MySQL>
 ```sql
-INSERT INTO products (id, name, category, price)
-VALUES (1, 'Cà phê phin nhôm', 'Dụng cụ', 49000)
-ON DUPLICATE KEY UPDATE `price` = VALUES(`price`);
--- Query OK, 2 rows affected
+SELECT VERSION() AS phien_ban;
 ```
 
-"2 rows affected" ở đây nghĩa là MySQL đã *cập nhật* một hàng có sẵn, chứ không thêm hàng mới. Bài sau sẽ so sánh câu này với `ON CONFLICT` của PostgreSQL.
+```text
++-----------+
+| phien_ban |
++-----------+
+| 8.4.13    |
++-----------+
+1 row in set
+```
+</MySQL>
+
+Đây là cách công cụ dòng lệnh `mysql` (client đi kèm MySQL) in kết quả: bảng kẻ bằng dấu `+`, `-`, `|`, rồi một dòng đếm số hàng, `1 row in set`. Khi bạn tự gõ trong `mysql`, dòng đó có thêm thời gian chạy, ví dụ `1 row in set (0.00 sec)`; các ví dụ trong lộ trình bỏ phần thời gian vì nó đổi mỗi lần chạy. Cột số được căn phải, cột chữ căn trái, như bạn sẽ thấy ở ví dụ sau.
+
+## Cùng câu lệnh, cùng kết quả
+
+Câu dưới đây tính doanh thu của các đơn đã giao theo từng danh mục, bằng JOIN, WHERE, GROUP BY, ORDER BY của chuẩn SQL.
+
+<Playground>
+```sql
+SELECT p.category,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM order_items AS oi
+JOIN products AS p
+  ON p.id = oi.product_id
+JOIN orders AS o
+  ON o.id = oi.order_id
+WHERE o.status = 'đã giao'
+GROUP BY p.category
+ORDER BY doanh_thu DESC;
+```
+</Playground>
+
+Ô thực hành cho 4 hàng: Cà phê 1905000, Dụng cụ 1112000, Trà 810000, Bánh 610000. Chạy đúng câu đó trên MySQL:
+
+<MySQL>
+```sql
+SELECT p.category,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM order_items AS oi
+JOIN products AS p
+  ON p.id = oi.product_id
+JOIN orders AS o
+  ON o.id = oi.order_id
+WHERE o.status = 'đã giao'
+GROUP BY p.category
+ORDER BY doanh_thu DESC;
+```
+
+```text
++----------+-----------+
+| category | doanh_thu |
++----------+-----------+
+| Cà phê   |   1905000 |
+| Dụng cụ  |   1112000 |
+| Trà      |    810000 |
+| Bánh     |    610000 |
++----------+-----------+
+4 rows in set
+```
+</MySQL>
+
+Giống hệt từng con số. Dữ liệu giống nhau, và câu lệnh không làm gì mà hai database xử lý khác nhau: `WHERE` so `status` với đúng nguyên văn `'đã giao'` có trong dữ liệu, và không có trạng thái nào chỉ khác `'đã giao'` ở dấu hay hoa thường (collation của MySQL ở phần sau sẽ gom cả những giá trị như vậy), `GROUP BY` gom các danh mục vốn khác nhau rõ ràng, `ORDER BY` sắp theo **số**, còn phép nhân và `SUM` trên số nguyên cho cùng kết quả ở mọi nơi. Phần lớn câu lệnh bạn học ở lộ trình cơ bản thuộc loại này. Phần sau cho thấy khi so sánh hay sắp xếp **chữ**, hoặc khi chia, thì không còn như vậy.
+
+## Cùng câu lệnh, khác kết quả
+
+Chỗ cần cẩn thận là những câu chạy được trên cả hai, không báo lỗi, nhưng ra kết quả khác. Trường hợp đầu tiên: sắp xếp chữ có dấu.
+
+<Playground>
+```sql
+SELECT DISTINCT city
+FROM customers
+ORDER BY city;
+```
+</Playground>
+
+Ô thực hành xếp 6 thành phố theo thứ tự: Cần Thơ, Huế, Hà Nội, Hải Phòng, TP.HCM, Đà Nẵng. Như bài cơ bản 8 đã giải thích, SQLite so chữ theo mã ký tự: `u` có mã nhỏ hơn `à` nên Huế đứng trước Hà Nội, và `Đ` có mã lớn hơn mọi chữ Latin không dấu nên Đà Nẵng đứng cuối.
+
+<MySQL>
+```sql
+SELECT DISTINCT city
+FROM customers
+ORDER BY city;
+```
+
+```text
++-----------+
+| city      |
++-----------+
+| Cần Thơ   |
+| Đà Nẵng   |
+| Hà Nội    |
+| Hải Phòng |
+| Huế       |
+| TP.HCM    |
++-----------+
+6 rows in set
+```
+</MySQL>
+
+MySQL xếp gần với thứ tự từ điển: Đà Nẵng đứng ngay sau Cần Thơ, và Hà Nội, Hải Phòng đứng trước Huế. Lý do là **collation**, bộ quy tắc so sánh và sắp xếp chữ. Collation mặc định của MySQL 8 coi `Đ` **là** `D`, bỏ qua dấu và không phân biệt hoa thường khi so sánh. Nó không phải thứ tự từ điển tiếng Việt: trong từ điển, mọi chữ bắt đầu bằng D đứng trước Đ, còn MySQL xếp chúng xen kẽ, ví dụ Đặng Gia Linh đứng trước Dương Hải Yến (vì coi như "Dang" so với "Duong"). Hệ quả của việc bỏ qua dấu và hoa thường lộ rõ hơn ở câu sau:
+
+<Playground>
+```sql
+SELECT id, name
+FROM customers
+WHERE city = 'ha noi';
+```
+</Playground>
+
+Ô thực hành không trả về hàng nào: với SQLite, `'ha noi'` khác `'Hà Nội'` vì khác cả hoa thường lẫn dấu. Cùng câu đó trên MySQL:
+
+<MySQL>
+```sql
+SELECT id, name
+FROM customers
+WHERE city = 'ha noi';
+```
+
+```text
++----+---------------+
+| id | name          |
++----+---------------+
+|  1 | Nguyễn Thu Hà |
+|  6 | Đặng Gia Linh |
+|  9 | Ngô Đức Thịnh |
+| 12 | Dương Hải Yến |
++----+---------------+
+4 rows in set
+```
+</MySQL>
+
+MySQL tìm ra đủ 4 khách ở Hà Nội, vì với collation mặc định, `'ha noi'` và `'Hà Nội'` bằng nhau. Tiện khi người dùng gõ không dấu vào ô tìm kiếm, nhưng là cái bẫy khi bạn cần phân biệt (ví dụ mã giảm giá `SALE` khác `sale`). Bài 4 sẽ giải thích collation và cách chọn nó.
+
+Trường hợp thứ hai là phép chia. Cửa hàng đóng hàng theo thùng 12 gói, và muốn biết tồn kho của mỗi loại cà phê bằng bao nhiêu thùng:
+
+<Playground>
+```sql
+SELECT name,
+       stock,
+       stock / 12 AS so_thung
+FROM products
+WHERE category = 'Cà phê';
+```
+</Playground>
+
+Ô thực hành cho Robusta 6 thùng, Arabica 2 thùng, Culi 4 thùng: SQLite chia hai số nguyên ra số nguyên, bỏ phần lẻ (bài cơ bản 3). MySQL thì khác:
+
+<MySQL>
+```sql
+SELECT name,
+       stock,
+       stock / 12 AS so_thung
+FROM products
+WHERE category = 'Cà phê';
+```
+
+```text
++---------------------+-------+----------+
+| name                | stock | so_thung |
++---------------------+-------+----------+
+| Cà phê Robusta 500g |    80 |   6.6667 |
+| Cà phê Arabica 250g |    35 |   2.9167 |
+| Cà phê Culi 500g    |    50 |   4.1667 |
++---------------------+-------+----------+
+3 rows in set
+```
+</MySQL>
+
+Với MySQL, phép `/` luôn giữ phần thập phân, mặc định thêm 4 chữ số sau dấu chấm. Cùng một báo cáo, chuyển từ SQLite sang MySQL, số thùng Arabica đổi từ 2 thành 2.9167. Câu hỏi "đủ mấy thùng" cần 2, còn câu hỏi "khoảng bao nhiêu thùng" cần 2.9167: bạn phải biết database đang làm gì để chọn đúng.
+
+<Callout type="try">
+Trong ô chia thùng, đổi `stock / 12` thành `stock / 12.0`. SQLite giờ cũng giữ phần thập phân (6.666666666666667), vì một trong hai số là số thực. Viết như vậy thì cả hai database đều cho phần lẻ, chỉ khác số chữ số hiển thị.
+</Callout>
+
+## Bên trong database: một server, nhiều luồng
+
+Khi bạn cài MySQL, chương trình server tên là `mysqld` (chữ `d` là daemon, chương trình chạy nền). Nó lắng nghe kết nối ở cổng mạng 3306. Mỗi client kết nối tới, ví dụ trang web của cửa hàng hay công cụ `mysql`, được phục vụ bởi một **luồng** (thread) riêng bên trong cùng một tiến trình (process) `mysqld`. PostgreSQL thì tạo một tiến trình riêng cho mỗi kết nối; luồng nhẹ hơn tiến trình, nên MySQL mở kết nối mới khá rẻ.
+
+Bên trong `mysqld` có hai tầng:
+
+- **Tầng SQL**: nhận câu lệnh, kiểm tra cú pháp, lập kế hoạch thực thi (execution plan), tính toán kết quả. Phép so sánh chữ trong `WHERE`, `ORDER BY` và phép chia ở phần trước được tính ở tầng này (index của InnoDB cũng sắp chữ theo collation, bài 7).
+- **Tầng lưu trữ** (storage engine): đọc ghi dữ liệu trên đĩa, quản lý index (chỉ mục), transaction và khóa (lock). MySQL cho phép mỗi bảng chọn một storage engine; mặc định là InnoDB. Bài 7 sẽ mở tầng này ra xem.
+
+SQLite thì không có server: thư viện SQLite chạy ngay trong chương trình, ở đây là trong trình duyệt của bạn.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Coi kết quả của ô thực hành là kết quả MySQL">
+Ô thực hành chạy SQLite. Với câu chỉ dùng phần chung, kết quả giống MySQL; nhưng sắp xếp và so sánh chữ có dấu, phép chia, và một số hàm cho kết quả khác mà không báo lỗi. Khi bài có khung "Ví dụ trên MySQL 8.4", tin vào kết quả trong khung đó. Khi viết câu cho MySQL thật, đừng chỉ thử trên SQLite rồi mang sang.
+</Callout>
+
+<Callout type="warn" title="Làm theo hướng dẫn viết cho MySQL 5.7 trở về trước">
+Nhiều bài hướng dẫn trên mạng viết từ thời MySQL 5.x: chưa có window function, CTE, dùng bảng mã `utf8` (thực chất chỉ chứa ký tự tối đa 3 byte, bài 4), hoặc chọn cột không có trong GROUP BY mà vẫn chạy (MySQL 5.6 trở về trước cho phép). Trên MySQL 8, câu kiểu đó báo lỗi hoặc có cách viết tốt hơn. Xem năm viết và phiên bản trước khi chép.
+</Callout>
+
+<Callout type="warn" title="Nhầm MariaDB là MySQL">
+Nhiều hosting cài MariaDB nhưng vẫn gọi là "MySQL", và lệnh kết nối giống hệt nhau. Hai bên đã tách ra từ 2009 nên khác nhau ở nhiều chi tiết, ví dụ kiểu JSON của MariaDB chỉ là tên khác của kiểu chữ dài. Chạy `SELECT VERSION();`: MariaDB trả về chuỗi có chữ `MariaDB`, ví dụ `10.11.6-MariaDB`.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Mô hình | nhúng, một file | client–server, mỗi kết nối một tiến trình | client–server, mỗi kết nối một luồng |
+| Cổng mặc định | không có | 5432 | 3306 |
+| Client dòng lệnh | `sqlite3` | `psql` | `mysql` |
+| Xem phiên bản | `SELECT SQLITE_VERSION();` | `SELECT VERSION();` | `SELECT VERSION();` |
+| `'ha noi' = 'Hà Nội'` | sai | sai | đúng (collation mặc định) |
+| Sắp `Đà Nẵng` | sau mọi chữ không dấu | tùy collation của server | như chữ D, xen giữa các tên bắt đầu bằng D |
+| `7 / 2` | 3 | 3 | 3.5000 |
+| `'a' \|\| 'b'` | nối chuỗi `ab` | nối chuỗi `ab` | phép "hoặc", ra `0` (bài 5) |
+| Cột ngoài GROUP BY | chạy, chọn giá trị bất kỳ | lỗi | lỗi |
+| Tên bảng `Customers` thay cho `customers` | chạy | chạy | lỗi trên Linux: `Table 'shop.Customers' doesn't exist` |
+
+## Tóm tắt
+
+- MySQL là database mã nguồn mở theo mô hình client–server, do Oracle phát triển, rất phổ biến ở mảng web; MariaDB là một nhánh tách ra và đã khác MySQL ở nhiều chỗ.
+- Lộ trình dùng MySQL 8.4 (LTS; bản LTS mới nhất là 9.7). Hướng dẫn viết cho 5.7 trở về trước thiếu window function, CTE và có nhiều thói quen đã lỗi thời.
+- Ô thực hành chạy SQLite cho phần SQL chung; khung "Ví dụ trên MySQL 8.4" là câu lệnh kèm kết quả thật từ MySQL, đọc theo cách in của client `mysql` (`N rows in set`, số căn phải).
+- Câu chỉ dùng phần chung (JOIN, GROUP BY, SUM…) cho cùng kết quả. Nhưng MySQL so sánh và sắp chữ theo collation (mặc định bỏ qua dấu và hoa thường, `'ha noi'` bằng `'Hà Nội'`), và `/` luôn giữ phần thập phân.
+- Server `mysqld` nghe ở cổng 3306, mỗi kết nối một luồng; tầng SQL xử lý câu lệnh, tầng storage engine (mặc định InnoDB) lưu dữ liệu.
+
+## Bài tập
+
+<Exercise hint="So sánh bằng = trong ô thực hành phân biệt hoa thường và dấu. Viết tên thành phố đúng như trong bảng." starter={"SELECT id, name\nFROM customers\nWHERE city = 'tp.hcm'\nORDER BY id;"}>
+Một đồng nghiệp viết câu dưới đây trên MySQL và nhận về đủ 3 khách ở TP.HCM. Chạy trong ô thực hành thì không ra hàng nào. Sửa để ô thực hành cũng trả về đúng 3 khách đó: mã khách và tên, sắp theo mã khách.
+
+```sql
+SELECT id, name
+FROM customers
+WHERE city = 'TP.HCM'
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Đếm có điều kiện bằng COUNT(CASE WHEN … THEN 1 END). Nhớ lại ô chia thùng: làm sao để SQLite giữ phần thập phân?">
+Với mỗi thành phố có đơn hàng, tính tỷ lệ phần trăm số đơn **đã giao** trên tổng số đơn (tính mọi trạng thái) của khách ở thành phố đó, làm tròn 1 chữ số thập phân. Câu lệnh phải cho cùng con số trên SQLite và MySQL, nên đừng để phép chia số nguyên cắt mất phần lẻ. Lấy 3 cột theo thứ tự: thành phố, tổng số đơn, tỷ lệ; sắp theo tỷ lệ giảm dần.
+
+```sql
+SELECT c.city,
+       COUNT(*) AS so_don,
+       ROUND(COUNT(CASE WHEN o.status = 'đã giao' THEN 1 END) * 100.0 / COUNT(*), 1) AS ty_le
+FROM orders AS o
+JOIN customers AS c
+  ON c.id = o.customer_id
+GROUP BY c.city
+ORDER BY ty_le DESC;
+```
+</Exercise>
+
+<Exercise hint="Tính tiền mỗi đơn trong một CTE (hoặc truy vấn con) từ order_items, rồi nối với orders và customers. Lọc đơn đã giao ở WHERE, lọc số đơn ở HAVING.">
+Cửa hàng muốn tri ân những khách có từ 2 đơn **đã giao** trở lên. Lấy 4 cột theo thứ tự: mã khách, tên, số đơn đã giao, tổng tiền của các đơn đó (tính từ giá lúc bán). Sắp theo tổng tiền giảm dần; nếu hòa thì theo mã khách tăng dần. Sắp phụ theo mã khách chứ không theo tên, vì tên có dấu được MySQL và SQLite sắp khác nhau, còn mã số thì sắp giống nhau ở mọi nơi.
+
+```sql
+WITH tien_don AS (
+  SELECT order_id,
+         SUM(quantity * unit_price) AS tien
+  FROM order_items
+  GROUP BY order_id
+)
+SELECT c.id,
+       c.name,
+       COUNT(*) AS so_don,
+       SUM(t.tien) AS tong_tien
+FROM customers AS c
+JOIN orders AS o
+  ON o.customer_id = c.id
+JOIN tien_don AS t
+  ON t.order_id = o.id
+WHERE o.status = 'đã giao'
+GROUP BY c.id, c.name
+HAVING COUNT(*) >= 2
+ORDER BY tong_tien DESC, c.id;
+```
+</Exercise>
+
+Để tự chạy được những ví dụ MySQL như trên, bạn cần một MySQL trên máy mình: bài tiếp theo hướng dẫn chạy MySQL 8.4 bằng Docker, kết nối bằng client `mysql` và công cụ có giao diện, rồi nạp dữ liệu cửa hàng vào.

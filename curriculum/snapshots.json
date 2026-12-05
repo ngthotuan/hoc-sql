@@ -2393,14 +2393,551 @@
       "hash": "181925a60e06"
     }
   ],
-  "mysql/01-gioi-thieu#fa1c148de93c": [
+  "mysql/01-gioi-thieu#031c4e7979cb": [
+    {
+      "columns": [
+        "city"
+      ],
+      "rows": 6,
+      "hash": "0f5c512f6f71"
+    }
+  ],
+  "mysql/01-gioi-thieu#82bc41f27168": [
+    {
+      "columns": [
+        "name",
+        "stock",
+        "so_thung"
+      ],
+      "rows": 3,
+      "hash": "fa3f07089f41"
+    }
+  ],
+  "mysql/01-gioi-thieu#c3e7b0f6aa64": [
+    {
+      "columns": [
+        "phien_ban"
+      ],
+      "rows": 1,
+      "hash": "541a8df4126c"
+    }
+  ],
+  "mysql/01-gioi-thieu#d19dd7a4acdc": [
     {
       "columns": [
         "category",
-        "so_san_pham"
+        "doanh_thu"
       ],
       "rows": 4,
-      "hash": "5d8c8c56244e"
+      "hash": "57022d73a807"
+    }
+  ],
+  "mysql/01-gioi-thieu#f2e2ba823fa3": [
+    {
+      "columns": [
+        "id",
+        "name"
+      ],
+      "rows": 0,
+      "hash": "97d170e1550e"
+    }
+  ],
+  "mysql/02-cai-dat#812767271298": [
+    {
+      "columns": [
+        "cid",
+        "name",
+        "type",
+        "notnull",
+        "dflt_value",
+        "pk"
+      ],
+      "rows": 7,
+      "hash": "a180634512d2"
+    }
+  ],
+  "mysql/02-cai-dat#948710a0ba24": [
+    {
+      "columns": [
+        "khach_so_3",
+        "tong_tien",
+        "khach_khong_sdt",
+        "don_moi_nhat"
+      ],
+      "rows": 1,
+      "hash": "5eb77ea0173f"
+    }
+  ],
+  "mysql/02-cai-dat#d7f4f125df5d": [
+    {
+      "columns": [
+        "name"
+      ],
+      "rows": 4,
+      "hash": "d28f509ecea9"
+    }
+  ],
+  "mysql/02-cai-dat#fcda592ba817": [
+    {
+      "columns": [
+        "bang",
+        "so_hang"
+      ],
+      "rows": 4,
+      "hash": "ccc847d66f9a"
+    }
+  ],
+  "mysql/03-kieu-du-lieu#4a211c97715c": [
+    {
+      "columns": [
+        "tong",
+        "bang_0_3"
+      ],
+      "rows": 1,
+      "hash": "b2e32ef5311c"
+    }
+  ],
+  "mysql/03-kieu-du-lieu#53ebe26dc5a2": [
+    {
+      "columns": [
+        "name",
+        "stock",
+        "sau_khi_ban"
+      ],
+      "rows": 2,
+      "hash": "1da623b8061c"
+    }
+  ],
+  "mysql/03-kieu-du-lieu#93a884b4a2e4": [
+    {
+      "columns": [
+        "name",
+        "con_hang",
+        "kieu"
+      ],
+      "rows": 2,
+      "hash": "0510db1b64b6"
+    }
+  ],
+  "mysql/03-kieu-du-lieu#9d898a7c4c2f": [
+    {
+      "columns": [
+        "ton_it_nhat",
+        "ton_nhieu_nhat",
+        "gia_cao_nhat"
+      ],
+      "rows": 1,
+      "hash": "b767e3633e4e"
+    }
+  ],
+  "mysql/03-kieu-du-lieu#c8b077b7c3e8": [
+    {
+      "columns": [
+        "ten_dai_nhat",
+        "email_dai_nhat",
+        "thanh_pho_dai_nhat"
+      ],
+      "rows": 1,
+      "hash": "efa92582d0ad"
+    }
+  ],
+  "mysql/03-kieu-du-lieu#fccb03422b82": [
+    {
+      "columns": [
+        "so_giay"
+      ],
+      "rows": 1,
+      "hash": "27147ed2ba3d"
+    }
+  ],
+  "mysql/04-charset-collation#3c65baa36ab4": [
+    {
+      "columns": [
+        "city",
+        "so_ky_tu",
+        "so_byte"
+      ],
+      "rows": 6,
+      "hash": "257460fb4c9f"
+    }
+  ],
+  "mysql/04-charset-collation#558799e118ba": [
+    {
+      "columns": [
+        "khong_dau",
+        "chi_khac_chu_h",
+        "chu_co_dau"
+      ],
+      "rows": 1,
+      "hash": "7b4e4594233a"
+    }
+  ],
+  "mysql/04-charset-collation#750d48d50074": [
+    {
+      "columns": [
+        "name"
+      ],
+      "rows": 0,
+      "hash": "97d170e1550e"
+    }
+  ],
+  "mysql/04-charset-collation#7c9b6a984b5f": [
+    {
+      "columns": [
+        "chu_a",
+        "chu_a_huyen",
+        "chu_o_nang",
+        "ly_ca_phe",
+        "mat_cuoi",
+        "byte_cua_o_nang"
+      ],
+      "rows": 1,
+      "hash": "3422af2f9e29"
+    }
+  ],
+  "mysql/05-khac-biet-cu-phap#000e62e61e43": [
+    {
+      "columns": [
+        "city",
+        "name",
+        "so_don"
+      ],
+      "rows": 5,
+      "hash": "66d7a229bd83"
+    }
+  ],
+  "mysql/05-khac-biet-cu-phap#1220565da437": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "price"
+      ],
+      "rows": 2,
+      "hash": "077599354d6d"
+    }
+  ],
+  "mysql/05-khac-biet-cu-phap#2867f42c489e": [
+    {
+      "columns": [
+        "name",
+        "phone",
+        "lien_he",
+        "lien_he_ws",
+        "sdt"
+      ],
+      "rows": 2,
+      "hash": "a1ae5c18e820"
+    }
+  ],
+  "mysql/05-khac-biet-cu-phap#38e7f4887f50": [
+    {
+      "columns": [
+        "name",
+        "tinh_trang"
+      ],
+      "rows": 2,
+      "hash": "924d17a58e0c"
+    }
+  ],
+  "mysql/05-khac-biet-cu-phap#8b88c5744d8a": [
+    {
+      "columns": [
+        "name",
+        "city"
+      ],
+      "rows": 1,
+      "hash": "a22bec605b77"
+    }
+  ],
+  "mysql/05-khac-biet-cu-phap#a740a11ff09a": [
+    {
+      "columns": [
+        "id",
+        "shipped_on"
+      ],
+      "rows": 4,
+      "hash": "a2afdf5d2860"
+    }
+  ],
+  "mysql/06-auto-increment-upsert#1358db18a883": [
+    {
+      "columns": [
+        "id",
+        "customer_id",
+        "product_id",
+        "so_luong"
+      ],
+      "rows": 2,
+      "hash": "0db9c6220b19"
+    }
+  ],
+  "mysql/06-auto-increment-upsert#64dfdd8679d9": [
+    {
+      "columns": [
+        "ma_moi"
+      ],
+      "rows": 1,
+      "hash": "f53ce3883d7d"
+    },
+    {
+      "columns": [
+        "id",
+        "product_id",
+        "so_sao"
+      ],
+      "rows": 3,
+      "hash": "b7daf3e2d9b4"
+    }
+  ],
+  "mysql/06-auto-increment-upsert#a2a23c6253c2": [
+    {
+      "columns": [
+        "id",
+        "customer_id",
+        "product_id",
+        "so_luong"
+      ],
+      "rows": 3,
+      "hash": "21d706fa6887"
+    }
+  ],
+  "mysql/06-auto-increment-upsert#ecfee01bfb2d": [
+    {
+      "columns": [
+        "id",
+        "customer_id",
+        "product_id",
+        "so_luong"
+      ],
+      "rows": 3,
+      "hash": "a59a8e7ab6f0"
+    }
+  ],
+  "mysql/07-innodb#0f8ead4f6c95": [
+    {
+      "columns": [
+        "id",
+        "id",
+        "name"
+      ],
+      "rows": 3,
+      "hash": "37083487d4aa"
+    }
+  ],
+  "mysql/07-innodb#a3dc3ca5d411": [
+    {
+      "columns": [
+        "id",
+        "ghi_chu"
+      ],
+      "rows": 3,
+      "hash": "fdb6cfcb65e5"
+    }
+  ],
+  "mysql/07-innodb#a41952ad08cf": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "09c07014a43c"
+    }
+  ],
+  "mysql/07-innodb#a7c69710ad83": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "60222665d787"
+    }
+  ],
+  "mysql/08-index-explain#004e5201f3f1": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "2607033babf9"
+    }
+  ],
+  "mysql/08-index-explain#17998ee82e06": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "3db633c150ed"
+    },
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "151daf248d11"
+    },
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "2607033babf9"
+    }
+  ],
+  "mysql/08-index-explain#24bbf23d8881": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "da79e700e46b"
+    }
+  ],
+  "mysql/08-index-explain#6a0f9254865b": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "58e0b7993d9e"
+    }
+  ],
+  "mysql/09-json#06a9f26232d3": [
+    {
+      "columns": [
+        "name",
+        "cach_xay"
+      ],
+      "rows": 5,
+      "hash": "b7057dd9d499"
+    }
+  ],
+  "mysql/09-json#0809c58ca75a": [
+    {
+      "columns": [
+        "name",
+        "rang_json",
+        "rang",
+        "tinh",
+        "cach_xay"
+      ],
+      "rows": 3,
+      "hash": "faaab350e4a3"
+    }
+  ],
+  "mysql/09-json#27a632f1476f": [
+    {
+      "columns": [
+        "name",
+        "khoi_luong",
+        "nong_trai"
+      ],
+      "rows": 2,
+      "hash": "075e1940f4e9"
+    }
+  ],
+  "mysql/09-json#616ef2684ee6": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "f50be35e8c3d"
+    }
+  ],
+  "mysql/09-json#dd6092798ac0": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "attrs"
+      ],
+      "rows": 3,
+      "hash": "77a13eefcfff"
+    }
+  ],
+  "mysql/10-window-cte#10f1ae106c49": [
+    {
+      "columns": [
+        "thang",
+        "doanh_thu",
+        "tong_3_thang"
+      ],
+      "rows": 8,
+      "hash": "6ec5c4036ef6"
+    }
+  ],
+  "mysql/10-window-cte#69716783bbae": [
+    {
+      "columns": [
+        "id",
+        "ordered_on",
+        "don_truoc",
+        "don_sau"
+      ],
+      "rows": 4,
+      "hash": "d312f8338260"
+    }
+  ],
+  "mysql/10-window-cte#81c48e31ac53": [
+    {
+      "columns": [
+        "category",
+        "tong",
+        "luy_ke"
+      ],
+      "rows": 4,
+      "hash": "e171819fefd6"
+    }
+  ],
+  "mysql/10-window-cte#bc3e7fc41a53": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "doi"
+      ],
+      "rows": 6,
+      "hash": "f71e5e46fab5"
+    }
+  ],
+  "mysql/10-window-cte#fc2898b6d8a3": [
+    {
+      "columns": [
+        "status",
+        "so_don",
+        "chua_gui"
+      ],
+      "rows": 4,
+      "hash": "f9e7ca9500ff"
     }
   ],
   "postgres/01-gioi-thieu#488b80633d7c": [

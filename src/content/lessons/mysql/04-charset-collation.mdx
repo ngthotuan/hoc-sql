@@ -1,0 +1,331 @@
+---
+title: Bảng mã và collation
+description: "Hiểu bảng mã utf8mb4 (và vì sao không dùng utf8), collation quyết định việc so sánh và sắp xếp chữ tiếng Việt ra sao, chọn và đặt collation cho cột, và tránh những lỗi so sánh chuỗi hay gặp."
+order: 4
+---
+
+Ở bài 1, MySQL coi `'ha noi'` bằng `'Hà Nội'` và xếp Đà Nẵng ngay sau Cần Thơ. Ở bài 2, tên chị Hà biến thành `Nguyá»…n Thu HÃ` khi nạp file sai bảng mã. Ở bài 3, "Trà ô long" có 10 ký tự nhưng chiếm 12 byte. Cả ba chuyện đều xoay quanh hai khái niệm: **bảng mã** (character set) và **collation**.
+
+Với cửa hàng của chúng ta, hai khái niệm này quyết định nhiều thứ: khách gõ "ca phe" có tìm ra "Cà phê" không, mã giảm giá `SALE10` và `sale10` có bị coi là một, danh sách khách hàng sắp theo thứ tự nào, và bình luận có biểu tượng cảm xúc có lưu được không. Bài này giải thích từ gốc.
+
+## Ký tự, mã số và byte
+
+Máy tính chỉ lưu byte. Để lưu chữ, mỗi ký tự được gán một mã số theo bảng **Unicode** (chữ `a` là số 97, chữ `ộ` là số 7897), rồi mã số đó được ghi thành byte theo một cách mã hóa. Cách phổ biến nhất là **UTF-8**: chữ Latin không dấu dùng 1 byte, chữ có dấu tiếng Việt dùng 2 hoặc 3 byte, biểu tượng cảm xúc (emoji) dùng 4 byte. Trong ô thực hành, `LENGTH` đếm ký tự, còn `LENGTH(CAST(… AS BLOB))` đếm byte, vì `BLOB` là dãy byte thô:
+
+<Playground>
+```sql
+SELECT DISTINCT city,
+       LENGTH(city) AS so_ky_tu,
+       LENGTH(CAST(city AS BLOB)) AS so_byte
+FROM customers
+ORDER BY so_byte DESC, city;
+```
+</Playground>
+
+Kết quả (result set) có 6 thành phố. TP.HCM có 6 ký tự và đúng 6 byte, vì không có chữ nào có dấu. Hải Phòng có 9 ký tự nhưng 12 byte; Đà Nẵng 7 ký tự nhưng 11 byte, vì `Đ`, `à` mỗi chữ 2 byte còn `ẵ` 3 byte. Đây chính là lý do `LENGTH` của MySQL (đếm byte) cho số lớn hơn `CHAR_LENGTH` (đếm ký tự) với tiếng Việt, như bài 3 đã cho thấy.
+
+Ô sau đo từng loại ký tự:
+
+<Playground>
+```sql
+SELECT LENGTH(CAST('a' AS BLOB)) AS chu_a,
+       LENGTH(CAST('à' AS BLOB)) AS chu_a_huyen,
+       LENGTH(CAST('ộ' AS BLOB)) AS chu_o_nang,
+       LENGTH(CAST('☕' AS BLOB)) AS ly_ca_phe,
+       LENGTH(CAST('😀' AS BLOB)) AS mat_cuoi,
+       HEX('ộ') AS byte_cua_o_nang;
+```
+</Playground>
+
+`a` 1 byte, `à` 2 byte, `ộ` 3 byte (`HEX` in mỗi byte thành hai chữ số hệ 16, nên `E1BB99` là ba byte E1, BB, 99), biểu tượng ly cà phê `☕` 3 byte, còn mặt cười `😀` 4 byte. Mọi chữ tiếng Việt đều nằm trong khoảng 1–3 byte; chỉ emoji và một số ký tự hiếm mới cần 4 byte. Chi tiết này quan trọng ở phần sau.
+
+## utf8mb4, không phải utf8
+
+**Bảng mã** (character set) là quy định cách ghi chữ thành byte. MySQL có nhiều bảng mã: `latin1` (mỗi ký tự 1 byte, chỉ đủ cho tiếng Anh và vài thứ tiếng châu Âu, nên không chứa được `ả`, `ọ`, `Đ`), `utf8mb4`, và một cái tên gây nhầm lẫn: `utf8`.
+
+Vì lý do lịch sử, `utf8` của MySQL chỉ là UTF-8 cắt cụt, tối đa 3 byte mỗi ký tự; tên thật của nó là `utf8mb3`. UTF-8 đầy đủ, tối đa 4 byte, có tên `utf8mb4` (mb4: multi-byte 4). Từ MySQL 8.0, `utf8mb4` là mặc định. Thử một bảng (table) đánh giá dùng bảng mã cũ:
+
+<MySQL>
+```sql
+CREATE TABLE danh_gia (
+  id INT PRIMARY KEY,
+  noi_dung VARCHAR(100) CHARACTER SET utf8mb3
+);
+INSERT INTO danh_gia VALUES (1, 'Cà phê ngon ☕');
+INSERT INTO danh_gia VALUES (2, 'Cà phê ngon 😀');
+```
+
+```text
+Query OK, 0 rows affected, 1 warning
+
+Warning (Code 1287): 'utf8mb3' is deprecated and will be removed in a future release. Please use utf8mb4 instead
+
+Query OK, 1 row affected
+
+ERROR 1366 (HY000): Incorrect string value: '\xF0\x9F\x98\x80' for column 'noi_dung' at row 1
+```
+</MySQL>
+
+`CHARACTER SET` đặt bảng mã cho một cột (column). Ngay khi tạo bảng, MySQL đã cảnh báo `utf8mb3` sắp bị bỏ. Đánh giá thứ nhất được lưu: chữ tiếng Việt và `☕` đều vừa 3 byte. Đánh giá thứ hai bị từ chối: bốn byte `F0 9F 98 80` của `😀` không có chỗ trong `utf8mb3`. Đây là cái bẫy kinh điển của các hệ thống tạo từ thời MySQL 5.x: chạy tốt nhiều năm, rồi một ngày khách gửi bình luận có emoji và trang web báo lỗi. Quy tắc đơn giản: **luôn dùng `utf8mb4`**, kể cả khi bạn nghĩ mình không cần emoji.
+
+Ngoài bảng mã của cột, mỗi kết nối cũng có bảng mã riêng: client nói với server "tôi gửi và nhận chữ theo bảng mã nào". Câu `SET NAMES utf8mb4` ở đầu file `shop.mysql.sql` (bài 2) đặt đúng điều đó. Nếu bảng mã của kết nối sai, server đổi chữ sai ngay khi nhận, và dữ liệu hỏng trước cả khi tới cột `utf8mb4`.
+
+## Collation: luật so sánh và sắp xếp
+
+Bảng mã nói chữ được **lưu** thế nào. **Collation** nói chữ được **so sánh và sắp xếp** thế nào: `'A'` có bằng `'a'` không, `'à'` có bằng `'a'` không, `'Đ'` đứng ở đâu. Mỗi collation thuộc về một bảng mã, và tên của nó cho biết luật:
+
+- `utf8mb4_0900_ai_ci`: mặc định của MySQL 8. `0900` là theo bộ quy tắc sắp xếp Unicode 9.0; `ai` (accent-insensitive) là không phân biệt dấu; `ci` (case-insensitive) là không phân biệt hoa thường.
+- `utf8mb4_0900_as_ci`: phân biệt dấu (`as`, accent-sensitive), không phân biệt hoa thường.
+- `utf8mb4_0900_as_cs`: phân biệt cả dấu lẫn hoa thường (`cs`, case-sensitive).
+- `utf8mb4_bin`: so theo mã ký tự, gần giống cách SQLite so mặc định (chỉ khác ở khoảng trắng cuối chuỗi, xem phần Bên trong database).
+- `utf8mb4_vi_0900_ai_ci`, `utf8mb4_vi_0900_as_cs`: luật riêng cho tiếng Việt (phần sau).
+
+Từ khóa (keyword) `COLLATE` cho phép chọn collation ngay trong một biểu thức (expression). Cùng một phép so sánh, năm collation:
+
+<MySQL>
+```sql
+SELECT 'Hà Nội' = 'ha noi' AS ai_ci,
+       'Hà Nội' = 'ha noi' COLLATE utf8mb4_0900_as_ci AS as_ci,
+       'Hà Nội' = 'hà nội' COLLATE utf8mb4_0900_as_ci AS as_ci_2,
+       'Hà Nội' = 'hà nội' COLLATE utf8mb4_0900_as_cs AS as_cs,
+       'Hà Nội' = 'hà nội' COLLATE utf8mb4_bin AS bin;
+```
+
+```text
++-------+-------+---------+-------+-----+
+| ai_ci | as_ci | as_ci_2 | as_cs | bin |
++-------+-------+---------+-------+-----+
+|     1 |     0 |       1 |     0 |   0 |
++-------+-------+---------+-------+-----+
+1 row in set
+```
+</MySQL>
+
+Với collation mặc định (`ai_ci`), `'Hà Nội'` bằng `'ha noi'`. Phân biệt dấu (`as_ci`) thì không bằng nữa, nhưng vẫn bằng `'hà nội'` (cùng dấu, chỉ khác hoa thường). Phân biệt cả hoa thường (`as_cs`) hoặc so byte (`bin`) thì `'Hà Nội'` khác `'hà nội'`.
+
+SQLite cũng có collation, nhưng chỉ ba loại đơn giản: `BINARY` (mặc định, so byte), `NOCASE` và `RTRIM`. `NOCASE` chỉ bỏ qua hoa thường của 26 chữ cái tiếng Anh:
+
+<Playground>
+```sql
+SELECT 'TP.HCM' = 'tp.hcm' COLLATE NOCASE AS khong_dau,
+       'Hà Nội' = 'hà nội' COLLATE NOCASE AS chi_khac_chu_h,
+       'HÀ NỘI' = 'hà nội' COLLATE NOCASE AS chu_co_dau;
+```
+</Playground>
+
+`'TP.HCM'` bằng `'tp.hcm'` (1): chỉ có chữ không dấu. `'Hà Nội'` bằng `'hà nội'` (1) vì hai chuỗi chỉ khác ở chữ `H`, còn `ộ` giống nhau. Nhưng `'HÀ NỘI'` khác `'hà nội'` (0): `NOCASE` không biết `À` là chữ hoa của `à`. Trong ô thực hành, đừng trông vào `NOCASE` cho chữ có dấu.
+
+## Collation tiếng Việt
+
+Bài 1 đã nhắc: collation mặc định coi `Đ` là `D`, nên xếp Đặng Gia Linh trước Dương Hải Yến, khác từ điển tiếng Việt (D đứng trước Đ). MySQL 8 có collation riêng cho tiếng Việt:
+
+<MySQL>
+```sql
+SELECT name
+FROM customers
+ORDER BY name COLLATE utf8mb4_vi_0900_ai_ci;
+```
+
+```text
++------------------+
+| name             |
++------------------+
+| Bùi Anh Tuấn     |
+| Dương Hải Yến    |
+| Đặng Gia Linh    |
+| Hoàng Mai Anh    |
+| Lê Bảo Ngọc      |
+| Lý Kim Chi       |
+| Ngô Đức Thịnh    |
+| Nguyễn Thu Hà    |
+| Phạm Quốc Huy    |
+| Trần Minh Khoa   |
+| Trịnh Quang Vinh |
+| Võ Thanh Tâm     |
++------------------+
+12 rows in set
+```
+</MySQL>
+
+Dương Hải Yến giờ đứng trước Đặng Gia Linh, đúng thứ tự từ điển. Collation tiếng Việt coi `ă`, `â`, `đ`, `ê`, `ô`, `ơ`, `ư` là **chữ cái riêng**, chỉ có năm dấu thanh (huyền, sắc, hỏi, ngã, nặng) là "dấu" theo nghĩa `ai`. Hệ quả khi so sánh:
+
+<MySQL>
+```sql
+SELECT 'Hà' = 'ha' COLLATE utf8mb4_vi_0900_ai_ci AS bo_dau_thanh,
+       'Nội' = 'nôi' COLLATE utf8mb4_vi_0900_ai_ci AS cung_chu_o_mu,
+       'Nội' = 'noi' COLLATE utf8mb4_vi_0900_ai_ci AS o_mu_va_o,
+       'Đà' = 'da' COLLATE utf8mb4_vi_0900_ai_ci AS d_va_dd;
+```
+
+```text
++--------------+---------------+-----------+---------+
+| bo_dau_thanh | cung_chu_o_mu | o_mu_va_o | d_va_dd |
++--------------+---------------+-----------+---------+
+|            1 |             1 |         0 |       0 |
++--------------+---------------+-----------+---------+
+1 row in set
+```
+</MySQL>
+
+`'Hà'` bằng `'ha'` (bỏ qua dấu huyền), `'Nội'` bằng `'nôi'` (bỏ qua dấu nặng, cùng chữ `ô`). Nhưng `'Nội'` khác `'noi'` vì `ô` và `o` là hai chữ khác nhau, và `'Đà'` khác `'da'`. Nghĩa là với collation tiếng Việt, khách gõ "ha noi" **không** tìm ra "Hà Nội".
+
+Vậy chọn collation nào? Không có đáp án chung:
+
+- Cột cần **sắp xếp đúng tiếng Việt** (tên khách, tên sản phẩm in ra báo cáo): `utf8mb4_vi_0900_ai_ci`.
+- Cột cần **tìm kiếm dễ dãi**, khách gõ không dấu vẫn ra: `utf8mb4_0900_ai_ci` mặc định. (Tìm kiếm thật sự tốt cho tiếng Việt thường cần thêm một cột chữ không dấu hoặc công cụ tìm kiếm riêng.)
+- Cột là **mã** (mã giảm giá, mã đơn, mật khẩu đã băm) mà hoa thường có ý nghĩa: `utf8mb4_0900_as_cs` hoặc `utf8mb4_bin`.
+
+## Đặt collation ở đâu
+
+Collation (và bảng mã) được đặt theo bốn cấp, cấp dưới thừa hưởng cấp trên nếu không ghi gì: server → database → bảng → cột. Thường bạn để server, database và bảng ở mặc định, rồi ghi riêng cho những cột cần luật khác:
+
+<MySQL>
+```sql
+CREATE TABLE ma_giam_gia (
+  ma VARCHAR(20) COLLATE utf8mb4_0900_as_cs PRIMARY KEY,
+  giam INT NOT NULL
+);
+INSERT INTO ma_giam_gia VALUES ('SALE10', 10), ('sale10', 20);
+SELECT ma, giam
+FROM ma_giam_gia
+WHERE ma = 'sale10';
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 2 rows affected
+Records: 2  Duplicates: 0  Warnings: 0
+
++--------+------+
+| ma     | giam |
++--------+------+
+| sale10 |   20 |
++--------+------+
+1 row in set
+```
+</MySQL>
+
+Cột `ma` phân biệt hoa thường, nên `SALE10` và `sale10` là hai mã khác nhau, và tìm `'sale10'` chỉ ra đúng một hàng (row). Với cột có sẵn, đổi collation bằng `ALTER TABLE customers MODIFY city VARCHAR(50) COLLATE utf8mb4_vi_0900_ai_ci NOT NULL;` (phải ghi lại đủ kiểu và ràng buộc của cột), hoặc đổi cả bảng bằng `ALTER TABLE products CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_vi_0900_ai_ci;`. `SHOW FULL COLUMNS FROM <bảng>` cho biết collation của từng cột.
+
+Collation của cột quyết định cả `LIKE`. Đây là điều bài cơ bản 6 đã hẹn: trên MySQL với collation mặc định, `WHERE name LIKE 'ca phe%'` tìm ra đủ 4 sản phẩm "Cà phê…". Sau khi đổi bảng `products` sang `utf8mb4_vi_0900_ai_ci`, cùng câu đó ra `Empty set` (cách client báo 0 hàng), vì `e` khác `ê` theo luật tiếng Việt; phải viết `'cà phê%'`. Trong ô thực hành SQLite, `LIKE` còn chặt hơn:
+
+<Playground>
+```sql
+SELECT name
+FROM products
+WHERE name LIKE 'CÀ PHÊ%';
+```
+</Playground>
+
+Ô thực hành trả về 0 hàng. `LIKE` của SQLite bỏ qua hoa thường của chữ không dấu (`C` khớp `c`, `P` khớp `p`), nhưng `À` không khớp `à` và `Ê` không khớp `ê`. Đổi mẫu thành `'cà phê%'` thì ra đủ 4 hàng.
+
+## Bên trong database: collation và index
+
+Khi so sánh hai chuỗi, MySQL không so byte mà đổi mỗi chuỗi thành một dãy **trọng số** theo collation, rồi so các dãy đó. Với `utf8mb4_0900_ai_ci`, `a`, `A`, `à`, `Ả` có cùng trọng số, nên chúng bằng nhau; với `_bin`, trọng số chính là byte.
+
+Index (chỉ mục) trên cột chữ được sắp theo đúng các trọng số này. Ba hệ quả cần biết:
+
+- **Ràng buộc (constraint) `UNIQUE` và khóa chính (primary key) dùng collation của cột.** Trên cột mặc định `ai_ci`, `'SALE10'` và `'sale10'` là trùng: thêm cái thứ hai báo `ERROR 1062 (23000): Duplicate entry 'sale10' for key 'ma_giam_gia.PRIMARY'`. Tương tự, hai email chỉ khác hoa thường không cùng tồn tại được (thường đó là điều bạn muốn).
+- **Đổi collation của cột là dựng lại index.** Trên bảng lớn, câu `ALTER TABLE` có thể chạy lâu.
+- **Khoảng trắng cuối chuỗi.** Các collation `0900` là `NO PAD`: `'a'` khác `'a '`. Các collation cũ như `utf8mb4_general_ci`, và cả `utf8mb4_bin`, là `PAD SPACE`: bỏ qua khoảng trắng cuối, nên `'a' = 'a '` là đúng. Cột `Pad_attribute` của `SHOW COLLATION` cho biết điều này.
+
+Thêm `COLLATE` khác collation của cột vào điều kiện (condition) `WHERE` có thể khiến MySQL không dùng được index của cột đó; bài 8 sẽ cho thấy bằng `EXPLAIN`.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Dùng utf8 thay cho utf8mb4">
+`CHARACTER SET utf8` là `utf8mb3`: lưu được tiếng Việt nhưng từ chối emoji với `ERROR 1366: Incorrect string value: '\xF0\x9F…'`. Bảng tạo từ thời MySQL 5.x, hay câu `CREATE TABLE` chép từ hướng dẫn cũ, thường mắc lỗi này. Kiểm tra bằng `SHOW FULL COLUMNS`, sửa bằng `ALTER TABLE … CONVERT TO CHARACTER SET utf8mb4`.
+</Callout>
+
+<Callout type="warn" title="Illegal mix of collations">
+Hai cột khác collation không so sánh trực tiếp được. Nối cột `city` (mặc định `utf8mb4_0900_ai_ci`) với một cột `utf8mb4_vi_0900_ai_ci` báo `ERROR 1267 (HY000): Illegal mix of collations (utf8mb4_vi_0900_ai_ci,IMPLICIT) and (utf8mb4_0900_ai_ci,IMPLICIT) for operation '='`. Lỗi này hay xuất hiện khi các bảng được tạo ở những thời điểm khác nhau với mặc định khác nhau. Sửa tạm bằng `ON t.ten = c.city COLLATE utf8mb4_vi_0900_ai_ci`; sửa gốc bằng cách thống nhất collation của các cột hay nối với nhau.
+</Callout>
+
+<Callout type="warn" title="Mã phân biệt hoa thường trên cột ai_ci">
+Mã giảm giá, mã xác nhận, token: nếu cột dùng collation mặc định, `WHERE ma = 'sale10'` khớp cả `SALE10`, và `UNIQUE` chặn hai mã chỉ khác hoa thường. Với những cột mà hoa thường có nghĩa, đặt `COLLATE utf8mb4_0900_as_cs` (hoặc `_bin`) ngay khi tạo bảng.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Bảng mã | UTF-8 | thường là UTF-8, đặt khi tạo database | `utf8mb4` mặc định; `utf8` là `utf8mb3` cũ |
+| So sánh mặc định | so byte (`BINARY`) | phân biệt hoa thường và dấu | không phân biệt hoa thường và dấu (`0900_ai_ci`) |
+| Bỏ qua hoa thường | `COLLATE NOCASE` (chỉ chữ không dấu) | `ILIKE`, `LOWER()` | mặc định đã bỏ qua |
+| Sắp xếp tiếng Việt | theo mã ký tự | tùy collation của hệ điều hành/ICU | `utf8mb4_vi_0900_ai_ci` |
+| Đếm ký tự / byte | `LENGTH` / `LENGTH(CAST(… AS BLOB))` | `LENGTH` / `OCTET_LENGTH` | `CHAR_LENGTH` / `LENGTH` |
+
+## Tóm tắt
+
+- Mỗi ký tự có một mã Unicode; UTF-8 ghi mã đó bằng 1–4 byte (chữ không dấu 1, chữ có dấu tiếng Việt 2–3, emoji 4).
+- Bảng mã (`CHARACTER SET`) quy định cách lưu chữ. Luôn dùng `utf8mb4`; `utf8` của MySQL là `utf8mb3`, từ chối ký tự 4 byte như emoji. Kết nối cũng có bảng mã riêng (`SET NAMES utf8mb4`).
+- Collation quy định cách so sánh và sắp xếp: `ai`/`as` (dấu), `ci`/`cs` (hoa thường), `bin` (byte). Mặc định `utf8mb4_0900_ai_ci` coi `'ha noi'` bằng `'Hà Nội'`, `Đ` là `D`.
+- `utf8mb4_vi_0900_ai_ci` sắp đúng từ điển tiếng Việt, chỉ bỏ qua dấu thanh, coi `ă â đ ê ô ơ ư` là chữ riêng (`'Nội'` khác `'noi'`). Chọn collation theo việc cột dùng để làm gì: sắp xếp, tìm kiếm hay làm mã.
+- Collation đặt theo cấp server → database → bảng → cột, hoặc trong biểu thức bằng `COLLATE`; nó quyết định `=`, `LIKE`, `ORDER BY`, `UNIQUE` và thứ tự trong index. Hai cột khác collation so sánh với nhau báo `Illegal mix of collations`.
+- SQLite chỉ có `BINARY`, `NOCASE` (chữ không dấu) và `RTRIM`; `LENGTH(CAST(… AS BLOB))` đếm byte.
+
+## Bài tập
+
+<Exercise hint="Nhớ lại SQLite có collation nào bỏ qua hoa thường, và vì sao nó dùng được với email. Đổi cả hai vế về chữ thường bằng LOWER cũng là một cách.">
+Khách đăng nhập bằng email và gõ `KHOA.TRAN@EXAMPLE.COM` (bật phím viết hoa). Trên MySQL với collation mặc định, `WHERE email = 'KHOA.TRAN@EXAMPLE.COM'` vẫn tìm ra khách. Viết câu tương đương chạy được trong ô thực hành: lấy mã khách và tên của khách có email đó, không phân biệt hoa thường.
+
+```sql
+SELECT id, name
+FROM customers
+WHERE email = 'KHOA.TRAN@EXAMPLE.COM' COLLATE NOCASE;
+```
+</Exercise>
+
+<Exercise hint="Số byte là LENGTH(CAST(name AS BLOB)), số ký tự là LENGTH(name). Điều kiện đặt trên hiệu của hai số đó.">
+Mỗi chữ có dấu làm tên dài thêm ít nhất 1 byte so với số ký tự. Tìm những sản phẩm mà số byte của tên nhiều hơn số ký tự từ 4 trở lên. Lấy 2 cột theo thứ tự: tên, số byte dôi ra (số byte trừ số ký tự). Sắp theo số byte dôi ra giảm dần, nếu bằng nhau thì theo mã sản phẩm.
+
+```sql
+SELECT name,
+       LENGTH(CAST(name AS BLOB)) - LENGTH(name) AS byte_doi_ra
+FROM products
+WHERE LENGTH(CAST(name AS BLOB)) - LENGTH(name) >= 4
+ORDER BY byte_doi_ra DESC, id;
+```
+</Exercise>
+
+<Exercise hint="Gom các mã theo dạng chữ thường của chúng: GROUP BY LOWER(ma). Nhóm nào có nhiều hơn một mã là nhóm sẽ bị coi là trùng." starter={"CREATE TABLE ma_giam_gia (\n  ma TEXT PRIMARY KEY,\n  giam INTEGER NOT NULL\n);\nINSERT INTO ma_giam_gia (ma, giam) VALUES\n  ('SALE10', 10), ('sale10', 20),\n  ('TET2026', 15), ('Tet2026', 25), ('tet2026', 30),\n  ('FREESHIP', 0), ('VIP', 5);\n\nSELECT ma AS ma_chung,\n       COUNT(*) AS so_ma,\n       MAX(giam) - MIN(giam) AS lech\nFROM ma_giam_gia\nGROUP BY ma\nHAVING COUNT(*) > 1\nORDER BY ma_chung;"}>
+Bảng mã giảm giá cũ (trên SQLite) có các mã chỉ khác hoa thường. Khi chuyển sang MySQL với cột `ma` dùng collation mặc định `ai_ci`, những mã đó sẽ bị coi là trùng khóa chính. Câu kiểm tra có sẵn trong ô làm bài muốn liệt kê các nhóm sẽ trùng nhưng ra 0 hàng. Sửa phần `SELECT` để mỗi nhóm hiện 3 cột: mã viết thường, số mã trong nhóm, chênh lệch giữa mức giảm cao nhất và thấp nhất; sắp theo mã viết thường.
+
+```sql
+CREATE TABLE ma_giam_gia (
+  ma TEXT PRIMARY KEY,
+  giam INTEGER NOT NULL
+);
+INSERT INTO ma_giam_gia (ma, giam) VALUES
+  ('SALE10', 10), ('sale10', 20),
+  ('TET2026', 15), ('Tet2026', 25), ('tet2026', 30),
+  ('FREESHIP', 0), ('VIP', 5);
+
+SELECT LOWER(ma) AS ma_chung,
+       COUNT(*) AS so_ma,
+       MAX(giam) - MIN(giam) AS lech
+FROM ma_giam_gia
+GROUP BY LOWER(ma)
+HAVING COUNT(*) > 1
+ORDER BY ma_chung;
+```
+</Exercise>
+
+<Exercise hint="Nối customers với orders, lọc theo thành phố viết đúng như trong dữ liệu. Đếm đơn bằng COUNT, gom theo khách.">
+Một báo cáo trên MySQL viết `WHERE c.city = 'da nang'` và vẫn chạy đúng nhờ collation mặc định. Viết lại cho ô thực hành (so sánh theo byte): với mỗi khách ở Đà Nẵng, lấy 3 cột theo thứ tự: mã khách, tên, số đơn đã đặt (mọi trạng thái); sắp theo mã khách.
+
+```sql
+SELECT c.id,
+       c.name,
+       COUNT(*) AS so_don
+FROM customers AS c
+JOIN orders AS o
+  ON o.customer_id = c.id
+WHERE c.city = 'Đà Nẵng'
+GROUP BY c.id, c.name
+ORDER BY c.id;
+```
+</Exercise>
+
+Bạn đã thấy collation làm `=` và `LIKE` của MySQL khác SQL chuẩn. Bài tiếp theo gom các điểm khác biệt còn lại: dấu backtick và nháy kép, `sql_mode`, `IFNULL` và `CONCAT`, cách MySQL viết `LIMIT`, và lỗi GROUP BY quen thuộc với `ONLY_FULL_GROUP_BY`.

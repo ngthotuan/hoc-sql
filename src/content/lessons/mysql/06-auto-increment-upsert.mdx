@@ -1,0 +1,502 @@
+---
+title: AUTO_INCREMENT và UPSERT
+description: "Để MySQL tự cấp mã bằng AUTO_INCREMENT và lấy mã vừa cấp bằng LAST_INSERT_ID; ghi dữ liệu kiểu 'thêm, nếu trùng thì cập nhật' bằng INSERT … ON DUPLICATE KEY UPDATE, và hiểu cái giá của INSERT IGNORE, REPLACE so với ON CONFLICT."
+order: 6
+---
+
+Cửa hàng mở thêm hai tính năng trên trang web: khách viết **đánh giá** sản phẩm, và khách thêm hàng vào **giỏ**. Đánh giá cần một cột (column) mã tự tăng: không ai muốn tự nghĩ ra số 17 hay 18. Giỏ hàng thì có một yêu cầu quen thuộc: khách bấm "Thêm vào giỏ" một sản phẩm đã có trong giỏ thì tăng số lượng, chưa có thì thêm hàng (row) mới.
+
+Bài cơ bản 24 đã cho thấy SQLite tự cấp mã cho cột `INTEGER PRIMARY KEY`. Bài này đi vào cách MySQL làm điều đó với `AUTO_INCREMENT`, rồi đến các câu lệnh (statement) "thêm hoặc cập nhật" (upsert: update + insert) mà MySQL có tới ba kiểu, mỗi kiểu một tính cách.
+
+## AUTO_INCREMENT: để MySQL cấp mã
+
+Khai báo `AUTO_INCREMENT` cho cột khóa chính (primary key), rồi bỏ cột đó khỏi câu `INSERT`; MySQL tự lấy số tiếp theo. Hàm `LAST_INSERT_ID()` cho biết mã vừa được cấp trong kết nối của bạn:
+
+<MySQL>
+```sql
+CREATE TABLE danh_gia (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  product_id INT NOT NULL,
+  so_sao TINYINT NOT NULL
+);
+INSERT INTO danh_gia (product_id, so_sao) VALUES (3, 5);
+SELECT LAST_INSERT_ID() AS ma_moi;
+INSERT INTO danh_gia (product_id, so_sao) VALUES (6, 4), (7, 5), (2, 3);
+SELECT LAST_INSERT_ID() AS ma_moi;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
++--------+
+| ma_moi |
++--------+
+|      1 |
++--------+
+1 row in set
+
+Query OK, 3 rows affected
+Records: 3  Duplicates: 0  Warnings: 0
+
++--------+
+| ma_moi |
++--------+
+|      2 |
++--------+
+1 row in set
+```
+</MySQL>
+
+Đánh giá đầu nhận mã 1. Câu thứ hai thêm 3 hàng, nhận mã 2, 3, 4, nhưng `LAST_INSERT_ID()` trả về **2**: với câu thêm nhiều hàng, nó cho mã của hàng **đầu tiên** trong câu. Ứng dụng thường dùng con số này ngay sau khi thêm, ví dụ thêm một đơn hàng rồi dùng mã đơn để thêm các mục của đơn.
+
+`LAST_INSERT_ID()` tính riêng cho từng kết nối: hai khách cùng gửi đánh giá một lúc, mỗi người nhận đúng mã của mình, không lẫn sang người kia. Đừng thay nó bằng `SELECT MAX(id) FROM danh_gia`: giữa lúc bạn thêm và lúc bạn đọc `MAX`, người khác có thể đã thêm một hàng.
+
+SQLite làm điều tương tự với `INTEGER PRIMARY KEY` và hàm `LAST_INSERT_ROWID()`:
+
+<Playground>
+```sql
+CREATE TABLE danh_gia (
+  id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL,
+  so_sao INTEGER NOT NULL
+);
+INSERT INTO danh_gia (product_id, so_sao) VALUES (3, 5);
+INSERT INTO danh_gia (product_id, so_sao) VALUES (6, 4), (7, 5);
+SELECT LAST_INSERT_ROWID() AS ma_moi;
+SELECT id,
+       product_id,
+       so_sao
+FROM danh_gia;
+```
+</Playground>
+
+Ba đánh giá nhận mã 1, 2, 3. Nhưng `LAST_INSERT_ROWID()` sau câu thêm hai hàng trả về **3**, mã của hàng **cuối**, ngược với MySQL. Code chuyển từ SQLite sang MySQL mà dựa vào con số này sẽ lặng lẽ sai khi thêm nhiều hàng một lúc.
+
+## Mã tự tăng có lỗ hổng
+
+Bộ đếm `AUTO_INCREMENT` chỉ đi lên. Hai tình huống làm nó nhảy:
+
+<MySQL>
+```sql
+INSERT INTO danh_gia (id, product_id, so_sao) VALUES (100, 9, 4);
+INSERT INTO danh_gia (product_id, so_sao) VALUES (11, 5);
+START TRANSACTION;
+INSERT INTO danh_gia (product_id, so_sao) VALUES (1, 2);
+ROLLBACK;
+INSERT INTO danh_gia (product_id, so_sao) VALUES (4, 4);
+SELECT id, product_id
+FROM danh_gia
+WHERE id > 4;
+```
+
+```text
+Query OK, 1 row affected
+
+Query OK, 1 row affected
+
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
++-----+------------+
+| id  | product_id |
++-----+------------+
+| 100 |          9 |
+| 101 |         11 |
+| 103 |          4 |
++-----+------------+
+3 rows in set
+```
+</MySQL>
+
+Ghi mã 100 bằng tay thì bộ đếm nhảy theo: đánh giá tự cấp kế tiếp nhận 101, không phải 5. Rồi một transaction (giao dịch) thêm hàng mã 102 nhưng `ROLLBACK` (MySQL nhận `START TRANSACTION` hoặc `BEGIN`, nhưng không nhận `BEGIN TRANSACTION` như SQLite; bài cơ bản 30): hàng biến mất, nhưng mã 102 **không được trả lại**. Đánh giá sau nhận 103. MySQL làm vậy để nhiều kết nối cùng thêm hàng mà không phải chờ nhau: một mã đã phát là đã phát.
+
+Vì vậy, mã tự tăng bảo đảm **không trùng** và **tăng dần**, không bảo đảm **liền mạch**. Đừng dùng nó làm số hóa đơn theo quy định (phải liên tục), cũng đừng đếm số hàng bằng `MAX(id)`. Từ MySQL 8.0, bộ đếm được lưu lại khi server khởi động lại; các bản cũ hơn tính lại bộ đếm bằng `MAX(id) + 1` lúc khởi động, nên một mã đã bị xóa có thể được dùng lại.
+
+## INSERT … ON DUPLICATE KEY UPDATE
+
+Quay lại giỏ hàng. Bảng (table) `gio_hang` có ràng buộc (constraint) `UNIQUE (customer_id, product_id)`: mỗi khách chỉ có một hàng cho mỗi sản phẩm. Thêm vào giỏ là: chưa có thì thêm, đã có thì cộng số lượng. MySQL viết điều đó trong một câu:
+
+<MySQL>
+```sql
+CREATE TABLE gio_hang (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  customer_id INT NOT NULL,
+  product_id INT NOT NULL,
+  so_luong INT NOT NULL,
+  UNIQUE (customer_id, product_id)
+);
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 3, 1)
+  AS moi
+  ON DUPLICATE KEY UPDATE so_luong = gio_hang.so_luong + moi.so_luong;
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 3, 2)
+  AS moi
+  ON DUPLICATE KEY UPDATE so_luong = gio_hang.so_luong + moi.so_luong;
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 3, 0)
+  AS moi
+  ON DUPLICATE KEY UPDATE so_luong = gio_hang.so_luong + moi.so_luong;
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 9, 4)
+  AS moi
+  ON DUPLICATE KEY UPDATE so_luong = gio_hang.so_luong + moi.so_luong;
+SELECT id,
+       customer_id,
+       product_id,
+       so_luong
+FROM gio_hang;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
+Query OK, 2 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
++----+-------------+------------+----------+
+| id | customer_id | product_id | so_luong |
++----+-------------+------------+----------+
+|  1 |           8 |          3 |        3 |
+|  4 |           8 |          9 |        4 |
++----+-------------+------------+----------+
+2 rows in set
+```
+</MySQL>
+
+Đọc từng câu:
+
+- `AS moi` đặt bí danh (alias) cho hàng đang định thêm, để phần `UPDATE` nhắc tới giá trị mới bằng `moi.so_luong`; còn `gio_hang.so_luong` là giá trị đang có trong bảng.
+- Câu đầu: chị Mai Anh (khách 8) chưa có Arabica (sản phẩm 3) trong giỏ, nên MySQL **thêm**: `1 row affected`.
+- Câu thứ hai: cặp (8, 3) đã có, thêm sẽ vi phạm `UNIQUE`, nên MySQL chuyển sang **cập nhật** hàng đó: 1 + 2 = 3. Client báo `2 rows affected`: đây là quy ước của MySQL, 1 nghĩa là thêm mới, 2 nghĩa là cập nhật hàng có sẵn.
+- Câu thứ ba cộng 0: hàng trùng được tìm thấy nhưng giá trị không đổi, nên `0 rows affected`.
+- Câu cuối thêm bánh đậu xanh (sản phẩm 9) mới: `1 row affected`.
+
+Nhìn cột `id`: hai hàng có mã **1 và 4**, không phải 1 và 2. Câu thứ hai và thứ ba đều "định thêm" một hàng nên MySQL đã cấp sẵn mã 2 và 3 trước khi phát hiện trùng; khi chuyển sang cập nhật, hai mã đó bỏ phí. Bảng giỏ hàng bị cập nhật nhiều sẽ có mã nhảy rất xa: bình thường, chỉ cần đừng ngạc nhiên.
+
+<Callout type="note">
+Trong code cũ bạn sẽ gặp cách viết `ON DUPLICATE KEY UPDATE so_luong = so_luong + VALUES(so_luong)`, với `VALUES(cột)` là giá trị mới. Từ MySQL 8.0.20, cách này chạy được nhưng kèm cảnh báo `'VALUES function' is deprecated`; dùng bí danh `AS moi` như trên.
+</Callout>
+
+SQLite và PostgreSQL viết cùng ý bằng cú pháp `ON CONFLICT` (do PostgreSQL đặt ra, SQLite dùng theo): chỉ rõ cột nào có thể trùng, dùng `excluded` để nhắc tới hàng mới, và `gio_hang.so_luong` cho giá trị đang có. PostgreSQL bắt ghi tên bảng trước cột cũ như vậy (không ghi thì báo `column reference "so_luong" is ambiguous`); SQLite không bắt, nhưng viết đủ thì câu chạy được trên cả hai:
+
+<Playground>
+```sql
+CREATE TABLE gio_hang (
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL,
+  product_id INTEGER NOT NULL,
+  so_luong INTEGER NOT NULL,
+  UNIQUE (customer_id, product_id)
+);
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 3, 1)
+ON CONFLICT (customer_id, product_id) DO UPDATE SET so_luong = gio_hang.so_luong + excluded.so_luong;
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 3, 2)
+ON CONFLICT (customer_id, product_id) DO UPDATE SET so_luong = gio_hang.so_luong + excluded.so_luong;
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 9, 4)
+ON CONFLICT (customer_id, product_id) DO UPDATE SET so_luong = gio_hang.so_luong + excluded.so_luong;
+SELECT id,
+       customer_id,
+       product_id,
+       so_luong
+FROM gio_hang;
+```
+</Playground>
+
+Cùng kết quả về số lượng: Arabica 3, bánh đậu xanh 4. Khác ở mã: SQLite cho 1 và 2, không bỏ phí mã nào. Khác quan trọng hơn ở cú pháp: `ON CONFLICT (customer_id, product_id)` nói rõ **ràng buộc nào** được phép kích hoạt việc cập nhật. `ON DUPLICATE KEY UPDATE` của MySQL không cho chọn: trùng **bất kỳ** khóa chính hay `UNIQUE` nào của bảng cũng chuyển sang cập nhật. Bảng có hai ràng buộc `UNIQUE` (ví dụ mã và email) thì một câu upsert có thể cập nhật nhầm hàng trùng ở ràng buộc bạn không nghĩ tới.
+
+## INSERT IGNORE: bỏ qua mọi lỗi
+
+Đôi khi bạn chỉ muốn "thêm nếu chưa có, có rồi thì thôi". MySQL có `INSERT IGNORE`:
+
+<MySQL>
+```sql
+INSERT IGNORE INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 3, 5), (10, 2, 1);
+```
+
+```text
+Query OK, 1 row affected, 1 warning
+Records: 2  Duplicates: 1  Warnings: 1
+
+Warning (Code 1062): Duplicate entry '8-3' for key 'gio_hang.customer_id'
+```
+</MySQL>
+
+Hàng (8, 3) đã có nên bị bỏ qua, lỗi trùng khóa thành một cảnh báo; hàng (10, 2) mới được thêm. Nghe tiện, nhưng `IGNORE` không chỉ bỏ qua lỗi trùng khóa: nó biến **gần như mọi lỗi** của dữ liệu thành cảnh báo, như khi tắt chế độ nghiêm ngặt ở bài 5:
+
+<MySQL>
+```sql
+CREATE TABLE ten_ngan (id INT PRIMARY KEY, ten VARCHAR(5));
+INSERT IGNORE INTO ten_ngan VALUES (1, 'Trà ô long');
+SELECT id, ten
+FROM ten_ngan;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 1 row affected, 1 warning
+
+Warning (Code 1265): Data truncated for column 'ten' at row 1
+
++----+-------+
+| id | ten   |
++----+-------+
+|  1 | Trà ô |
++----+-------+
+1 row in set
+```
+</MySQL>
+
+Không có `IGNORE`, câu này báo `Data too long` và không ghi gì. Có `IGNORE`, tên bị cắt còn `Trà ô` mà câu vẫn "thành công". Vì vậy, khi chỉ muốn bỏ qua hàng trùng, an toàn hơn là `INSERT … ON DUPLICATE KEY UPDATE id = id` (cập nhật không đổi gì, các lỗi khác vẫn là lỗi).
+
+SQLite có `INSERT OR IGNORE`, còn `ON CONFLICT DO NOTHING` chạy trên cả SQLite lẫn PostgreSQL. Cả hai không cắt dữ liệu như MySQL, nhưng khác nhau ở một chỗ: `ON CONFLICT DO NOTHING` chỉ bỏ qua hàng trùng khóa, còn `INSERT OR IGNORE` của SQLite lặng lẽ bỏ cả hàng vi phạm `NOT NULL` hay `CHECK`, không báo gì. Khi chỉ muốn bỏ qua hàng trùng, dùng `ON CONFLICT DO NOTHING`:
+
+<Playground>
+```sql
+CREATE TABLE gio_hang (
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL,
+  product_id INTEGER NOT NULL,
+  so_luong INTEGER NOT NULL,
+  UNIQUE (customer_id, product_id)
+);
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 3, 3);
+INSERT OR IGNORE INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 3, 5), (10, 2, 1);
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (12, 6, 2)
+ON CONFLICT DO NOTHING;
+SELECT id,
+       customer_id,
+       product_id,
+       so_luong
+FROM gio_hang;
+```
+</Playground>
+
+Giỏ có 3 hàng: (8, 3) giữ nguyên số lượng 3, vì hàng (8, 3, 5) bị bỏ qua; (10, 2) được thêm bởi `INSERT OR IGNORE`; (12, 6) được thêm bởi `ON CONFLICT DO NOTHING`, cách viết SQLite và PostgreSQL cùng hiểu.
+
+## REPLACE: xóa rồi thêm
+
+Kiểu thứ ba là `REPLACE INTO`: nếu hàng mới trùng khóa với hàng cũ, MySQL **xóa** hàng cũ rồi **thêm** hàng mới. Nghe giống cập nhật, nhưng không phải:
+
+<MySQL>
+```sql
+REPLACE INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 9, 1);
+SELECT id,
+       customer_id,
+       product_id,
+       so_luong
+FROM gio_hang;
+```
+
+```text
+Query OK, 2 rows affected
+
++----+-------------+------------+----------+
+| id | customer_id | product_id | so_luong |
++----+-------------+------------+----------+
+|  1 |           8 |          3 |        3 |
+|  5 |          10 |          2 |        1 |
+|  7 |           8 |          9 |        1 |
++----+-------------+------------+----------+
+3 rows in set
+```
+</MySQL>
+
+Hàng bánh đậu xanh của khách 8 trước đó có mã 4; sau `REPLACE`, nó là một hàng **mới** mã 7. (Câu `INSERT IGNORE` hai hàng trước đó đã cấp sẵn mã 5 và 6; hàng trùng bị bỏ qua nên mã 6 bỏ phí, thêm một lỗ hổng.) `2 rows affected` nghĩa là một hàng bị xóa và một hàng được thêm. Hệ quả:
+
+- Cột nào không ghi trong `REPLACE` sẽ nhận giá trị mặc định, không giữ giá trị cũ.
+- Mã thay đổi; bảng khác đang trỏ tới mã cũ sẽ trỏ vào khoảng không.
+- Nếu hàng cũ đang được khóa ngoại (foreign key) trỏ tới, việc xóa bị chặn. `REPLACE INTO products (id, …) VALUES (2, …)` để đổi giá Robusta báo `ERROR 1451 (23000): Cannot delete or update a parent row: a foreign key constraint fails`, vì các mục đơn hàng (`order_items`) đang trỏ tới sản phẩm 2. Cùng ý đó viết bằng `INSERT … AS moi ON DUPLICATE KEY UPDATE price = moi.price` thì chạy được.
+
+SQLite cũng có `REPLACE INTO` với cùng cách làm, xóa rồi thêm:
+
+<Playground>
+```sql
+CREATE TABLE gio_hang (
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL,
+  product_id INTEGER NOT NULL,
+  so_luong INTEGER NOT NULL,
+  UNIQUE (customer_id, product_id)
+);
+INSERT INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 3, 3), (8, 9, 4), (10, 2, 1);
+REPLACE INTO gio_hang (customer_id, product_id, so_luong) VALUES (8, 9, 1);
+SELECT id,
+       customer_id,
+       product_id,
+       so_luong
+FROM gio_hang;
+```
+</Playground>
+
+Hàng (8, 9) có mã 2 trước câu `REPLACE`; sau đó nó thành hàng mã 4, với số lượng 1. Khác MySQL ở một điểm: SQLite (ô thực hành bật kiểm tra khóa ngoại; SQLite mặc định không kiểm) kiểm khóa ngoại sau khi cả câu chạy xong, nên `REPLACE INTO products` cho sản phẩm 2 trong ô thực hành lại chạy được (hàng mới vẫn mang mã 2, các đơn vẫn có chỗ trỏ tới), nhưng cột nào không ghi vẫn bị đặt lại.
+
+Quy tắc: muốn "thêm hoặc cập nhật", dùng `ON DUPLICATE KEY UPDATE`; chỉ dùng `REPLACE` khi bạn thật sự muốn thay cả hàng và chắc không có gì trỏ tới nó.
+
+## Bên trong database: bộ đếm và khóa trùng
+
+Với bảng InnoDB, bộ đếm `AUTO_INCREMENT` nằm trong bộ nhớ của server, được ghi lại để còn sau khi khởi động lại (MySQL 8.0 trở đi). Khi một câu `INSERT` cần mã, InnoDB lấy mã từ bộ đếm và tăng bộ đếm ngay, trước khi biết câu lệnh có thành công không. Đó là lý do `ROLLBACK`, câu bị lỗi, và câu upsert chuyển sang cập nhật đều để lại lỗ hổng. Đổi lại, nhiều kết nối thêm hàng song song không phải chờ nhau lâu. `SHOW CREATE TABLE danh_gia` cho thấy giá trị tiếp theo của bộ đếm ở cuối định nghĩa bảng, ví dụ `AUTO_INCREMENT=104`.
+
+Với `ON DUPLICATE KEY UPDATE`, InnoDB thử thêm hàng vào khóa chính và từng index (chỉ mục) `UNIQUE`; gặp trùng ở index nào thì lấy hàng đang có ở đó để cập nhật. `REPLACE` thì xóa hàng trùng (kèm mọi kiểm tra khóa ngoại của việc xóa) rồi thêm lại.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Dùng MAX(id) thay cho LAST_INSERT_ID()">
+`SELECT MAX(id) FROM danh_gia` ngay sau khi thêm có thể trả về mã của người khác vừa thêm cùng lúc. `LAST_INSERT_ID()` tính riêng cho kết nối của bạn. Nhớ thêm: với câu thêm nhiều hàng, nó trả về mã của hàng **đầu tiên**, còn `LAST_INSERT_ROWID()` của SQLite trả về mã của hàng cuối.
+</Callout>
+
+<Callout type="warn" title="INSERT IGNORE nuốt cả lỗi dữ liệu">
+`INSERT IGNORE` biến lỗi trùng khóa thành cảnh báo, nhưng cũng biến `Data too long`, giá trị sai kiểu thành dữ liệu bị cắt hay bị đổi. Chỉ muốn bỏ qua hàng trùng thì dùng `ON DUPLICATE KEY UPDATE id = id`, và luôn đọc số cảnh báo trong dòng `Records: … Warnings: …`.
+</Callout>
+
+<Callout type="warn" title="Dùng REPLACE để cập nhật">
+`REPLACE` xóa rồi thêm: đổi mã, đặt lại các cột không ghi về mặc định, và bị khóa ngoại chặn (`ERROR 1451`) nếu hàng cũ đang được trỏ tới. Để cập nhật một hàng có thể đã tồn tại, dùng `INSERT … ON DUPLICATE KEY UPDATE`.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Cột tự tăng | `INTEGER PRIMARY KEY` | `GENERATED … AS IDENTITY` (hoặc `SERIAL`) | `AUTO_INCREMENT` |
+| Mã vừa cấp | `LAST_INSERT_ROWID()` (hàng cuối) | `RETURNING id` | `LAST_INSERT_ID()` (hàng đầu của câu) |
+| Thêm hoặc cập nhật | `ON CONFLICT (cột) DO UPDATE SET … bảng.cột + excluded.cột` | `ON CONFLICT (cột) DO UPDATE SET … bảng.cột + EXCLUDED.cột` | `… AS moi ON DUPLICATE KEY UPDATE … moi.cột` (mọi khóa trùng) |
+| Bỏ qua hàng trùng | `ON CONFLICT DO NOTHING`; `INSERT OR IGNORE` (bỏ cả hàng vi phạm `NOT NULL`, `CHECK`) | `ON CONFLICT DO NOTHING` | `INSERT IGNORE` (biến cả lỗi dữ liệu thành cảnh báo) |
+| Xóa rồi thêm | `REPLACE INTO` | không có | `REPLACE INTO` |
+| Upsert làm mất mã | không | có (sequence đã phát) | có |
+
+## Tóm tắt
+
+- `AUTO_INCREMENT` cấp mã tăng dần cho cột khóa chính; `LAST_INSERT_ID()` cho mã vừa cấp trong kết nối của bạn (câu nhiều hàng: mã của hàng đầu tiên). Không dùng `MAX(id)` thay cho nó.
+- Mã tự tăng không trùng, tăng dần nhưng không liền mạch: ghi mã lớn bằng tay làm bộ đếm nhảy theo, `ROLLBACK` và lỗi không trả lại mã đã phát.
+- `INSERT … AS moi ON DUPLICATE KEY UPDATE cột = …moi.cột` thêm hoặc cập nhật trong một câu; `1 row affected` là thêm, `2` là cập nhật, `0` là trùng nhưng không đổi. Nó kích hoạt với **mọi** khóa chính hay `UNIQUE`, và phí mã tự tăng khi chuyển sang cập nhật. `VALUES(cột)` là cách viết cũ.
+- SQLite và PostgreSQL dùng `ON CONFLICT (cột) DO UPDATE SET … excluded.cột` hoặc `DO NOTHING`, chỉ rõ ràng buộc nào được xét.
+- `INSERT IGNORE` bỏ qua hàng trùng nhưng cũng nuốt lỗi dữ liệu (cắt chữ thành công). `REPLACE INTO` xóa rồi thêm: đổi mã, mất giá trị cột không ghi, bị khóa ngoại chặn.
+
+## Bài tập
+
+<Exercise hint="Mỗi lượt xem là một câu INSERT với số lần 1; bắt trùng ở cặp sản phẩm–ngày rồi cộng vào số đang có." starter={"CREATE TABLE luot_xem (\n  product_id INTEGER NOT NULL,\n  ngay DATE NOT NULL,\n  so_lan INTEGER NOT NULL,\n  PRIMARY KEY (product_id, ngay)\n);\nINSERT INTO luot_xem VALUES (6, '2025-11-20', 3);\n\n-- Viết bốn câu ghi lượt xem ở đây\n\nSELECT product_id,\n       ngay,\n       so_lan\nFROM luot_xem\nORDER BY product_id, ngay;"}>
+Trang web đếm lượt xem mỗi sản phẩm theo ngày trong bảng `luot_xem`, khóa chính `(product_id, ngay)`. Bảng đang ghi trà ô long (sản phẩm 6) được xem 3 lần ngày 2025-11-20. Ghi thêm bốn lượt xem, mỗi lượt một câu: sản phẩm 6 ngày 2025-11-20, sản phẩm 7 ngày 2025-11-20, sản phẩm 6 ngày 2025-11-21, sản phẩm 6 ngày 2025-11-20. Mỗi câu thêm hàng mới với số lần 1, hoặc cộng thêm 1 nếu cặp sản phẩm–ngày đã có. Giữ câu `SELECT` cuối có sẵn trong ô làm bài: mã sản phẩm, ngày, số lần, sắp theo mã sản phẩm rồi ngày.
+
+```sql
+CREATE TABLE luot_xem (
+  product_id INTEGER NOT NULL,
+  ngay DATE NOT NULL,
+  so_lan INTEGER NOT NULL,
+  PRIMARY KEY (product_id, ngay)
+);
+INSERT INTO luot_xem VALUES (6, '2025-11-20', 3);
+
+INSERT INTO luot_xem (product_id, ngay, so_lan) VALUES (6, '2025-11-20', 1)
+ON CONFLICT (product_id, ngay) DO UPDATE SET so_lan = luot_xem.so_lan + excluded.so_lan;
+INSERT INTO luot_xem (product_id, ngay, so_lan) VALUES (7, '2025-11-20', 1)
+ON CONFLICT (product_id, ngay) DO UPDATE SET so_lan = luot_xem.so_lan + excluded.so_lan;
+INSERT INTO luot_xem (product_id, ngay, so_lan) VALUES (6, '2025-11-21', 1)
+ON CONFLICT (product_id, ngay) DO UPDATE SET so_lan = luot_xem.so_lan + excluded.so_lan;
+INSERT INTO luot_xem (product_id, ngay, so_lan) VALUES (6, '2025-11-20', 1)
+ON CONFLICT (product_id, ngay) DO UPDATE SET so_lan = luot_xem.so_lan + excluded.so_lan;
+
+SELECT product_id,
+       ngay,
+       so_lan
+FROM luot_xem
+ORDER BY product_id, ngay;
+```
+</Exercise>
+
+<Exercise hint="Sau một câu thêm nhiều hàng, LAST_INSERT_ROWID() của SQLite là mã của hàng nào? Mỗi câu thêm chi tiết chỉ thêm một hàng." starter={"CREATE TABLE phieu_nhap (\n  id INTEGER PRIMARY KEY,\n  nha_cung_cap TEXT NOT NULL\n);\nCREATE TABLE chi_tiet_phieu (\n  id INTEGER PRIMARY KEY,\n  phieu_id INTEGER NOT NULL REFERENCES phieu_nhap (id),\n  product_id INTEGER NOT NULL,\n  so_luong INTEGER NOT NULL\n);\n\n-- Thêm hai phiếu trong một câu, rồi thêm chi tiết ở đây\n\nSELECT p.id,\n       p.nha_cung_cap,\n       c.product_id,\n       c.so_luong\nFROM phieu_nhap AS p\nLEFT JOIN chi_tiet_phieu AS c\n  ON c.phieu_id = p.id\nORDER BY p.id;"}>
+Kho nhận hàng từ hai nhà cung cấp. Ô làm bài có sẵn bảng phiếu nhập (mã tự cấp) và bảng chi tiết phiếu trỏ tới nó. Viết **một** câu thêm hai phiếu theo đúng thứ tự: `Hợp tác xã trà Thái Nguyên`, rồi `Xưởng bánh Hải Dương`. Ngay sau đó, thêm **một** chi tiết cho phiếu vừa thêm sau cùng (phiếu của xưởng bánh): 100 hộp bánh đậu xanh (sản phẩm 9), dùng `LAST_INSERT_ROWID()` để lấy mã phiếu thay vì gõ số. Giữ câu `SELECT` cuối có sẵn trong ô làm bài: liệt kê mọi phiếu kèm chi tiết (nếu có) với 4 cột mã phiếu, nhà cung cấp, mã sản phẩm, số lượng, sắp theo mã phiếu.
+
+```sql
+CREATE TABLE phieu_nhap (
+  id INTEGER PRIMARY KEY,
+  nha_cung_cap TEXT NOT NULL
+);
+CREATE TABLE chi_tiet_phieu (
+  id INTEGER PRIMARY KEY,
+  phieu_id INTEGER NOT NULL REFERENCES phieu_nhap (id),
+  product_id INTEGER NOT NULL,
+  so_luong INTEGER NOT NULL
+);
+
+INSERT INTO phieu_nhap (nha_cung_cap) VALUES ('Hợp tác xã trà Thái Nguyên'), ('Xưởng bánh Hải Dương');
+INSERT INTO chi_tiet_phieu (phieu_id, product_id, so_luong) VALUES (LAST_INSERT_ROWID(), 9, 100);
+
+SELECT p.id,
+       p.nha_cung_cap,
+       c.product_id,
+       c.so_luong
+FROM phieu_nhap AS p
+LEFT JOIN chi_tiet_phieu AS c
+  ON c.phieu_id = p.id
+ORDER BY p.id;
+```
+</Exercise>
+
+<details>
+<summary>Trên MySQL, câu thêm chi tiết dùng LAST_INSERT_ID() có gắn đúng phiếu không?</summary>
+
+Không. Sau câu thêm hai phiếu, `LAST_INSERT_ID()` của MySQL trả về mã của hàng **đầu tiên** (phiếu của hợp tác xã trà), nên 100 hộp bánh sẽ gắn nhầm vào phiếu trà. Trên MySQL, thêm từng phiếu bằng một câu riêng rồi mới đọc `LAST_INSERT_ID()`.
+</details>
+
+<Exercise hint="Hàng trùng mã cần được cập nhật chứ không bị bỏ qua, và chỉ cập nhật đúng một cột." starter={"INSERT OR IGNORE INTO products (id, name, category, price, stock) VALUES\n  (2, 'Cà phê Robusta 500g', 'Cà phê', 125000, 0),\n  (13, 'Phin giấy lọc', 'Dụng cụ', 30000, 0);\n\nSELECT id,\n       name,\n       price,\n       stock\nFROM products\nWHERE id IN (2, 13)\nORDER BY id;"}>
+Nhà cung cấp gửi bảng giá mới: Robusta (sản phẩm 2) lên 125000 đồng, và một sản phẩm mới là Phin giấy lọc (mã 13, Dụng cụ, 30000 đồng). Câu có sẵn trong ô làm bài thêm được sản phẩm 13 nhưng giá Robusta vẫn như cũ. Sửa để: sản phẩm chưa có thì thêm (tồn kho 0), sản phẩm đã có thì **chỉ** cập nhật giá, giữ nguyên tên, danh mục và **tồn kho** đang có. Giữ câu `SELECT` cuối: mã, tên, giá, tồn kho của sản phẩm 2 và 13, sắp theo mã.
+
+```sql
+INSERT INTO products (id, name, category, price, stock) VALUES
+  (2, 'Cà phê Robusta 500g', 'Cà phê', 125000, 0),
+  (13, 'Phin giấy lọc', 'Dụng cụ', 30000, 0)
+ON CONFLICT (id) DO UPDATE SET price = excluded.price;
+
+SELECT id,
+       name,
+       price,
+       stock
+FROM products
+WHERE id IN (2, 13)
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="INSERT INTO ban_chay (…) SELECT … GROUP BY … rồi ON CONFLICT ở cuối. Với SQLite, nếu ON CONFLICT đứng ngay sau phần FROM, SQLite tưởng đó là ON của một phép nối; tài liệu SQLite khuyên luôn có WHERE (dù chỉ WHERE true). Đề bài này vốn đã cần WHERE." starter={"CREATE TABLE ban_chay (\n  product_id INTEGER PRIMARY KEY,\n  da_ban INTEGER NOT NULL\n);\nINSERT INTO ban_chay VALUES (2, 3), (3, 1), (12, 0);\n\n-- Viết câu cập nhật bảng thống kê ở đây\n\nSELECT product_id, da_ban\nFROM ban_chay\nORDER BY product_id;"}>
+Bảng thống kê `ban_chay` lưu tổng số lượng đã bán của từng sản phẩm, nhưng số liệu đã cũ (sản phẩm 2, 3, 12). Viết **một** câu tính lại tổng số lượng đã bán trong các đơn **đã giao** của từng sản phẩm thuộc danh mục **Cà phê**, rồi ghi vào bảng: sản phẩm đã có hàng thì thay số cũ bằng số mới, chưa có thì thêm. Sản phẩm không thuộc Cà phê giữ nguyên. Giữ câu `SELECT` cuối có sẵn trong ô làm bài: mã sản phẩm, số đã bán, sắp theo mã sản phẩm.
+
+```sql
+CREATE TABLE ban_chay (
+  product_id INTEGER PRIMARY KEY,
+  da_ban INTEGER NOT NULL
+);
+INSERT INTO ban_chay VALUES (2, 3), (3, 1), (12, 0);
+
+INSERT INTO ban_chay (product_id, da_ban)
+SELECT oi.product_id,
+       SUM(oi.quantity)
+FROM order_items AS oi
+JOIN orders AS o
+  ON o.id = oi.order_id
+JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.status = 'đã giao'
+  AND p.category = 'Cà phê'
+GROUP BY oi.product_id
+ON CONFLICT (product_id) DO UPDATE SET da_ban = excluded.da_ban;
+
+SELECT product_id, da_ban
+FROM ban_chay
+ORDER BY product_id;
+```
+</Exercise>
+
+<Callout type="note">
+Trên MySQL, bài tập cuối bọc phần `SELECT` thành một bảng tạm có bí danh để nhắc tới giá trị mới, và cột tổng phải có tên: `INSERT INTO ban_chay (product_id, da_ban) SELECT * FROM (SELECT oi.product_id, SUM(oi.quantity) AS da_ban FROM … GROUP BY oi.product_id) AS moi ON DUPLICATE KEY UPDATE da_ban = moi.da_ban;`. Thiếu `AS da_ban` bên trong thì báo `Unknown column 'moi.da_ban'`.
+</Callout>
+
+Bài tiếp theo mở tầng lưu trữ InnoDB ra: vì sao bảng InnoDB được lưu theo thứ tự khóa chính, và chọn khóa chính là số tăng dần hay UUID ngẫu nhiên thì khác nhau thế nào.

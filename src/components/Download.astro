@@ -1,0 +1,11 @@
+---
+// Link tải một file trong public/ (đi qua withBase để đúng khi deploy dưới thư mục con):
+//   <Download file="datasets/shop.mysql.sql">shop.mysql.sql</Download>
+import { withBase } from '../lib/url';
+interface Props {
+  file: string;
+}
+const { file } = Astro.props;
+---
+
+<a href={withBase(file)} download><slot /></a>

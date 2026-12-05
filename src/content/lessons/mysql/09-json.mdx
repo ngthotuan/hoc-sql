@@ -1,0 +1,325 @@
+---
+title: Kiểu JSON trong MySQL
+description: "Lưu thuộc tính khác nhau của từng loại sản phẩm trong cột JSON, đọc chúng bằng ->, ->> và JSON_EXTRACT, biến mảng JSON thành bảng bằng JSON_TABLE, và đánh index cho một giá trị trong JSON qua cột sinh."
+order: 9
+---
+
+Sản phẩm của cửa hàng mỗi loại có thông tin riêng: cà phê có khối lượng, vùng trồng, độ rang; dụng cụ có chất liệu, dung tích; bánh có hạn dùng. Tạo một cột (column) cho mỗi thông tin thì bảng (table) `products` sẽ đầy cột NULL, và mỗi loại hàng mới lại cần `ALTER TABLE`. Một cách hay dùng trong web là gom phần thông tin "mỗi loại một kiểu" vào một cột **JSON**.
+
+Bài trước đã đọc `EXPLAIN`; bài này dùng lại nó ở phần index (chỉ mục) cho dữ liệu JSON. Bài dùng cột `attrs` thêm vào `products`, cùng dữ liệu với lộ trình PostgreSQL. Các ô thực hành nạp sẵn cột này (`dataset="shop+shop-json"`; SQLite lưu nó trong cột chữ). Để chạy các ví dụ MySQL, tải <Download file="datasets/shop-json.mysql.sql">shop-json.mysql.sql</Download> và nạp vào database `shop` như ở bài 2; file thêm cột `attrs` kiểu `JSON` vào `products`.
+
+## Cột JSON trong MySQL
+
+JSON là cách viết dữ liệu có cấu trúc bằng chữ: đối tượng `{"khóa": giá_trị, …}` (mỗi khóa (key) là tên của một giá trị, khác với khóa chính hay khóa ngoại của bảng), mảng `[…]`, chuỗi trong nháy kép, số, `true`/`false`, `null`. Xem thuộc tính của ba loại cà phê:
+
+<Playground dataset="shop+shop-json">
+```sql
+SELECT id,
+       name,
+       attrs
+FROM products
+WHERE category = 'Cà phê';
+```
+</Playground>
+
+Mỗi hàng (row) có một đối tượng JSON: `weight_g` (khối lượng, gam), `origin` (nguồn gốc, là một đối tượng con có `province` và có thể có `farm`), `roast` (độ rang), `grind` (mảng các cách xay). Arabica (mã 3) là loại cà phê duy nhất có `farm`, Cầu Đất. Trong SQLite, `attrs` chỉ là chữ, được in ra đúng như lúc ghi.
+
+MySQL có kiểu `JSON` thật. Cùng câu đó trên MySQL:
+
+<MySQL>
+```sql
+SELECT id,
+       name,
+       attrs
+FROM products
+WHERE category = 'Cà phê';
+```
+
+```text
++----+---------------------+------------------------------------------------------------------------------------------------------------+
+| id | name                | attrs                                                                                                      |
++----+---------------------+------------------------------------------------------------------------------------------------------------+
+|  2 | Cà phê Robusta 500g | {"grind": ["hạt", "bột"], "roast": "đậm", "origin": {"province": "Đắk Lắk"}, "weight_g": 500}              |
+|  3 | Cà phê Arabica 250g | {"grind": ["hạt"], "roast": "vừa", "origin": {"farm": "Cầu Đất", "province": "Lâm Đồng"}, "weight_g": 250} |
+| 11 | Cà phê Culi 500g    | {"grind": ["hạt", "bột"], "roast": "đậm", "origin": {"province": "Gia Lai"}, "weight_g": 500}              |
++----+---------------------+------------------------------------------------------------------------------------------------------------+
+3 rows in set
+```
+</MySQL>
+
+Cùng dữ liệu nhưng thứ tự khóa đã đổi: MySQL không lưu chữ JSON mà đổi nó sang một dạng nhị phân, sắp lại các khóa (khóa ngắn trước, cùng độ dài thì theo bảng chữ cái), rồi khi in ra thì viết lại theo cách của nó. Với JSON, thứ tự khóa trong đối tượng không có ý nghĩa, nên đừng dựa vào nó.
+
+Lợi ích của kiểu `JSON` là MySQL **kiểm tra** dữ liệu khi ghi. Ghi một chuỗi JSON thiếu dấu `}`:
+
+<MySQL>
+```sql
+UPDATE products
+SET attrs = '{"weight_g": 500, "roast": "đậm"'
+WHERE id = 2;
+```
+
+```text
+ERROR 3140 (22032): Invalid JSON text: "Missing a comma or '}' after an object member." at position 35 in value for column 'products.attrs'.
+```
+</MySQL>
+
+MySQL từ chối. Ô thực hành SQLite thì nhận câu này không báo lỗi, vì cột chỉ là chữ; muốn chặn, SQLite cần thêm ràng buộc (constraint) `CHECK (JSON_VALID(attrs))`, với `JSON_VALID` trả về 1 cho JSON hợp lệ và 0 cho chữ hỏng.
+
+## Đọc giá trị: JSON_EXTRACT, -> và ->>
+
+Một giá trị bên trong JSON được chỉ bằng **đường dẫn** (path) bắt đầu bằng `$` (cả tài liệu): `$.weight_g` là khóa `weight_g`, `$.origin.province` là khóa `province` trong đối tượng `origin`, `$.grind[0]` là phần tử đầu của mảng `grind`. Hàm `JSON_EXTRACT(cột, đường_dẫn)` lấy giá trị ở đường dẫn đó. MySQL có hai cách viết tắt:
+
+- `cột -> 'đường_dẫn'` là `JSON_EXTRACT`: kết quả vẫn là **JSON**, chuỗi còn nguyên nháy kép.
+- `cột ->> 'đường_dẫn'` lấy giá trị rồi bỏ lớp JSON: chuỗi thành chữ thường, không còn nháy.
+
+SQLite có cả `->`, `->>` và `JSON_EXTRACT` với cùng đường dẫn. Riêng `JSON_EXTRACT` của SQLite hơi khác MySQL: với giá trị đơn (chuỗi, số), nó trả về giá trị SQL như `->>` (`đậm`, không nháy); chỉ mảng và đối tượng mới ra chữ JSON. Trên MySQL, `JSON_EXTRACT` luôn giống `->`. Muốn một câu chạy giống nhau trên cả hai, dùng `->>`.
+
+<Playground dataset="shop+shop-json">
+```sql
+SELECT name,
+       attrs -> '$.roast' AS rang_json,
+       attrs ->> '$.roast' AS rang,
+       attrs ->> '$.origin.province' AS tinh,
+       JSON_EXTRACT(attrs, '$.grind') AS cach_xay
+FROM products
+WHERE category = 'Cà phê';
+```
+</Playground>
+
+Cột `rang_json` là `"đậm"`, `"vừa"`, có nháy kép: đó là một chuỗi JSON. Cột `rang` là `đậm`, `vừa`, chữ bình thường. `tinh` đi xuống đối tượng con: Đắk Lắk, Lâm Đồng, Gia Lai. `cach_xay` là cả mảng JSON, ví dụ `["hạt","bột"]` của Robusta. Trên MySQL, các cột này cho cùng giá trị, chỉ khác cách in mảng (`["hạt", "bột"]`, có dấu cách). `JSON_EXTRACT` của MySQL còn nhận nhiều đường dẫn một lúc: `JSON_EXTRACT(attrs, '$.weight_g', '$.origin.province')` của Arabica ra mảng `[250, "Lâm Đồng"]`.
+
+Khác biệt cần nhớ giữa hai database:
+
+- `->>` của SQLite trả về giá trị SQL đúng kiểu (số là số, `true` thành 1); `->>` của MySQL luôn trả về **chữ** (`'500'`, `'true'`).
+- SQLite cho viết tắt `attrs ->> 'weight_g'` (không có `$.`); MySQL bắt buộc đường dẫn đủ `'$.weight_g'`.
+- Đường dẫn trỏ tới khóa không có thì ra NULL, không báo lỗi: viết nhầm `'$.wieght_g'` chỉ cho một cột toàn NULL.
+- Chữ lấy ra bằng `->>` trên MySQL có collation `utf8mb4_bin` (so từng byte), không phải collation mặc định của cột chữ (bài 4): `attrs ->> '$.origin.province' = 'lâm đồng'` cho 0 hàng. Cần so dễ dãi như cột thường thì thêm collation: `attrs ->> '$.origin.province' COLLATE utf8mb4_0900_ai_ci = 'lam dong'` ra Arabica và Trà ô long.
+
+## Lọc theo giá trị trong JSON
+
+Đường dẫn dùng được ở mọi chỗ một biểu thức (expression) dùng được trong câu truy vấn (query), kể cả `WHERE` và `ORDER BY`. Tìm sản phẩm có nguồn gốc Lâm Đồng:
+
+<Playground dataset="shop+shop-json">
+```sql
+SELECT name,
+       attrs ->> '$.weight_g' AS khoi_luong,
+       attrs ->> '$.origin.farm' AS nong_trai
+FROM products
+WHERE attrs ->> '$.origin.province' = 'Lâm Đồng'
+ORDER BY id;
+```
+</Playground>
+
+Hai sản phẩm: Cà phê Arabica 250g (250 gam, nông trại Cầu Đất) và Trà ô long 200g (200 gam, không có `farm` nên `nong_trai` là NULL). Các sản phẩm không có `origin` (dụng cụ, bánh) cho `attrs ->> '$.origin.province'` là NULL, và NULL không bằng `'Lâm Đồng'`, nên điều kiện (condition) loại chúng như mọi so sánh với NULL (bài cơ bản 7).
+
+Ở đây phải dùng `->>`. Trong SQLite, `attrs -> '$.origin.province'` là chuỗi JSON `"Lâm Đồng"` **có nháy**, không bằng chữ `'Lâm Đồng'`, nên điều kiện viết bằng `->` cho 0 hàng. MySQL thì so sánh một giá trị JSON với một chuỗi theo luật của JSON, nên `->` vẫn ra đúng 2 hàng. Cùng một câu, hai kết quả: thói quen an toàn là luôn dùng `->>` khi so sánh hay hiển thị, chỉ dùng `->` khi cần giữ nguyên JSON (ví dụ để truyền tiếp vào một hàm JSON khác).
+
+## JSON_TABLE: biến mảng JSON thành bảng
+
+Mảng `grind` chứa nhiều giá trị trong một ô. Muốn đếm "bao nhiêu sản phẩm có bán dạng bột", bạn cần mỗi phần tử của mảng là một hàng. MySQL 8 có `JSON_TABLE`: nó nhận một giá trị JSON và một danh sách cột, rồi trả về một bảng dùng được trong `FROM`:
+
+<MySQL>
+```sql
+SELECT p.name, x.cach_xay
+FROM products AS p,
+     JSON_TABLE(p.attrs, '$.grind[*]' COLUMNS (cach_xay VARCHAR(10) PATH '$')) AS x
+WHERE p.category = 'Cà phê';
+```
+
+```text
++---------------------+----------+
+| name                | cach_xay |
++---------------------+----------+
+| Cà phê Robusta 500g | hạt      |
+| Cà phê Robusta 500g | bột      |
+| Cà phê Arabica 250g | hạt      |
+| Cà phê Culi 500g    | hạt      |
+| Cà phê Culi 500g    | bột      |
++---------------------+----------+
+5 rows in set
+```
+</MySQL>
+
+Đọc từng phần: `'$.grind[*]'` nghĩa là "mỗi phần tử của mảng `grind`", mỗi phần tử thành một hàng. `COLUMNS (cach_xay VARCHAR(10) PATH '$')` khai báo bảng kết quả có một cột `cach_xay`, lấy giá trị ở `$`, tức chính phần tử đó. Dấu phẩy giữa `products AS p` và `JSON_TABLE(p.attrs, …)` nối mỗi sản phẩm với bảng sinh ra từ **chính hàng đó**. Robusta và Culi có hai cách xay nên mỗi loại ra hai hàng, Arabica ra một hàng: 5 hàng. Trong `COLUMNS` còn có thể thêm `stt FOR ORDINALITY`, một cột đánh số thứ tự 1, 2, 3 của các phần tử.
+
+SQLite không có `JSON_TABLE`, nhưng có hàm bảng (table-valued function) `JSON_EACH` làm việc tương tự, mỗi phần tử một hàng với cột `value`:
+
+<Playground dataset="shop+shop-json">
+```sql
+SELECT p.name,
+       j.value AS cach_xay
+FROM products AS p,
+     JSON_EACH(p.attrs, '$.grind') AS j
+WHERE p.category = 'Cà phê';
+```
+</Playground>
+
+Cùng 5 hàng: Robusta hạt và bột, Arabica hạt, Culi hạt và bột. Khi đã thành bảng, mọi thứ của lộ trình cơ bản đều dùng được: `GROUP BY`, `JOIN`, `WHERE` trên từng phần tử.
+
+## Index cho giá trị trong JSON
+
+MySQL không đánh index trực tiếp cho cả cột JSON. Lọc theo `attrs ->> '$.weight_g'` nên phải đọc cả bảng:
+
+<MySQL>
+```sql
+EXPLAIN
+SELECT id, name
+FROM products
+WHERE attrs ->> '$.weight_g' = '500';
+```
+
+```text
++----+-------------+----------+------------+------+---------------+------+---------+------+------+----------+-------------+
+| id | select_type | table    | partitions | type | possible_keys | key  | key_len | ref  | rows | filtered | Extra       |
++----+-------------+----------+------------+------+---------------+------+---------+------+------+----------+-------------+
+|  1 | SIMPLE      | products | NULL       | ALL  | NULL          | NULL | NULL    | NULL |   12 |   100.00 | Using where |
++----+-------------+----------+------------+------+---------------+------+---------+------+------+----------+-------------+
+1 row in set, 1 warning
+```
+</MySQL>
+
+`type` là `ALL` (bài 8). Cách làm của MySQL là tạo một **cột sinh** (generated column): một cột mà giá trị được tính từ biểu thức trên các cột khác, rồi đánh index cho cột sinh đó:
+
+<MySQL>
+```sql
+ALTER TABLE products
+  ADD COLUMN weight_g INT GENERATED ALWAYS AS (attrs ->> '$.weight_g') VIRTUAL,
+  ADD INDEX idx_weight (weight_g);
+EXPLAIN
+SELECT id, name
+FROM products
+WHERE weight_g = 500;
+```
+
+```text
+Query OK, 0 rows affected
+Records: 0  Duplicates: 0  Warnings: 0
+
++----+-------------+----------+------------+------+---------------+------------+---------+-------+------+----------+-------+
+| id | select_type | table    | partitions | type | possible_keys | key        | key_len | ref   | rows | filtered | Extra |
++----+-------------+----------+------------+------+---------------+------------+---------+-------+------+----------+-------+
+|  1 | SIMPLE      | products | NULL       | ref  | idx_weight    | idx_weight | 5       | const |    2 |   100.00 | NULL  |
++----+-------------+----------+------------+------+---------------+------------+---------+-------+------+----------+-------+
+1 row in set, 1 warning
+```
+</MySQL>
+
+`GENERATED ALWAYS AS (…)` khai báo biểu thức; `VIRTUAL` nghĩa là giá trị không lưu trong hàng mà tính lại mỗi lần đọc, nhưng **được lưu trong index**. Kiểu `INT` của cột sinh cũng đổi chữ `'500'` mà `->>` trả về thành số. Giờ `type` là `ref` qua `idx_weight`, ước lượng 2 hàng: Robusta và Culi, hai gói 500 gam. (`key_len` là 5: 4 byte của `INT` cộng 1 byte đánh dấu NULL, vì cột cho phép NULL.) Câu truy vấn viết theo `weight_g` như một cột thường, và cột tự cập nhật khi `attrs` thay đổi.
+
+SQLite cũng có cột sinh và index trên nó:
+
+<Playground dataset="shop+shop-json">
+```sql
+ALTER TABLE products
+  ADD COLUMN weight_g INTEGER GENERATED ALWAYS AS (attrs ->> '$.weight_g') VIRTUAL;
+CREATE INDEX idx_weight ON products (weight_g);
+EXPLAIN QUERY PLAN
+SELECT id, name
+FROM products
+WHERE weight_g = 500;
+```
+</Playground>
+
+`detail` là `SEARCH products USING INDEX idx_weight (weight_g=?)`: tìm thẳng qua index của cột sinh, giống MySQL.
+
+MySQL cũng nhận index trên biểu thức (functional index), nhưng phải `CAST` về kiểu cụ thể vì `->>` trả về chữ dài: `CREATE INDEX idx_kl ON products ((CAST(attrs ->> '$.weight_g' AS UNSIGNED)));` chạy được, và câu `WHERE` phải viết đúng biểu thức đó.
+
+Với mảng, MySQL 8 còn có **index nhiều giá trị** (multi-valued index) dùng cho điều kiện `'bột' MEMBER OF (attrs -> '$.grind')`, nghĩa là "chuỗi `bột` là một phần tử của mảng `grind`" (ra Robusta và Culi).
+
+## Bên trong database: JSON nhị phân
+
+MySQL lưu cột `JSON` ở dạng nhị phân: đầu mỗi đối tượng có một bảng các khóa đã sắp xếp kèm vị trí giá trị. Nhờ vậy `->` tìm thẳng tới khóa cần lấy mà không phải đọc lại cả chuỗi JSON từ đầu, và việc sắp lại khóa ở phần đầu bài cũng đến từ đây. Đổi lại, mỗi lần ghi MySQL phải kiểm tra và chuyển đổi, và lưu bằng JSON tốn nhiều chỗ hơn so với lưu cùng dữ liệu trong các cột thường (mỗi hàng chép lại tên các khóa).
+
+JSON tiện cho dữ liệu **ít khi lọc**, khác nhau giữa các hàng. Những gì hay lọc, nối, sắp xếp, hoặc cần ràng buộc như `NOT NULL`, khóa ngoại (foreign key), thì nên là cột thật. Một dấu hiệu nên tách: bạn thấy mình tạo cột sinh và index cho cùng một khóa JSON ở nhiều câu truy vấn.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Dùng -> khi cần ->>">
+`attrs -> '$.roast'` là chuỗi JSON `"đậm"`, còn nháy kép. In ra báo cáo thì dính nháy; nối chuỗi thì dính nháy; so sánh trong SQLite thì không bằng `'đậm'`. Khi cần giá trị để đọc hay so sánh, dùng `->>`.
+</Callout>
+
+<Callout type="warn" title="Gõ sai đường dẫn, nhận NULL lặng lẽ">
+`'$.Weight_g'`, `'$.weight'` hay `'$.origin.Province'` đều không báo lỗi; chúng chỉ trả về NULL vì khóa JSON phân biệt hoa thường và phải đúng tên. Một cột toàn NULL sau khi thêm biểu thức JSON là dấu hiệu đầu tiên cần kiểm lại đường dẫn. Thiếu `$.` thì MySQL báo `Invalid JSON path expression`.
+</Callout>
+
+<Callout type="warn" title="Nhét mọi thứ vào JSON">
+Cột JSON không có `NOT NULL` cho từng khóa, không có khóa ngoại, không kiểm kiểu từng giá trị (`"weight_g": "năm trăm"` vẫn hợp lệ). Thông tin chung của mọi sản phẩm như giá, tồn kho, danh mục phải là cột thật; JSON chỉ dành cho phần thật sự khác nhau giữa các loại.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Kiểu lưu | chữ (`TEXT`), không kiểm | `JSON` (chữ) và `JSONB` (nhị phân) | `JSON` (nhị phân, kiểm khi ghi) |
+| Lấy giá trị JSON | `->` (`JSON_EXTRACT` thì giá trị đơn ra như `->>`) | `->`, `#>` | `->`, `JSON_EXTRACT` |
+| Lấy giá trị dạng chữ | `->>` (ra đúng kiểu SQL) | `->>`, `#>>` | `->>` (luôn ra chữ) |
+| Đường dẫn | `'$.a.b'` hoặc `'a'` | khóa hoặc mảng khóa | `'$.a.b'` |
+| Mảng thành hàng | `JSON_EACH` | `JSONB_ARRAY_ELEMENTS` | `JSON_TABLE` |
+| Index | cột sinh hoặc index trên biểu thức | GIN trên cả cột, index trên biểu thức | cột sinh, index trên biểu thức, multi-valued index |
+
+## Tóm tắt
+
+- Cột `JSON` của MySQL lưu dạng nhị phân với khóa đã sắp xếp (nên khi in, thứ tự khóa đổi), kiểm tra khi ghi (JSON hỏng báo `ERROR 3140`); SQLite lưu JSON như chữ và không kiểm (`JSON_VALID` để kiểm).
+- Đường dẫn bắt đầu bằng `$`: `$.khoa`, `$.cha.con`, `$.mang[0]`, `$.mang[*]`. `->` trả về JSON (chuỗi còn nháy), trên MySQL `JSON_EXTRACT(cột, đường_dẫn)` cũng vậy (SQLite: giá trị đơn ra như `->>`); `->>` trả về giá trị bỏ lớp JSON (MySQL: luôn là chữ). Khóa không có ra NULL, không báo lỗi.
+- Khi so sánh, hiển thị, dùng `->>`: `->` so với chữ cho 0 hàng trên SQLite dù chạy được trên MySQL. Trên MySQL, chữ từ `->>` so theo `utf8mb4_bin` (phân biệt dấu, hoa thường).
+- `JSON_TABLE(json, '$.mang[*]' COLUMNS (ten KIEU PATH '$'))` biến mảng thành bảng dùng trong `FROM`, nối với chính hàng chứa nó; SQLite dùng `JSON_EACH`.
+- Đánh index cho một khóa JSON bằng cột sinh `GENERATED ALWAYS AS (cột ->> '$.khoa') VIRTUAL` rồi index cột đó: `EXPLAIN` đổi từ `ALL` sang `ref`. Dữ liệu hay lọc, cần ràng buộc thì nên là cột thật.
+
+## Bài tập
+
+<Exercise dataset="shop+shop-json" hint="Sản phẩm không có khóa weight_g thì ->> cho NULL; kiểm bằng IS NULL (bài cơ bản 7).">
+Những sản phẩm nào không ghi khối lượng trong `attrs`? Với chúng, lấy 3 cột theo thứ tự: tên, chất liệu (`material`), dung tích (`size_ml`, có thể NULL); sắp theo mã sản phẩm.
+
+```sql
+SELECT name,
+       attrs ->> '$.material' AS chat_lieu,
+       attrs ->> '$.size_ml' AS dung_tich
+FROM products
+WHERE attrs ->> '$.weight_g' IS NULL
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise dataset="shop+shop-json" hint="Chạy câu trong starter: điều kiện so một chuỗi JSON (còn nháy) với chữ. Đổi toán tử." starter={"SELECT id, name\nFROM products\nWHERE attrs -> '$.origin.province' IN ('Hà Nội', 'Hà Giang')\nORDER BY id;"}>
+Câu dưới đây chạy đúng trên MySQL (ra 2 sản phẩm trà miền Bắc) nhưng trong ô thực hành ra 0 hàng. Sửa để nó chạy đúng trên cả hai: mã và tên các sản phẩm có tỉnh nguồn gốc là Hà Nội hoặc Hà Giang, sắp theo mã.
+
+```sql
+SELECT id, name
+FROM products
+WHERE attrs ->> '$.origin.province' IN ('Hà Nội', 'Hà Giang')
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise dataset="shop+shop-json" hint="Biến mảng grind thành hàng bằng JSON_EACH (ô thực hành), rồi GROUP BY giá trị của phần tử.">
+Mỗi cách xay xuất hiện trong mảng `grind` của bao nhiêu sản phẩm? Lấy 2 cột theo thứ tự: cách xay, số sản phẩm; sắp theo số sản phẩm giảm dần.
+
+```sql
+SELECT j.value AS cach_xay,
+       COUNT(*) AS so_san_pham
+FROM products AS p,
+     JSON_EACH(p.attrs, '$.grind') AS j
+GROUP BY j.value
+ORDER BY so_san_pham DESC;
+```
+</Exercise>
+
+<Exercise dataset="shop+shop-json" hint="Nối order_items, orders, products; lọc đơn đã giao và sản phẩm có tỉnh nguồn gốc (IS NOT NULL); gom theo biểu thức tỉnh.">
+Doanh thu của các đơn **đã giao** theo tỉnh nguồn gốc của sản phẩm (tính từ giá lúc bán), chỉ tính sản phẩm có ghi tỉnh nguồn gốc. Lấy 2 cột theo thứ tự: tỉnh, doanh thu; sắp theo doanh thu giảm dần.
+
+```sql
+SELECT p.attrs ->> '$.origin.province' AS tinh,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM order_items AS oi
+JOIN orders AS o
+  ON o.id = oi.order_id
+JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.status = 'đã giao'
+  AND p.attrs ->> '$.origin.province' IS NOT NULL
+GROUP BY p.attrs ->> '$.origin.province'
+ORDER BY doanh_thu DESC;
+```
+</Exercise>
+
+Bài tiếp theo xem MySQL 8 hỗ trợ CTE và window function tới đâu so với PostgreSQL, và viết lại kiểu truy vấn cũ dùng biến `@` của thời MySQL 5.7 bằng window function.

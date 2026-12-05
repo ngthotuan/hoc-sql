@@ -23,7 +23,7 @@ Người dùng sẽ cho bạn id bài (ví dụ `basics/05-and-or-not`). Bài n�
 - **Mọi con số, tên, giá trị, số hàng nhắc trong phần chữ** đều phải kiểm bằng SQL thật:
   `node scripts/sql.mjs "<câu SQL>"` (SQLite) hoặc `node scripts/sql.mjs --pg "<câu SQL>"` (PostgreSQL).
   Ví dụ bài viết "có 4 khách ở Hà Nội" thì chạy truy vấn đếm để xác nhận.
-- Mọi khẳng định về hành vi database (ví dụ "SQLite phân biệt hoa thường khi so sánh =", "PostgreSQL xếp NULL cuối khi ASC") phải được thử bằng một câu SQL nhỏ, trên đúng engine được nhắc. Khẳng định về MySQL không chạy được thì đánh giá theo hiểu biết chắc chắn; nếu không chắc, nêu là "cần xác minh".
+- Mọi khẳng định về hành vi database (ví dụ "SQLite phân biệt hoa thường khi so sánh =", "PostgreSQL xếp NULL cuối khi ASC") phải được thử bằng một câu SQL nhỏ, trên đúng engine được nhắc. Khẳng định về MySQL và **mọi kết quả mẫu trong khối ```sql tĩnh** của lộ trình `mysql` phải chạy lại trên MySQL thật: `node scripts/sql.mjs --mysql "<câu SQL>"` (MySQL 8.4 trong Docker, mỗi lần chạy nạp lại `shop.mysql.sql`, đầu ra giống mysql client: `Query OK, N rows affected`, cảnh báo, lỗi). Kết quả mẫu trong bài lệch với đầu ra thật là BLOCKER. Nếu lệnh báo không nạp được dataset (container chưa chạy), ghi rõ trong báo cáo và đánh giá theo hiểu biết chắc chắn, nêu "cần xác minh" khi không chắc.
 - Mỗi bài tập: kiểm tra đề bài có **đủ rõ để chỉ một kết quả đúng** không (cột nào, thứ tự nào). Thử nghĩ ra một cách hiểu khác hợp lý của đề: nếu cách hiểu đó cho kết quả khác lời giải, đề bài mơ hồ. Kiểm tra bài tập chỉ cần kiến thức đã học.
 
 ## Tiêu chí đánh giá

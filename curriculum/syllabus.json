@@ -28,7 +28,8 @@
       "requires": [
         "basics"
       ],
-      "$comment": "MySQL không chạy được trên trình duyệt: phần cú pháp chung chạy bằng SQLite, phần riêng của MySQL trình bày dạng ví dụ tĩnh kèm kết quả mẫu."
+      "$comment": "MySQL không chạy được trên trình duyệt: phần cú pháp chung chạy bằng SQLite, phần riêng của MySQL trình bày dạng ví dụ tĩnh (khối ```sql thường) kèm kết quả mẫu lấy từ MySQL thật (node scripts/sql.mjs --mysql). staticSql: validate kiểm từ khóa và cách trình bày cả trong ví dụ tĩnh.",
+      "staticSql": true
     }
   },
   "lessons": [
@@ -1213,8 +1214,11 @@
         "Biết MySQL là gì, vị trí của nó so với PostgreSQL",
         "Hiểu cách lộ trình này thực hành (SQLite cho phần chung, ví dụ tĩnh cho phần riêng)"
       ],
-      "introduces": [],
-      "status": "rewrite"
+      "introduces": [
+        "VERSION"
+      ],
+      "status": "done",
+      "recap": "Người học biết MySQL là database mã nguồn mở client–server (Oracle; MariaDB là nhánh đã khác nhiều, nhận ra qua VERSION()), các mốc phiên bản (5.7 thiếu window function/CTE; 8.0 hết hỗ trợ 4/2026; 8.4 và 9.7 là LTS; từ 26.x đánh số theo lịch) và lộ trình dùng MySQL 8.4. Hiểu cách học: ô thực hành chạy SQLite cho phần chung, khung <MySQL> là câu lệnh kèm kết quả thật đọc theo kiểu client mysql (bảng +---+, 'N rows in set', số căn phải, bỏ thời gian chạy). Biết câu chỉ so/sắp số và so chữ đúng nguyên văn cho cùng kết quả, nhưng MySQL so/sắp chữ theo collation mặc định utf8mb4_0900_ai_ci (bỏ dấu, không phân biệt hoa thường: 'ha noi' = 'Hà Nội'; Đ coi là D nên Đà Nẵng sau Cần Thơ, Đặng trước Dương — không phải thứ tự từ điển), và / luôn giữ 4 chữ số thập phân (stock / 12 ra 2.9167; viết * 100.0 để chạy giống nhau). Biết bảng khác biệt: || là phép hoặc trên MySQL, cột ngoài GROUP BY lỗi, tên bảng phân biệt hoa thường trên Linux. Nắm mysqld nghe cổng 3306, mỗi kết nối một luồng, tầng SQL và tầng storage engine (InnoDB, bài 7)."
     },
     {
       "id": "mysql/02-cai-dat",
@@ -1226,9 +1230,15 @@
         "Kết nối bằng mysql client và một công cụ giao diện",
         "Nạp dataset shop vào MySQL để tự thực hành"
       ],
-      "introduces": [],
-      "status": "planned",
-      "notes": "Cần file shop.mysql.sql tương thích MySQL để người học tải về."
+      "introduces": [
+        "CREATE DATABASE",
+        "USE",
+        "SHOW",
+        "DESCRIBE"
+      ],
+      "status": "done",
+      "notes": "Cần file shop.mysql.sql tương thích MySQL để người học tải về.",
+      "recap": "Người học chạy MySQL 8.4 bằng Docker (docker run --name hoc-mysql -e MYSQL_ROOT_PASSWORD -p 127.0.0.1:3306:3306 -v hoc-mysql-data:/var/lib/mysql -d mysql:8.4; PowerShell viết một dòng; docker logs chờ 'ready for connections … port: 3306'; stop/start, dọn bằng rm/volume rm/rmi), kết nối bằng client mysql (docker exec -it -e LANG=C.UTF-8 … mysql -u root -p, hoặc mysql -h 127.0.0.1 -P 3306; localhost đi qua socket → ERROR 2002), biết dấu nhắc mysql>/->, exit, \\c, \\G, và công cụ giao diện (Workbench, DBeaver) dùng cùng host/port/user/password/database. Tạo CREATE DATABASE shop (Query OK, 1 row affected), nạp shop.mysql.sql bằng docker cp + docker exec sh -c \"mysql … shop < /tmp/…\"; USE, SHOW TABLES, DESCRIBE (Null/Key PRI/UNI/MUL — MySQL tự tạo index cho khóa ngoại), SHOW DATABASES (mysql, information_schema ảo, performance_schema, sys); trong SQLite là sqlite_master và PRAGMA table_info. Database = schema trong MySQL, mỗi database một thư mục, mỗi bảng InnoDB một file .ibd. Biết kiểm dữ liệu sau khi nạp bằng đếm hàng (12/12/20/34) và dấu vân tay (7342000, 5 khách không SĐT, 2025-11-16, Lê Bảo Ngọc). Phân biệt lỗi hiển thị bảng mã (client latin1 → ? và �) với dữ liệu hỏng khi nạp thiếu SET NAMES utf8mb4 (mojibake, kiểm bằng CHAR_LENGTH = 11), và các lỗi 2002/1045/1049/cổng đã bị chiếm."
     },
     {
       "id": "mysql/03-kieu-du-lieu",
@@ -1244,9 +1254,14 @@
       "introduces": [
         "TINYINT",
         "UNSIGNED",
-        "DATETIME"
+        "DATETIME",
+        "TIMESTAMP",
+        "ENUM",
+        "CHAR_LENGTH",
+        "SIGNED"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học chọn kiểu cột trên MySQL: số nguyên TINYINT (1 byte, 0–255 UNSIGNED), SMALLINT, MEDIUMINT, INT (4 byte, ±2,1 tỷ), BIGINT; chọn theo phạm vi tương lai (khảo sát MIN/MAX trước), ngoài phạm vi là ERROR 1264 trong chế độ nghiêm ngặt (bật từ 5.7; tắt thì cắt lặng lẽ); INT(11) chỉ là độ rộng hiển thị, lỗi thời từ 8.0.17. Biết bẫy UNSIGNED: phép trừ ra số âm báo ERROR 1690 BIGINT UNSIGNED value is out of range (cả trong SELECT/WHERE/UPDATE), sửa bằng CAST(… AS SIGNED) hoặc thiết kế INT + CHECK (như shop.mysql.sql). Tiền dùng DECIMAL(p, s) (FLOAT/DOUBLE sai số; DECIMAL(10,2) làm tròn phần lẻ kèm Note, phần nguyên quá dài thì lỗi) hoặc số nguyên đồng. VARCHAR(n) đếm ký tự (Data too long, ERROR 1406), CHAR_LENGTH đếm ký tự còn LENGTH đếm byte; TEXT/MEDIUMTEXT/LONGTEXT cho văn bản dài; giới hạn 65535 byte/hàng tính theo n × 4. DATETIME lưu nguyên giờ (1000–9999, không múi giờ); TIMESTAMP lưu UTC, đổi theo SET time_zone của phiên, phạm vi 1970-01-01 00:00:01 → 2038-01-19 03:14:07 UTC (2147483647 giây); MySQL từ chối ngày không có thật (ERROR 1292). ENUM lưu số thứ tự (status + 0), ORDER BY theo danh sách, từ chối giá trị lạ (ERROR 1265), thêm giá trị cần ALTER TABLE; BOOLEAN là TINYINT(1) nhận mọi số nên lọc bằng WHERE cot thay cho = TRUE (IS TRUE). Biết kích thước lưu (DATE 3, DATETIME 5, TIMESTAMP 4 byte; VARCHAR chỉ tốn byte thật) và trang InnoDB 16 KB."
     },
     {
       "id": "mysql/04-charset-collation",
@@ -1262,7 +1277,8 @@
         "CHARACTER SET",
         "COLLATE"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học hiểu ký tự → mã Unicode → byte UTF-8 (chữ không dấu 1, chữ có dấu 2–3, emoji 4 byte; SQLite đếm byte bằng LENGTH(CAST(… AS BLOB)), HEX in byte). Bảng mã (CHARACTER SET): luôn dùng utf8mb4; utf8 của MySQL là utf8mb3 (lỗi thời) từ chối emoji với ERROR 1366 Incorrect string value; kết nối có bảng mã riêng (SET NAMES). Collation quyết định so sánh/sắp xếp: tên utf8mb4_0900_ai_ci (mặc định: bỏ dấu, không phân biệt hoa thường), as_ci, as_cs, bin; COLLATE trong biểu thức. utf8mb4_vi_0900_ai_ci sắp đúng từ điển (Dương trước Đặng), chỉ bỏ dấu thanh, coi ă â đ ê ô ơ ư là chữ riêng ('Nội' = 'nôi' nhưng ≠ 'noi'); chọn collation theo mục đích cột (sắp xếp, tìm kiếm dễ dãi, mã as_cs/bin). Collation đặt theo server → database → bảng → cột (ALTER TABLE … MODIFY … COLLATE, CONVERT TO CHARACTER SET, SHOW FULL COLUMNS), quyết định =, LIKE ('ca phe%' khớp 'Cà phê' chỉ với 0900_ai_ci), ORDER BY, UNIQUE/khóa chính (SALE10 trùng sale10 → ERROR 1062) và thứ tự index; collation 0900 là NO PAD, bin/general_ci là PAD SPACE. Biết lỗi Illegal mix of collations (ERROR 1267) và sửa bằng COLLATE; SQLite chỉ có BINARY, NOCASE (chỉ 26 chữ cái), RTRIM; LIKE của SQLite không bỏ qua hoa thường chữ có dấu."
     },
     {
       "id": "mysql/05-khac-biet-cu-phap",
@@ -1278,8 +1294,9 @@
         "IFNULL",
         "CONCAT"
       ],
-      "status": "planned",
-      "notes": "Bài basics/08 hẹn: cách làm tương đương NULLS FIRST/LAST trong MySQL (ví dụ ORDER BY cot IS NULL, cot)."
+      "status": "done",
+      "notes": "Bài basics/08 hẹn: cách làm tương đương NULLS FIRST/LAST trong MySQL (ví dụ ORDER BY cot IS NULL, cot).",
+      "recap": "Người học biết MySQL mặc định coi nháy kép là chuỗi (PostgreSQL coi là tên; ANSI_QUOTES đổi lại), bao tên bằng backtick (SQLite cũng hiểu), chỉ cần khi tên trùng từ khóa (cột rank lỗi 1064 từ 8.0) nên đặt tên không trùng từ khóa; tên bảng phân biệt hoa thường trên Linux. Hiểu sql_mode (SELECT @@sql_mode, SET SESSION): STRICT_TRANS_TABLES, NO_ZERO_DATE, ONLY_FULL_GROUP_BY, ANSI_QUOTES, PIPES_AS_CONCAT; sql_mode = '' làm dữ liệu sai lặng lẽ (cắt chuỗi, 0000-00-00, chỉ cảnh báo); || mặc định là phép hoặc (ra 0, lỗi thời); sql_safe_updates chặn UPDATE/DELETE không có WHERE theo khóa (ERROR 1175); bản GLOBAL và SESSION của biến. Dùng IFNULL(a, b), IF(đk, a, b) (SQLite có từ 3.48, PostgreSQL không), CONCAT (MySQL: có NULL ra NULL; SQLite/PostgreSQL bỏ NULL) và CONCAT_WS (bỏ NULL); viết câu chạy giống nhau bằng CASE/COALESCE. Biết LIMIT k, n (bỏ k lấy n, dễ đảo; PostgreSQL không có), lỗi ONLY_FULL_GROUP_BY 1055 và khái niệm phụ thuộc hàm (gom theo khóa chính thì dùng được cột khác của bảng; ANY_VALUE; sửa bằng thêm vào GROUP BY hoặc hàm tổng hợp). MySQL xếp NULL đầu khi tăng dần, không có NULLS LAST: dùng ORDER BY cột IS NULL, cột."
     },
     {
       "id": "mysql/06-auto-increment-upsert",
@@ -1296,9 +1313,13 @@
         "LAST_INSERT_ID",
         "ON DUPLICATE KEY UPDATE",
         "IGNORE",
-        "REPLACE INTO"
+        "REPLACE INTO",
+        "ON CONFLICT",
+        "DO UPDATE",
+        "DO NOTHING"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học dùng AUTO_INCREMENT cho khóa chính và LAST_INSERT_ID() (riêng từng kết nối; câu thêm nhiều hàng trả về mã hàng ĐẦU, còn LAST_INSERT_ROWID() của SQLite là hàng CUỐI), không dùng MAX(id). Biết mã tự tăng không trùng, tăng dần nhưng có lỗ hổng: ghi mã lớn bằng tay làm bộ đếm nhảy, ROLLBACK/lỗi/upsert chuyển sang cập nhật/INSERT IGNORE đều bỏ phí mã (cấp trước khi biết thành công); bộ đếm được giữ qua khởi động lại từ 8.0 (SHOW CREATE TABLE ghi AUTO_INCREMENT=…); MySQL nhận START TRANSACTION hoặc BEGIN, không nhận BEGIN TRANSACTION. Viết upsert INSERT … VALUES (…) AS moi ON DUPLICATE KEY UPDATE cot = bang.cot + moi.cot (1 row affected = thêm, 2 = cập nhật, 0 = không đổi; kích hoạt với MỌI khóa chính/UNIQUE; VALUES(cot) lỗi thời; INSERT … SELECT thì bọc SELECT thành bảng tạm có bí danh). So với ON CONFLICT (cột) DO UPDATE SET … bang.cot + excluded.cot / DO NOTHING của SQLite và PostgreSQL (PG báo ambiguous nếu không ghi tên bảng; SQLite cần WHERE trong INSERT … SELECT … ON CONFLICT). Biết INSERT IGNORE biến cả lỗi dữ liệu thành cảnh báo (cắt chữ), INSERT OR IGNORE của SQLite bỏ cả hàng vi phạm NOT NULL/CHECK, nên bỏ qua hàng trùng bằng ON DUPLICATE KEY UPDATE id = id hoặc ON CONFLICT DO NOTHING; REPLACE INTO xóa rồi thêm (đổi mã, mất cột không ghi, ERROR 1451 khi hàng cũ bị khóa ngoại trỏ tới; SQLite kiểm FK cuối câu nên chạy được)."
     },
     {
       "id": "mysql/07-innodb",
@@ -1313,7 +1334,8 @@
       "introduces": [
         "ENGINE"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học hiểu storage engine (ENGINE = …, information_schema.ENGINES): InnoDB mặc định từ 5.5, có transaction, khóa ngoại, khóa hàng, tự phục hồi; MyISAM không (ROLLBACK không hủy, Warning 1196; khóa ngoại bị bỏ qua; đổi bằng ALTER TABLE … ENGINE = InnoDB). Bảng InnoDB là cây B-tree sắp theo khóa chính, lá chứa cả hàng (clustered index); không ORDER BY thường ra theo khóa chính nhưng đổi khi MySQL đọc qua index khác; khóa chữ sắp theo collation. SQLite lưu theo rowid (chỉ INTEGER PRIMARY KEY là rowid; khóa khác có index riêng, tra hai bước) và WITHOUT ROWID giống InnoDB (EXPLAIN QUERY PLAN: USING PRIMARY KEY). Không khai báo khóa chính thì InnoDB dùng UNIQUE NOT NULL đầu tiên hoặc cột ẩn 6 byte với index GEN_CLUST_INDEX (sql_require_primary_key). Chọn khóa chính: tăng dần điền đầy trang 16 KB cuối; ngẫu nhiên (UUID v4, MD5) hay quay vòng (chuỗi UUID() v1 sau ~7 phút) làm tách trang (thí nghiệm: 33.6 so với 20.6 MB cùng khóa 16 byte); khóa dài làm mọi index phụ nặng (5.5/9.5/16.6 MB). Ưu tiên INT/BIGINT AUTO_INCREMENT, cần UUID thì BINARY(16) có thứ tự (UUID_TO_BIN(UUID(), 1), UUID v7). Biết trang lá nối chuỗi, trang trong chỉ chứa khóa, đổi khóa chính là thao tác đắt."
     },
     {
       "id": "mysql/08-index-explain",
@@ -1325,8 +1347,12 @@
         "Covering index, quy tắc tiền tố trái nhất",
         "Đọc EXPLAIN: type, key, rows, Extra"
       ],
-      "introduces": [],
-      "status": "planned"
+      "introduces": [
+        "DROP INDEX"
+      ],
+      "status": "done",
+      "notes": "Bài mysql/04 hẹn: WHERE email = '…' COLLATE utf8mb4_0900_as_cs (khác collation của cột) làm mất ref access: EXPLAIN đổi type const thành index, kèm Warning 1739 Cannot use ref access … due to collation conversion.",
+      "recap": "Người học hiểu index phụ (secondary index) của InnoDB chứa cột được đánh index kèm khóa chính (SQLite: kèm rowid), tra qua nó là hai bước; khóa chính lớn làm mọi index phụ lớn; MySQL tự tạo index cho khóa ngoại. Đọc EXPLAIN của MySQL (dataset shop+shop-big, orders_big 200000 hàng; MySQL 9.x mặc định dạng cây, dùng FORMAT=TRADITIONAL): type từ tốt tới tệ const, eq_ref, ref, range, index (đọc cả index), ALL (đọc cả bảng); key, key_len (số byte phần index dùng: INT 4, DATE 3, VARCHAR(100) utf8mb4 nullable 403), ref, rows (ước lượng từ thống kê, ANALYZE TABLE), filtered, Extra (Using where, Using index = covering index, Backward index scan, Using index for skip scan); đối chiếu EXPLAIN QUERY PLAN của SQLite (SCAN, SEARCH USING INDEX, USING COVERING INDEX). Biết quy tắc tiền tố trái nhất của index nhiều cột (lọc cột sau thì type index hoặc ALL; MySQL 8 có skip scan khi cột đầu ít giá trị, vẫn chậm hơn), index mất tác dụng khi bọc cột trong hàm, so khác kiểu, khác collation (Warning 1739), index thừa (tiền tố của index khác), DROP INDEX tên ON bảng, EXPLAIN ANALYZE chạy thật."
     },
     {
       "id": "mysql/09-json",
@@ -1340,9 +1366,13 @@
       ],
       "introduces": [
         "JSON_EXTRACT",
-        "JSON_TABLE"
+        "JSON_TABLE",
+        "GENERATED",
+        "ALWAYS",
+        "VIRTUAL"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học lưu thuộc tính khác nhau của từng loại sản phẩm trong cột JSON (dataset shop+shop-json, cột products.attrs): MySQL lưu JSON nhị phân, kiểm khi ghi (ERROR 3140), sắp lại khóa (key ngắn trước); SQLite lưu chữ, không kiểm (JSON_VALID). Đọc bằng đường dẫn $.khoa, $.cha.con, $.mang[0], $.mang[*]: -> trả JSON (chuỗi còn nháy), ->> bỏ lớp JSON (MySQL luôn ra chữ với collation utf8mb4_bin nên so sánh phân biệt dấu/hoa thường, sửa bằng COLLATE; SQLite ra đúng kiểu SQL, true thành 1); JSON_EXTRACT trên MySQL giống -> (nhận nhiều đường dẫn), trên SQLite giá trị đơn ra như ->>; MySQL bắt buộc '$.', khóa sai tên ra NULL lặng lẽ. Khi so sánh/hiển thị dùng ->> (-> so với chữ ra 0 hàng trên SQLite nhưng chạy trên MySQL). Biến mảng thành hàng bằng JSON_TABLE(json, '$.mang[*]' COLUMNS (ten KIEU PATH '$', stt FOR ORDINALITY)) (SQLite: JSON_EACH, cột value). Đánh index cho khóa JSON bằng cột sinh GENERATED ALWAYS AS (attrs ->> '$.khoa') VIRTUAL + index (EXPLAIN ALL thành ref), functional index phải CAST, multi-valued index với MEMBER OF, JSON_CONTAINS. Biết khi nào nên dùng cột thật thay JSON."
     },
     {
       "id": "mysql/10-window-cte",
@@ -1353,8 +1383,17 @@
         "Những gì MySQL 8 hỗ trợ và chưa hỗ trợ so với PostgreSQL",
         "Viết lại truy vấn kiểu cũ (biến @) bằng window function"
       ],
-      "introduces": [],
-      "status": "planned"
+      "introduces": [
+        "LAG",
+        "LEAD",
+        "ROWS",
+        "PRECEDING",
+        "CURRENT ROW",
+        "RECURSIVE",
+        "WINDOW"
+      ],
+      "status": "done",
+      "recap": "Người học biết MySQL 8 có WITH, WITH RECURSIVE và mọi window function của lộ trình cơ bản, thêm LAG/LEAD, cửa sổ đặt tên WINDOW w AS (…), khung cửa sổ: ROWS BETWEEN n PRECEDING AND CURRENT ROW (đếm theo hàng, không theo lịch), RANGE (gom hàng ngang giá trị; khung mặc định khi có ORDER BY nên hàng hòa có cùng tổng lũy kế), GROUPS (MySQL chưa có). Viết CTE đệ quy (phần gốc UNION ALL phần đệ quy nối với chính CTE; cây giới thiệu đi xuống và đi ngược lên theo referred_by); MySQL giới hạn cte_max_recursion_depth = 1000 (ERROR 3636 … after 1001 iterations, SET SESSION để tăng). Biết biến người dùng @x := … trong SELECT là cách cũ của 5.7: lỗi thời (Warning 1287) và sai lặng lẽ (cộng dồn sau GROUP BY ra chính giá trị hàng) → viết lại bằng ROW_NUMBER, SUM(SUM(…)) OVER, LAG, SUM … OVER (PARTITION BY … ROWS BETWEEN 1 PRECEDING AND CURRENT ROW). MySQL 8.4 chưa có FILTER (dùng COUNT(CASE WHEN … THEN 1 END)), GROUPS, EXCLUDE (trừ chính giá trị hàng), DISTINCT trong window function, MATERIALIZED, câu ghi bên trong CTE (nhưng cho WITH … DELETE/UPDATE khi CTE chỉ đọc), DISTINCT ON. Tách năm-tháng bằng DATE_FORMAT(d, '%Y-%m'). Hiểu MySQL gộp CTE gộp được vào từng chỗ dùng, lưu tạm một lần CTE có GROUP BY/DISTINCT/window/LIMIT (EXPLAIN: <derivedN>, DERIVED), đẩy điều kiện vào CTE từ 8.0.22; CTE đệ quy luôn lưu tạm."
     },
     {
       "id": "mysql/11-transaction-isolation",

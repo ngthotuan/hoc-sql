@@ -1,0 +1,422 @@
+---
+title: InnoDB và clustered index
+description: "Hiểu storage engine là gì và vì sao InnoDB là mặc định, thấy bảng InnoDB được lưu theo thứ tự khóa chính (clustered index), và biết hệ quả khi chọn khóa chính: số tăng dần, UUID ngẫu nhiên hay UUID có thứ tự."
+order: 7
+---
+
+Bài 1 đã nhắc: bên trong MySQL có hai tầng, tầng SQL xử lý câu lệnh (statement), còn tầng storage engine lo việc lưu dữ liệu xuống đĩa. Bài 6 lại cho thấy khóa chính (primary key) là trung tâm của nhiều thứ: `AUTO_INCREMENT`, upsert, và `REPLACE` đổi mã của hàng (row). Bài này mở tầng đó ra.
+
+Câu hỏi thực tế của cửa hàng: bảng (table) đơn hàng sắp có hàng triệu hàng, khóa chính (primary key) nên là số tự tăng hay chuỗi UUID như nhiều hướng dẫn khuyên? Câu trả lời nằm ở cách InnoDB sắp xếp dữ liệu.
+
+## Storage engine là gì
+
+**Storage engine** (bộ máy lưu trữ) là phần của MySQL quyết định một bảng được lưu thế nào trên đĩa, đọc ghi ra sao, có transaction (giao dịch) và khóa ngoại (foreign key) hay không. MySQL cho phép mỗi bảng chọn một storage engine riêng bằng `ENGINE = …` trong `CREATE TABLE`. Danh sách engine của server nằm trong `information_schema.ENGINES`:
+
+<MySQL>
+```sql
+SELECT ENGINE,
+       SUPPORT,
+       TRANSACTIONS
+FROM information_schema.ENGINES
+ORDER BY ENGINE;
+```
+
+```text
++--------------------+---------+--------------+
+| ENGINE             | SUPPORT | TRANSACTIONS |
++--------------------+---------+--------------+
+| ARCHIVE            | YES     | NO           |
+| BLACKHOLE          | YES     | NO           |
+| CSV                | YES     | NO           |
+| FEDERATED          | NO      | NULL         |
+| InnoDB             | DEFAULT | YES          |
+| MEMORY             | YES     | NO           |
+| MRG_MYISAM         | YES     | NO           |
+| MyISAM             | YES     | NO           |
+| ndbcluster         | NO      | NULL         |
+| ndbinfo            | NO      | NULL         |
+| PERFORMANCE_SCHEMA | YES     | NO           |
++--------------------+---------+--------------+
+11 rows in set
+```
+</MySQL>
+
+InnoDB là engine mặc định (`DEFAULT`) và là engine duy nhất trong danh sách có transaction (`TRANSACTIONS` là `YES`). Bốn bảng của cửa hàng đều là InnoDB, vì `CREATE TABLE` không ghi `ENGINE` thì MySQL dùng mặc định. Trước MySQL 5.5 (2010), mặc định là **MyISAM**, và bạn vẫn sẽ gặp nó trong các hệ thống cũ. So hai engine trên cùng một transaction:
+
+<MySQL>
+```sql
+CREATE TABLE nhat_ky_myisam (id INT PRIMARY KEY, ghi_chu VARCHAR(50)) ENGINE = MyISAM;
+CREATE TABLE nhat_ky_innodb (id INT PRIMARY KEY, ghi_chu VARCHAR(50)) ENGINE = InnoDB;
+START TRANSACTION;
+INSERT INTO nhat_ky_myisam VALUES (1, 'đơn 21 đã tạo');
+INSERT INTO nhat_ky_innodb VALUES (1, 'đơn 21 đã tạo');
+ROLLBACK;
+SELECT COUNT(*) AS myisam
+FROM nhat_ky_myisam;
+SELECT COUNT(*) AS innodb
+FROM nhat_ky_innodb;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
+Query OK, 1 row affected
+
+Query OK, 0 rows affected, 1 warning
+
+Warning (Code 1196): Some non-transactional changed tables couldn't be rolled back
+
++--------+
+| myisam |
++--------+
+|      1 |
++--------+
+1 row in set
+
++--------+
+| innodb |
++--------+
+|      0 |
++--------+
+1 row in set
+```
+</MySQL>
+
+`ROLLBACK` hủy được hàng trong bảng InnoDB (còn 0 hàng), nhưng không hủy được hàng trong bảng MyISAM (còn 1 hàng), kèm cảnh báo `Some non-transactional changed tables couldn't be rolled back`. MyISAM còn không kiểm khóa ngoại: tạo bảng MyISAM có `FOREIGN KEY … REFERENCES products (id)` vẫn chạy, rồi thêm hàng trỏ tới sản phẩm 999 không tồn tại cũng chạy, không báo gì. Thêm vào đó, InnoDB tự phục hồi sau khi server bị tắt đột ngột (nhờ nhật ký ghi trước, bài cơ bản 30) và khóa (lock) từng hàng thay vì cả bảng khi ghi. Đó là lý do InnoDB là mặc định, và là lựa chọn đúng cho gần như mọi bảng.
+
+## Bảng InnoDB là một cây sắp theo khóa chính
+
+Bài cơ bản 31 đã giới thiệu index (chỉ mục): một bản sao có sắp xếp của vài cột (column), như phần tra cứu cuối sách, lưu dạng cây B-tree. InnoDB đi xa hơn: **chính bảng** là một cây B-tree sắp theo khóa chính. Lá của cây không chứa con trỏ tới hàng, mà chứa **toàn bộ hàng**. Cách lưu này gọi là **clustered index** (index cụm): dữ liệu và index khóa chính là một.
+
+Bạn có thể thấy hệ quả của nó: thêm hàng không theo thứ tự, rồi đọc lại không có `ORDER BY`:
+
+<MySQL>
+```sql
+CREATE TABLE thu_tu (id INT PRIMARY KEY, ten VARCHAR(20));
+INSERT INTO thu_tu VALUES (30, 'c'), (10, 'a'), (20, 'b');
+SELECT id, ten
+FROM thu_tu;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 3 rows affected
+Records: 3  Duplicates: 0  Warnings: 0
+
++----+-----+
+| id | ten |
++----+-----+
+| 10 | a   |
+| 20 | b   |
+| 30 | c   |
++----+-----+
+3 rows in set
+```
+</MySQL>
+
+Thêm theo thứ tự 30, 10, 20, nhưng đọc ra 10, 20, 30: InnoDB đọc cây từ lá trái sang lá phải, tức là theo khóa chính. Đây là chi tiết cài đặt, **không phải** lời hứa. Khi MySQL chọn đọc qua một index khác, thứ tự đổi ngay. Bảng dưới có thêm index trên cột `ten`; câu chỉ cần `id` và `ten`, hai cột đều có trong index đó (bài 8 sẽ giải thích vì sao có cả `id`), nên MySQL đọc index `ten` thay vì cây khóa chính:
+
+<MySQL>
+```sql
+CREATE TABLE thu_tu2 (id INT PRIMARY KEY, ten VARCHAR(20), INDEX (ten));
+INSERT INTO thu_tu2 VALUES (10, 'c'), (20, 'a'), (30, 'b');
+SELECT id, ten
+FROM thu_tu2;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 3 rows affected
+Records: 3  Duplicates: 0  Warnings: 0
+
++----+-----+
+| id | ten |
++----+-----+
+| 20 | a   |
+| 30 | b   |
+| 10 | c   |
++----+-----+
+3 rows in set
+```
+</MySQL>
+
+Hàng ra theo `ten` (a, b, c), không theo `id`. Muốn có thứ tự thì vẫn phải viết `ORDER BY`, như bài cơ bản 1 và 8 đã dặn.
+
+Với khóa chính là chữ, "thứ tự khóa chính" là thứ tự theo collation của cột (bài 4): khóa `'SALE10'` và `'sale10'` được coi là một chỗ trên cây khi cột dùng collation mặc định `ai_ci`.
+
+SQLite cũng lưu bảng dạng cây B-tree, nhưng mặc định sắp theo một số ẩn tên là `rowid`. Cột `INTEGER PRIMARY KEY` chính là `rowid` đó:
+
+<Playground>
+```sql
+SELECT rowid,
+       id,
+       name
+FROM customers
+WHERE id <= 3;
+```
+</Playground>
+
+Ô thực hành cho kết quả (result set) 3 hàng, cột `rowid` (tên cột trong kết quả hiện là `id`, vì `rowid` là tên khác của chính cột `id`) trùng với `id`: 1, 2, 3 cho Nguyễn Thu Hà, Trần Minh Khoa, Lê Bảo Ngọc. Với bảng `customers`, SQLite cũng "lưu theo khóa chính" như InnoDB, vì khóa chính là `rowid`. Chỉ đúng chữ `INTEGER PRIMARY KEY` mới là `rowid`: khai báo `id INT PRIMARY KEY` thì SQLite lưu theo `rowid` riêng và tạo thêm một index cho `id`.
+
+## Khi khóa chính không phải rowid
+
+Bảng `order_items` có khóa chính ghép `(order_id, product_id)`, không phải một cột `INTEGER PRIMARY KEY`. SQLite khi đó vẫn lưu bảng theo `rowid` ẩn, và tạo **thêm** một index riêng cho khóa chính. Xem kế hoạch thực thi (execution plan) bằng `EXPLAIN QUERY PLAN` (bài cơ bản 31):
+
+<Playground>
+```sql
+EXPLAIN QUERY PLAN
+SELECT quantity
+FROM order_items
+WHERE order_id = 5;
+```
+</Playground>
+
+Cột `detail` ghi `SEARCH order_items USING INDEX sqlite_autoindex_order_items_1 (order_id=?)`: SQLite tìm trong index tự tạo cho khóa chính, lấy ra `rowid`, rồi tra tiếp vào bảng để đọc `quantity`. Hai bước. SQLite có tùy chọn `WITHOUT ROWID` để lưu bảng theo đúng khóa chính, giống InnoDB:
+
+<Playground>
+```sql
+CREATE TABLE muc_don (
+  order_id INTEGER,
+  product_id INTEGER,
+  quantity INTEGER,
+  PRIMARY KEY (order_id, product_id)
+) WITHOUT ROWID;
+EXPLAIN QUERY PLAN
+SELECT quantity
+FROM muc_don
+WHERE order_id = 5;
+```
+</Playground>
+
+Giờ `detail` là `SEARCH muc_don USING PRIMARY KEY (order_id=?)`: một bước, vì cây khóa chính chứa luôn `quantity`. Mọi bảng InnoDB đều giống bảng `WITHOUT ROWID` này. Thêm một hệ quả đáng giá: các mục của cùng một đơn có cùng `order_id` nên nằm **cạnh nhau** trong cây, và "lấy mọi mục của đơn 5" chỉ đọc một vùng liền nhau.
+
+Ô dưới thêm 10000 hàng vào một bảng `WITHOUT ROWID` theo thứ tự xáo trộn, rồi đọc 3 hàng không có `ORDER BY`. Ba cú pháp mới trong ô: `WITH so (d) AS (…)` đặt tên cột `d` cho CTE (common table expression); `VALUES (0), (1), …` tạo một bảng nhỏ, mỗi cặp ngoặc một hàng, không cần `SELECT`; còn `a % b` là số dư khi chia `a` cho `b`. CTE `so` chứa 10 chữ số 0–9; bốn bản của nó (bí danh `a`, `b`, `c`, `e`, bỏ `d` vì đã là tên cột) ghép bằng ba `CROSS JOIN` (bài cơ bản 18) cho ra 10000 tổ hợp, đánh số `n` từ 1 tới 10000. Mã của hàng có số `n` là `(n * 7919) % 10007`: các số khác nhau, nhưng không theo thứ tự của `n`.
+
+<Playground>
+```sql
+CREATE TABLE xao_tron (id INTEGER PRIMARY KEY, ghi_chu TEXT) WITHOUT ROWID;
+WITH so (d) AS (
+  VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)
+),
+day_so AS (
+  SELECT a.d * 1000 + b.d * 100 + c.d * 10 + e.d + 1 AS n
+  FROM so AS a
+  CROSS JOIN so AS b
+  CROSS JOIN so AS c
+  CROSS JOIN so AS e
+)
+INSERT INTO xao_tron (id, ghi_chu)
+SELECT (n * 7919) % 10007,
+       'đơn hàng số ' || n
+FROM day_so;
+SELECT id, ghi_chu
+FROM xao_tron
+LIMIT 3;
+```
+</Playground>
+
+Ba hàng đọc ra có mã 1, 2, 3, ghi chú lần lượt là "đơn hàng số 8967", "đơn hàng số 7927", "đơn hàng số 6887": hàng có `n` = 8967 mới mang mã 1. Bảng đã tự xếp theo khóa chính, bất kể thứ tự thêm vào.
+
+## Không có khóa chính thì sao
+
+Bảng InnoDB **luôn** có một clustered index. Nếu bạn không khai báo khóa chính, InnoDB dùng index `UNIQUE` đầu tiên có mọi cột `NOT NULL`; không có nữa thì nó tự thêm một cột ẩn 6 byte và tạo index tên `GEN_CLUST_INDEX`:
+
+<MySQL>
+```sql
+CREATE TABLE khong_khoa (ma VARCHAR(20), ten VARCHAR(50));
+SELECT i.NAME AS index_name
+FROM information_schema.INNODB_INDEXES AS i
+JOIN information_schema.INNODB_TABLES AS t
+  ON t.TABLE_ID = i.TABLE_ID
+WHERE t.NAME = 'shop/khong_khoa';
+```
+
+```text
+Query OK, 0 rows affected
+
++-----------------+
+| index_name      |
++-----------------+
+| GEN_CLUST_INDEX |
++-----------------+
+1 row in set
+```
+</MySQL>
+
+Bảng không có khóa chính thì có thể chứa hai hàng giống hệt nhau; và vì cột ẩn không dùng được trong câu truy vấn (query), không có cột nào phân biệt được hai hàng đó, nên câu `UPDATE`/`DELETE` theo `WHERE` sẽ trúng cả hai (MySQL chỉ gỡ được bằng mẹo `LIMIT 1`). Công cụ sao chép dữ liệu sang máy khác (bài 16) làm việc với bảng không khóa chính rất chậm. Luôn khai báo khóa chính. Nhiều hệ thống bật biến `sql_require_primary_key` để MySQL từ chối tạo bảng không có khóa chính.
+
+## Chọn khóa chính: tăng dần hay ngẫu nhiên
+
+Vì bảng là cây sắp theo khóa chính, **thứ tự** của giá trị khóa khi thêm hàng ảnh hưởng tới cách cây lớn lên:
+
+- Khóa **tăng dần** (`AUTO_INCREMENT`, hoặc UUID có phần đầu theo thời gian): hàng mới luôn ở cuối cây. InnoDB điền đầy trang (page) 16 KB cuối cùng rồi mở trang mới, các trang cũ không phải đụng tới.
+- Khóa **ngẫu nhiên** (UUID phiên bản 4, chuỗi băm): hàng mới rơi vào giữa cây ở chỗ bất kỳ. Trang ở chỗ đó đầy thì phải **tách** làm hai, mỗi trang mới chỉ đầy một nửa. Bảng tốn chỗ hơn, và mỗi lần thêm hàng lại chạm vào một trang khác, khó nằm sẵn trong bộ nhớ.
+
+Thí nghiệm dưới tạo bốn bảng đơn hàng giống nhau, chỉ khác khóa chính: ngoài khóa chính, mỗi hàng có cột `customer_id INT` và cột `ghi_chu CHAR(60)`; mỗi bảng 200000 hàng và một index phụ (secondary index) trên `customer_id`. Tỷ lệ chênh lệch giữa các bảng phụ thuộc vào độ rộng của hàng, nên bảng thật của bạn sẽ cho con số khác, nhưng cùng xu hướng. Hàm `UUID()` của MySQL sinh UUID phiên bản 1, dựa trên thời gian, nhưng chuỗi của nó bắt đầu bằng phần thời gian **thay đổi nhanh nhất**, phần này quay vòng khoảng mỗi 7 phút; về lâu dài, giá trị mới rơi vào giữa cây. `UUID_TO_BIN(UUID(), 1)` đổi nó thành 16 byte và đưa phần thời gian thay đổi chậm lên đầu, nên tăng dần mãi. `UNHEX(MD5(n))` tạo 16 byte ngẫu nhiên như UUID phiên bản 4. Sau `ANALYZE TABLE` để cập nhật thống kê:
+
+<MySQL>
+```sql
+SELECT TABLE_NAME,
+       ROUND(DATA_LENGTH / 1024 / 1024, 1) AS du_lieu_mb,
+       ROUND(INDEX_LENGTH / 1024 / 1024, 1) AS index_mb
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = 'shop'
+  AND TABLE_NAME LIKE 'don%'
+ORDER BY TABLE_NAME;
+```
+
+```text
++---------------------+------------+----------+
+| TABLE_NAME          | du_lieu_mb | index_mb |
++---------------------+------------+----------+
+| don_tang            |       18.5 |      5.5 |
+| don_uuid            |       25.6 |     16.6 |
+| don_uuid_bin        |       20.6 |      9.5 |
+| don_uuid_ngau_nhien |       33.6 |      9.5 |
++---------------------+------------+----------+
+4 rows in set
+```
+</MySQL>
+
+Bốn bảng: `don_tang` khóa `INT AUTO_INCREMENT` (4 byte), `don_uuid` khóa `CHAR(36)` chứa chuỗi `UUID()` (thêm liền trong vài giây nên ở đây vẫn tăng dần; nó to hơn chỉ vì khóa dài 36 byte), `don_uuid_bin` khóa `BINARY(16)` tăng dần, `don_uuid_ngau_nhien` khóa `BINARY(16)` ngẫu nhiên. Con số có thể lệch chút ít mỗi lần chạy, nhưng hai điều luôn rõ:
+
+- `don_uuid_bin` và `don_uuid_ngau_nhien` có khóa **cùng kích thước** 16 byte, nhưng bảng ngẫu nhiên tốn 33.6 MB so với 20.6 MB: hơn khoảng 60%, chỉ vì thứ tự thêm. Đó là các trang bị tách, đầy một nửa.
+- Cột `index_mb` (index phụ trên `customer_id`) tăng theo **kích thước khóa chính**: 5.5 MB với `INT`, 9.5 MB với 16 byte, 16.6 MB với chuỗi 36 ký tự. Vì sao index phụ lại phụ thuộc vào khóa chính? Bài 8 sẽ giải thích: mỗi mục của index phụ chứa một bản chép khóa chính.
+
+Kết luận thực tế: số tự tăng (`INT`/`BIGINT AUTO_INCREMENT`) là khóa chính tốt nhất cho InnoDB khi có thể. Cần UUID (mã lộ ra ngoài không đoán được, nhiều nơi cùng sinh mã) thì lưu `BINARY(16)` theo thứ tự thời gian (`UUID_TO_BIN(UUID(), 1)`, hoặc UUID phiên bản 7), đừng lưu dạng chuỗi `CHAR(36)` (nặng), và đừng dùng giá trị ngẫu nhiên hay quay vòng (tách trang).
+
+## Bên trong database: trang, cây và lá
+
+Đĩa của InnoDB chia thành các **trang** 16 KB (biến `innodb_page_size` là 16384). Cây clustered index có:
+
+- **Các trang lá**: chứa hàng thật, sắp theo khóa chính, và nối với nhau thành chuỗi trái sang phải, nên đọc một khoảng khóa (`WHERE id BETWEEN 100 AND 200`) là đi dọc chuỗi lá.
+- **Các trang trong**: chỉ chứa giá trị khóa và số trang con, dùng để đi từ gốc xuống đúng lá. Khóa càng nhỏ, một trang trong chứa càng nhiều mục, cây càng thấp: với khóa 4 byte, cây ba tầng đủ cho hàng chục triệu hàng.
+
+Hàng quá dài (cột `TEXT` lớn) được đẩy phần lớn ra trang riêng, lá chỉ giữ một con trỏ 20 byte. Còn khi bạn `UPDATE` khóa chính, InnoDB phải xóa hàng ở vị trí cũ và thêm vào vị trí mới trong cây, như `REPLACE` ở bài 6: đổi khóa chính là thao tác đắt, thêm một lý do để khóa chính là mã vô nghĩa, không bao giờ đổi.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Dùng UUID ngẫu nhiên dạng chuỗi làm khóa chính">
+Có hai cái giá riêng. Chuỗi 36 ký tự (`id CHAR(36)`) làm mọi index phụ nặng thêm. Giá trị ngẫu nhiên (UUID phiên bản 4 do ứng dụng sinh ra) hay quay vòng (chuỗi `UUID()` của MySQL, sau vài phút) làm tách trang: bảng phình to và ghi chậm dần khi bảng lớn hơn bộ nhớ. Dùng `AUTO_INCREMENT`; cần UUID thì lưu `BINARY(16)` có thứ tự thời gian.
+</Callout>
+
+<Callout type="warn" title="Tin vào thứ tự hàng khi không có ORDER BY">
+Bảng InnoDB thường trả về hàng theo khóa chính khi không có `ORDER BY`, nên nhiều người quen dựa vào đó. Chỉ cần MySQL chọn đọc qua một index khác, thứ tự đổi ngay. Cần thứ tự thì viết `ORDER BY`.
+</Callout>
+
+<Callout type="warn" title="Bảng MyISAM còn sót lại">
+Bảng tạo từ thời MySQL 5.1 trở về trước (hoặc chép từ file sao lưu cũ có `ENGINE=MyISAM`) không có transaction, không kiểm khóa ngoại, khóa cả bảng khi ghi. Kiểm tra bằng `SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'shop';`, đổi bằng `ALTER TABLE <bảng> ENGINE = InnoDB;`.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 (InnoDB) |
+|---|---|---|---|
+| Bảng được lưu theo | `rowid` (hoặc khóa chính với `WITHOUT ROWID`) | không theo thứ tự nào (heap): hàng mới vào chỗ còn trống; mọi index là index riêng | khóa chính (clustered index) |
+| Khóa chính một cột số | chỉ `INTEGER PRIMARY KEY` là `rowid`; `INT PRIMARY KEY` có index riêng | index riêng | cây của bảng |
+| Không khai báo khóa chính | dùng `rowid` | không cần gì thêm | `UNIQUE NOT NULL` đầu tiên, hoặc cột ẩn 6 byte (index `GEN_CLUST_INDEX`) |
+| Nhiều storage engine | không | không | có (`ENGINE = …`), mặc định InnoDB |
+
+## Tóm tắt
+
+- Storage engine là tầng lưu trữ của MySQL, chọn cho từng bảng bằng `ENGINE = …`. InnoDB là mặc định từ 5.5 và có transaction, khóa ngoại, khóa hàng, tự phục hồi; MyISAM thì không (`ROLLBACK` không hủy được, khóa ngoại bị bỏ qua).
+- Bảng InnoDB là một cây B-tree sắp theo khóa chính, lá chứa toàn bộ hàng: clustered index. Không có `ORDER BY` thì hàng thường ra theo khóa chính, nhưng đó không phải lời hứa.
+- SQLite lưu bảng theo `rowid` (`INTEGER PRIMARY KEY` là `rowid`); khóa chính khác cần một index riêng và hai bước tra, trừ khi dùng `WITHOUT ROWID` (giống InnoDB).
+- Không khai báo khóa chính thì InnoDB dùng `UNIQUE NOT NULL` đầu tiên hoặc cột ẩn 6 byte với index `GEN_CLUST_INDEX`. Luôn khai báo khóa chính.
+- Khóa tăng dần điền đầy trang cuối; khóa ngẫu nhiên làm tách trang, bảng to hơn khoảng 60% trong thí nghiệm. Khóa chính càng lớn thì mọi index phụ càng nặng. Ưu tiên `AUTO_INCREMENT`, cần UUID thì `BINARY(16)` có thứ tự.
+
+## Bài tập
+
+<Exercise hint="So COUNT(*), COUNT(cột) và COUNT(DISTINCT cột): cột làm được khóa chính khi không có NULL và không trùng.">
+Trước khi chọn khóa chính tự nhiên cho bảng khách hàng, kiểm tra ba cột ứng viên: email, số điện thoại và tên. Lấy 6 cột trong một hàng theo thứ tự: tổng số khách, số khách có email, số email khác nhau, số khách có số điện thoại, số số điện thoại khác nhau, số tên khác nhau.
+
+```sql
+SELECT COUNT(*) AS so_khach,
+       COUNT(email) AS co_email,
+       COUNT(DISTINCT email) AS email_khac,
+       COUNT(phone) AS co_sdt,
+       COUNT(DISTINCT phone) AS sdt_khac,
+       COUNT(DISTINCT name) AS ten_khac
+FROM customers;
+```
+</Exercise>
+
+<details>
+<summary>Cột nào làm được khóa chính?</summary>
+
+Email và số điện thoại đều không trùng, nhưng có khách thiếu (10 và 7 trên 12), nên không làm khóa chính được. Tên hiện có 12 giá trị khác nhau cho 12 khách, nhưng "hiện không trùng" không có nghĩa là "được bảo đảm không trùng" (bài cơ bản 15): hai khách cùng tên là chuyện bình thường, và tên còn có thể đổi. Đó là lý do bảng dùng mã `id` tự cấp.
+</details>
+
+<Exercise hint="Gom theo ma_vach, đếm số lần và cộng số lượng; HAVING giữ các mã xuất hiện hơn một lần." starter={"CREATE TABLE nhap_kho (ma_vach TEXT, ten TEXT, so_luong INTEGER);\nINSERT INTO nhap_kho VALUES\n  ('893001', 'Cà phê Robusta 500g', 20),\n  ('893002', 'Trà ô long 200g', 10),\n  ('893001', 'Cà phê Robusta 500g', 20),\n  ('893003', 'Bánh pía sầu riêng', 15),\n  ('893002', 'Trà ô long 200g', 12),\n  ('893004', 'Ly sứ men lam', 6),\n  ('893001', 'Cà phê Robusta', 5);\n\n-- Viết câu tìm mã vạch bị trùng ở đây"}>
+Bảng `nhap_kho` cũ không có khóa chính (trên MySQL, nó dùng cột ẩn và index `GEN_CLUST_INDEX`). Bạn muốn đặt `ma_vach` làm khóa chính, nhưng trước hết phải biết những mã vạch nào đang trùng. Lấy 3 cột theo thứ tự: mã vạch, số lần xuất hiện, tổng số lượng của các lần đó; chỉ những mã xuất hiện từ 2 lần trở lên, sắp theo mã vạch.
+
+```sql
+CREATE TABLE nhap_kho (ma_vach TEXT, ten TEXT, so_luong INTEGER);
+INSERT INTO nhap_kho VALUES
+  ('893001', 'Cà phê Robusta 500g', 20),
+  ('893002', 'Trà ô long 200g', 10),
+  ('893001', 'Cà phê Robusta 500g', 20),
+  ('893003', 'Bánh pía sầu riêng', 15),
+  ('893002', 'Trà ô long 200g', 12),
+  ('893004', 'Ly sứ men lam', 6),
+  ('893001', 'Cà phê Robusta', 5);
+
+SELECT ma_vach,
+       COUNT(*) AS so_lan,
+       SUM(so_luong) AS tong
+FROM nhap_kho
+GROUP BY ma_vach
+HAVING COUNT(*) > 1
+ORDER BY ma_vach;
+```
+</Exercise>
+
+<Exercise hint="Đặt bốn kiểu và số byte vào một CTE bằng VALUES, rồi tính số byte × 3 index × 1000000 hàng, chia 1024 hai lần (nhớ dùng số thực để không chia nguyên).">
+Bảng đơn hàng sẽ có 1000000 hàng và 3 index phụ; mỗi mục của mỗi index phụ chép một lần khóa chính. Ước lượng tổng dung lượng mà riêng phần khóa chính chiếm trong 3 index phụ, với bốn lựa chọn: `INT` (4 byte), `BIGINT` (8 byte), `BINARY(16)` (16 byte), `CHAR(36)` chứa chuỗi UUID (36 byte). Lấy 3 cột theo thứ tự: tên kiểu, số byte, dung lượng tính bằng MB làm tròn 1 chữ số thập phân (1 MB = 1024 × 1024 byte). Sắp theo số byte tăng dần.
+
+```sql
+WITH kieu (ten_kieu, so_byte) AS (
+  VALUES ('INT', 4), ('BIGINT', 8), ('BINARY(16)', 16), ('CHAR(36)', 36)
+)
+SELECT ten_kieu,
+       so_byte,
+       ROUND(so_byte * 3 * 1000000 / 1024.0 / 1024, 1) AS mb
+FROM kieu
+ORDER BY so_byte;
+```
+</Exercise>
+
+<Exercise hint="Bảng WITHOUT ROWID cần PRIMARY KEY. Đếm và gom theo khách như bình thường; LEFT JOIN customers để giữ khách chưa có gì trong giỏ." starter={"CREATE TABLE gio_hang (\n  customer_id INTEGER,\n  product_id INTEGER,\n  so_luong INTEGER NOT NULL\n);\nINSERT INTO gio_hang VALUES (8, 3, 1), (12, 6, 2), (8, 9, 4), (12, 7, 1), (10, 2, 1);\n\nSELECT customer_id,\n       COUNT(*) AS so_mon,\n       SUM(so_luong) AS so_luong\nFROM gio_hang\nGROUP BY customer_id\nORDER BY customer_id;"}>
+Giỏ hàng hay được đọc theo khách ("giỏ của khách 8 có gì"), nên bạn muốn lưu nó theo khóa chính `(customer_id, product_id)` như InnoDB làm. Sửa câu `CREATE TABLE` có sẵn trong ô làm bài để bảng có khóa chính ghép đó và được lưu theo khóa chính trong SQLite. Rồi viết lại câu `SELECT` cuối để liệt kê mọi khách ở **Hải Phòng hoặc TP.HCM**, kể cả khách có giỏ rỗng: 4 cột theo thứ tự, mã khách, tên, số món trong giỏ, tổng số lượng (giỏ rỗng thì 0); sắp theo mã khách. Trình chấm chỉ so kết quả, không thấy cấu trúc bảng; hãy tự kiểm phần `CREATE TABLE` bằng `EXPLAIN QUERY PLAN SELECT so_luong FROM gio_hang WHERE customer_id = 8;` (phải thấy `USING PRIMARY KEY`), rồi xóa câu đó trước khi bấm Kiểm tra.
+
+```sql
+CREATE TABLE gio_hang (
+  customer_id INTEGER,
+  product_id INTEGER,
+  so_luong INTEGER NOT NULL,
+  PRIMARY KEY (customer_id, product_id)
+) WITHOUT ROWID;
+INSERT INTO gio_hang VALUES (8, 3, 1), (12, 6, 2), (8, 9, 4), (12, 7, 1), (10, 2, 1);
+
+SELECT c.id,
+       c.name,
+       COUNT(g.product_id) AS so_mon,
+       COALESCE(SUM(g.so_luong), 0) AS so_luong
+FROM customers AS c
+LEFT JOIN gio_hang AS g
+  ON g.customer_id = c.id
+WHERE c.city IN ('Hải Phòng', 'TP.HCM')
+GROUP BY c.id, c.name
+ORDER BY c.id;
+```
+</Exercise>
+
+Bạn đã thấy khóa chính quyết định cách InnoDB xếp cả bảng, và khóa chính lớn làm index phụ nặng thêm. Bài tiếp theo đi vào index phụ (secondary index) của InnoDB: vì sao mỗi mục của nó chứa khóa chính, covering index và quy tắc tiền tố trái nhất, và cách đọc `EXPLAIN` của MySQL.

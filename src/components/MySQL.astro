@@ -1,0 +1,29 @@
+---
+// Ví dụ chạy trên MySQL thật (không chạy được trong trình duyệt), dùng trong lộ trình mysql:
+//
+//   <MySQL>
+//   ```sql
+//   SELECT VERSION();
+//   ```
+//
+//   ```text
+//   +-----------+
+//   | VERSION() |
+//   ...
+//   ```
+//   </MySQL>
+//
+// Khối ```sql là câu lệnh, khối ```text (nếu có) là kết quả mẫu lấy từ `node scripts/sql.mjs --mysql`.
+interface Props {
+  title?: string;
+}
+const { title } = Astro.props;
+---
+
+<figure class="mysql-ex">
+  <figcaption class="mysql-ex-head">
+    <strong>{title ?? 'Ví dụ trên MySQL 8.4'}</strong>
+    <span>không chạy trên trang, kết quả bên dưới lấy từ MySQL thật</span>
+  </figcaption>
+  <slot />
+</figure>

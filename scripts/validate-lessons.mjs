@@ -77,7 +77,11 @@ function parseLesson(file) {
     const prompt = m[2].replace(/```sql\n[\s\S]*?\n```/g, '').trim();
     exercises.push({ attrs: attrsOf(m[1]), sql: blocks.at(-1)?.[1] ?? '', prompt, line: lineAt(m.index) });
   }
-  return { id, file, raw, body, bodyStart, front, playgrounds, exercises };
+  // Khối ```sql tĩnh (ngoài Playground/Exercise): ví dụ không chạy được trên trang, kèm kết quả mẫu.
+  const statics = [];
+  const masked = body.replace(/<(Playground|Exercise)\b[\s\S]*?<\/\1>/g, (m) => ' '.repeat(m.length));
+  for (const m of masked.matchAll(/^```sql\n([\s\S]*?)\n```/gm)) statics.push({ sql: m[1], line: lineAt(m.index) });
+  return { id, file, raw, body, bodyStart, front, playgrounds, exercises, statics };
 }
 
 // ---------------------------------------------------------------------------
@@ -186,9 +190,14 @@ const run = (engine, ds, sql) => (engine === 'postgres' ? runPostgres(ds, sql) :
 const lessonsById = new Map(syllabus.lessons.map((l) => [l.id, l]));
 const isWordKeyword = (k) => /^[A-Z][A-Z_ ]*$/.test(k); // bỏ qua ký hiệu như *, ||, ::
 const keywordOwner = new Map();
+// Một từ khóa có thể được dạy ở nhiều lộ trình độc lập (VERSION ở postgres/01 và mysql/01):
+// keywordOwner giữ bài đầu tiên (để báo), keywordTeachers giữ mọi bài dạy nó (để xét đã học chưa).
+const keywordTeachers = new Map();
 for (const l of syllabus.lessons) {
   for (const k of l.introduces ?? []) {
-    if (isWordKeyword(k) && !keywordOwner.has(k)) keywordOwner.set(k, l);
+    if (!isWordKeyword(k)) continue;
+    if (!keywordOwner.has(k)) keywordOwner.set(k, l);
+    keywordTeachers.set(k, [...(keywordTeachers.get(k) ?? []), l]);
   }
 }
 const keywordRe = (k) => new RegExp(`(^|[^A-Za-z_])${k.replace(/ /g, '\\s+')}(?![A-Za-z_])`);
@@ -379,7 +388,7 @@ for (const lesson of files) {
     for (const [k, owner] of keywordOwner) {
       if (!keywordRe(k).test(code)) continue;
       usedKeywords.add(k);
-      if (!isKnown(owner)) warn(at, `dùng ${k} nhưng từ khóa này được dạy ở ${owner.id} (bài ${owner.order})`);
+      if (!keywordTeachers.get(k).some(isKnown)) warn(at, `dùng ${k} nhưng từ khóa này được dạy ở ${owner.id} (bài ${owner.order})`);
     }
   };
 
@@ -417,6 +426,14 @@ for (const lesson of files) {
       }
     }
   };
+
+  // Lộ trình có "staticSql": true (MySQL): ví dụ tĩnh là phần dạy chính, nên cũng kiểm từ khóa và cách trình bày.
+  if (track.staticSql) {
+    for (const st of lesson.statics) {
+      checkKeywords(`${where}:${st.line}`, st.sql);
+      checkFormat(`${where}:${st.line}`, st.sql);
+    }
+  }
 
   // Playground
   for (const [i, pg] of lesson.playgrounds.entries()) {
@@ -510,7 +527,7 @@ for (const lesson of files) {
       if (/^(<Playground|<Exercise|##|$)/.test(after)) report(`${where}:${pg.line}`, 'playground không có đoạn đọc kết quả ngay sau');
     }
     for (const k of plan.introduces ?? []) {
-      if (isWordKeyword(k) && keywordOwner.get(k)?.id === plan.id && !usedKeywords.has(k)) {
+      if (isWordKeyword(k) && keywordTeachers.get(k)?.some((l) => l.id === plan.id) && !usedKeywords.has(k)) {
         warn(where, `syllabus ghi bài này dạy ${k} nhưng không playground/bài tập nào dùng nó`);
       }
     }

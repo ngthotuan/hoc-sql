@@ -108,3 +108,13 @@ Dùng cho: `postgres/15`. Ghi `dataset="shop+shop-big-pg+index-big-pg"`. Thống
 |---|---|
 | `reviews_big (id, product_id, stars, tags TEXT[], meta JSONB)` | 100000 đánh giá. Nhãn theo `i % 7` (giao nhanh, đóng gói đẹp, đậm vị, thơm, có mảng rỗng); `'hàng lỗi'` chỉ ở 100 hàng (i chia hết cho 997). `meta` có `device` (web/android/ios), `"spam": true` ở 100 hàng. `product_id = 7` có 8333 hàng |
 | `visits (id, visited_at TIMESTAMP, page)` | 200000 lượt xem, cách nhau 30 giây từ 2025-01-01 (tới 2025-03-11 10:40), lưu đúng thứ tự thời gian (correlation 1): BRIN 24 kB so với B-tree 4408 kB. Ngày 1/2 có 2880 lượt |
+
+## Dataset cho lộ trình MySQL
+
+Phần riêng của MySQL được kiểm bằng MySQL thật: `node scripts/sql.mjs --mysql [--dataset a+b] "SQL"` (container Docker `hoc-mysql`, xem đầu `scripts/sql.mjs`). Mỗi file `<tên>.mysql.sql` cũng là file người học tải về (component `<Download>`).
+
+| File | Nội dung | Dùng cho |
+|---|---|---|
+| `shop.mysql.sql` | 4 bảng của `shop`, cùng dữ liệu, kiểu cột MySQL (`INT`, `VARCHAR(n)`, `DATE`, `CHECK`, khóa ngoại khai báo riêng), `SET NAMES utf8mb4` ở đầu | mọi bài `mysql/*` (bài 2 hướng dẫn nạp) |
+| `shop-big.mysql.sql` | `orders_big` 200000 hàng, cùng công thức với `shop-big` (SQLite) và `shop-big-pg`, nên con số giống nhau; chỉ có index khóa chính | `mysql/08` trở đi, ghép `--dataset shop+shop-big` |
+| `shop-json.sql` / `shop-json.mysql.sql` | thêm cột `products.attrs` (SQLite: `TEXT`; MySQL: `JSON`), cùng dữ liệu với cột `attrs` của `shop-pg` | `mysql/09`, ghi `dataset="shop+shop-json"` |

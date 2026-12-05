@@ -14,6 +14,20 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-05: mysql/01–10 (nền tảng, khác biệt cú pháp, InnoDB, tính năng MySQL 8)
+- Đã làm (done, reviewer PASS): 01 làm quen (vòng 2, viết lại bản nháp), 02 cài đặt (vòng 2), 03 kiểu dữ liệu (vòng 2), 04 bảng mã và collation (vòng 1), 05 khác biệt cú pháp (vòng 2), 06 AUTO_INCREMENT và upsert (vòng 4: các vòng sau chỉ còn một lỗi bài tập cụ thể, như bài tập chép playground, SELECT cuối không lộ giá trị nhập), 07 InnoDB và clustered index (vòng 2), 08 index và EXPLAIN (vòng 2), 09 JSON (vòng 3), 10 CTE và window function (vòng 3).
+- Công cụ mới:
+  - MySQL thật trong Docker: container `hoc-mysql` (mysql:8.4) và `hoc-mysql97` (mysql:9.7, để đối chiếu). `node scripts/sql.mjs --mysql [--dataset shop+shop-big] "SQL"` nạp lại `<dataset>.mysql.sql` vào database `shop` mỗi lần, in như mysql client `-vv` (Query OK, cảnh báo, lỗi đúng chỗ, bỏ "at line N"), vẽ lại bảng theo số ký tự (client đo theo byte nên lệch với tiếng Việt), có khóa để chạy song song. Mọi kết quả mẫu trong khung MySQL lấy từ đây.
+  - Harness hai phiên (trong scratchpad, `hai/run.sh A.sql B.sql`, giữ thứ tự bằng `DO SLEEP(n)`) cho các bảng dòng thời gian của bài 11–12.
+  - Component `<MySQL>` (câu lệnh ```sql + kết quả ```text, tiêu đề "Ví dụ trên MySQL 8.4") và `<Download file>` (link tải qua withBase).
+  - validate: cờ `staticSql` của lộ trình (kiểm từ khóa và cách trình bày cả trong khối ```sql tĩnh); một từ khóa có thể được dạy ở nhiều lộ trình độc lập (keywordTeachers), nên bài mysql ghi lại vào `introduces` các từ khóa postgres đã dạy (VERSION, SHOW, TIMESTAMP, ENUM, ON CONFLICT, DROP INDEX, GENERATED, RECURSIVE, LAG…).
+  - Dataset mới: `shop.mysql.sql`, `shop-big.mysql.sql`, `shop-json.sql` + `.mysql.sql` (xem datasets.md).
+- Quyết định nội dung:
+  - Lộ trình dùng MySQL 8.4 LTS (9.7 là LTS mới nhất từ 4/2026; từ 26.x đánh số theo lịch); đã chạy lại các ví dụ của bài 1, 3 trên 9.7 cho cùng kết quả.
+  - Ô thực hành SQLite cho phần chung, mỗi khác biệt đặt cặp ô SQLite + khung MySQL cạnh nhau (collation, phép chia, CONCAT với NULL, LAST_INSERT_ID hàng đầu so với LAST_INSERT_ROWID hàng cuối, `->` so với chữ…).
+  - Lời hứa từ basics đã trả: collation (04), LENGTH đếm byte (03, 04), `||` và IF và NULLS LAST và sql_safe_updates (05), InnoDB (07), biến @ (10).
+- Cần lưu ý cho bài sau: bài 11 (đang duyệt) dùng FOR SHARE/FOR UPDATE và dạy chúng; bài 12 tiếp tục với khóa, deadlock (đã khảo sát: ERROR 1213, SHOW ENGINE INNODB STATUS, SKIP LOCKED, NOWAIT 3572, metadata lock, LOCK TABLES, ERROR 1093 khi UPDATE có truy vấn con trên chính bảng đó, UPDATE … ORDER BY … LIMIT 1).
+
 ## 2026-12-05: postgres/22–25 (bảo mật, thiết kế nâng cao, dự án): hết chương PostgreSQL
 - Đã làm (done, reviewer PASS): 22 role, quyền và RLS (vòng 2), 23 ràng buộc và kiểu tự định nghĩa (vòng 2), 24 phân vùng bảng (vòng 2), 25 dự án hệ thống đơn hàng (kind "project", vòng 5: các vòng sau chỉ còn 1–2 lỗi cụ thể như đề thiếu kiểu kết quả, tháng đặt hay tháng giao, bài tập để lọt cách sửa sai, sửa dứt điểm nên tiếp tục).
 - Công cụ: ô thực hành, validator, `scripts/sql.mjs` nạp thêm gói extension `btree_gist` (22 KB) cho `EXCLUDE`; bài vẫn `CREATE EXTENSION`.
