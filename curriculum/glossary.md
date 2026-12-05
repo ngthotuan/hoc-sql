@@ -51,3 +51,10 @@ Từ ở cột **"Tránh"** sẽ bị `npm run validate` cảnh báo khi xuất 
 | normalization | chuẩn hóa | | |
 | duplicate | trùng lặp | | |
 | case-sensitive | phân biệt hoa thường | | |
+| role | role | | Lần đầu: "role (vai trò)"; role LOGIN là người dùng, NOLOGIN là nhóm |
+| privilege | quyền | | GRANT, REVOKE |
+| policy (RLS) | policy | chính sách bảo mật | Lần đầu: "policy (chính sách)" |
+| enum type | ENUM | | Lần đầu: "kiểu liệt kê (enum)" |
+| exclusion constraint | ràng buộc loại trừ | | EXCLUDE |
+| partition | phân vùng | | Lần đầu: "phân vùng (partition)" |
+| partition pruning | partition pruning | cắt tỉa | Lần đầu: "partition pruning (cắt tỉa phân vùng)" |

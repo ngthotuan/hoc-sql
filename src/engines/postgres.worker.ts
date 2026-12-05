@@ -3,6 +3,7 @@
 // PostgreSQL mới tạo worker này, nên các trang khác không tải ~3 MB của nó.
 import { PGlite } from '@electric-sql/pglite';
 import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist';
 import { fetchDataset, type Request, type Response } from './protocol';
 
 let db: PGlite | null = null;
@@ -23,8 +24,9 @@ const parsers = Object.fromEntries(TEXT_OIDS.map((oid) => [oid, asText]));
 async function reset(dataset: string) {
   const seed = await fetchDataset(dataset);
   await db?.close();
-  // unaccent (13 KB) cho bài tìm kiếm toàn văn; bài học vẫn phải CREATE EXTENSION như trên server thật.
-  db = await PGlite.create({ extensions: { unaccent } });
+  // unaccent (13 KB) cho bài tìm kiếm toàn văn, btree_gist (22 KB) cho EXCLUDE constraint;
+  // bài học vẫn phải CREATE EXTENSION như trên server thật.
+  db = await PGlite.create({ extensions: { unaccent, btree_gist } });
   await db.exec(seed);
 }
 

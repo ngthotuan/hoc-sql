@@ -138,7 +138,7 @@ ORDER BY so_san_pham DESC, tag;
 
 Bảng đầu chọn 4 sản phẩm nhưng ra 5 hàng: Cà phê phin nhôm có 2 nhãn nên thành 2 hàng, Trà sen Tây Hồ có 3 nhãn nên thành 3 hàng, cột `id` và `name` được lặp lại trên mỗi hàng. Trà ô long (NULL) và Trà shan tuyết (mảng rỗng) **biến mất**: không có phần tử nào để trải ra thì không có hàng nào.
 
-Bảng thứ hai dùng CTE (common table expression, bài cơ bản 22) để trải nhãn của mọi sản phẩm, rồi gom nhóm như với một bảng bình thường. Có 9 nhãn khác nhau. "quà tặng" đứng đầu với 4 sản phẩm, tiếp theo là "bán chạy" và "đặc sản" (3 sản phẩm mỗi nhãn); các nhãn bằng số nhau được xếp theo tên nhãn. Vì sắp theo collation C (bài 1), "đậm" xếp sau "robusta" dù cùng 2 sản phẩm: chữ "đ" có mã lớn hơn mọi chữ cái không dấu.
+Bảng thứ hai dùng CTE (common table expression, bài cơ bản 22) để trải nhãn của mọi sản phẩm, rồi gom nhóm như với một bảng bình thường. Có 9 nhãn khác nhau. "quà tặng" đứng đầu với 4 sản phẩm, tiếp theo là "bán chạy" và "đặc sản" (3 sản phẩm mỗi nhãn); các nhãn bằng số nhau được xếp theo tên nhãn. Vì sắp theo collation C (bài cơ bản 8), "đậm" xếp sau "robusta" dù cùng 2 sản phẩm: chữ "đ" có mã lớn hơn mọi chữ cái không dấu.
 
 ## Gom hàng thành mảng: ARRAY_AGG
 

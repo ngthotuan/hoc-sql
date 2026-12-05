@@ -14,6 +14,18 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-05: postgres/22–25 (bảo mật, thiết kế nâng cao, dự án): hết chương PostgreSQL
+- Đã làm (done, reviewer PASS): 22 role, quyền và RLS (vòng 2), 23 ràng buộc và kiểu tự định nghĩa (vòng 2), 24 phân vùng bảng (vòng 2), 25 dự án hệ thống đơn hàng (kind "project", vòng 5: các vòng sau chỉ còn 1–2 lỗi cụ thể như đề thiếu kiểu kết quả, tháng đặt hay tháng giao, bài tập để lọt cách sửa sai, sửa dứt điểm nên tiếp tục).
+- Công cụ: ô thực hành, validator, `scripts/sql.mjs` nạp thêm gói extension `btree_gist` (22 KB) cho `EXCLUDE`; bài vẫn `CREATE EXTENSION`.
+- syllabus: 22 thêm SET ROLE, RESET ROLE, LOGIN, NOLOGIN, SESSION_USER, WITH CHECK, HAS_TABLE_PRIVILEGE, HAS_COLUMN_PRIVILEGE, USAGE (CURRENT_SETTING không đưa vào vì bài 16 đã dùng); 23 thêm ALTER TYPE, ADD VALUE, ENUM_RANGE, CREATE DOMAIN, VALUE, TSRANGE, INITIALLY DEFERRED, SET CONSTRAINTS, ALTER CONSTRAINT; 24 thêm PARTITION BY RANGE/LIST/HASH, MODULUS, REMAINDER, COSTS OFF, DETACH PARTITION (REGCLASS không đưa vào vì bài 17, 18 đã dùng). glossary thêm role, quyền, policy, ENUM, ràng buộc loại trừ, phân vùng, partition pruning.
+- Quyết định nội dung:
+  - PGlite một superuser: đóng vai bằng SET ROLE/RESET ROLE; RLS nhận khách qua `SET app.khach_id` + CURRENT_SETTING (dạng an toàn NULLIF(CURRENT_SETTING(…, true), '')). Thực hiện lời hứa của bài 3 (quyền sequence), bài 4 (schema inventory), bài 21 (quyền cài unaccent: extension trusted cần CREATE trên database).
+  - Bài 23: ENUM sắp theo thứ tự khai báo (khác thứ tự chữ sau ADD VALUE BEFORE); EXCLUDE + ON CONFLICT DO NOTHING để trình chấm thấy được ràng buộc; DEFERRABLE minh họa bằng `vi_tri = vi_tri + 1`.
+  - Bài 24: `tableoid::REGCLASS::TEXT` (REGCLASS sắp theo OID); EXPLAIN (COSTS OFF) để kế hoạch không phụ thuộc ước tính; so DETACH/DROP với DELETE (12 MB trước và sau).
+  - Bài 25: schema `he_thong` riêng cho phần thiết kế; ô EXPLAIN dùng (ANALYZE, BUFFERS OFF) để số dòng ổn định.
+- Cố ý giữ: bài 22, 23 có 11 playground, dài hơn mục tiêu (ô lỗi phải tách riêng). Bài 22 bài tập 4: validator báo "điều kiện thừa" trước khi sửa; nay câu UPDATE không còn WHERE. Bài 24 bài tập 2 giống dạng bài tập DATE_TRUNC ở bài 14 nhưng chấm partition pruning.
+- Bài tiếp theo: mysql/01 (bản nháp cũ, cần viết lại).
+
 ## 2026-12-04: postgres/16–21 (đồng thời, đối tượng trong database, tìm kiếm)
 - Đã làm (done, reviewer PASS): 16 MVCC và mức cô lập (vòng 5), 17 khóa và deadlock (vòng 3), 18 materialized view (vòng 2), 19 function và PL/pgSQL (vòng 4), 20 trigger (vòng 3), 21 tìm kiếm toàn văn (vòng 3).
 - Vượt quy tắc 3 vòng ở 16 và 19 (21 PASS vòng 3 sau khi thay bài tập chép playground): mỗi vòng sau chỉ còn 1–2 khẳng định cơ chế sai cụ thể (xmax còn ghi khóa hàng; đọc-tính-ghi cần cùng transaction; function SQL nhúng với đối số; SELECT INTO lấy hàng đầu; tham số trùng tên cột trong function SQL lặng lẽ thành cột = cột) hoặc bài tập chưa loại được lời giải sai, sửa dứt điểm nên tiếp tục.

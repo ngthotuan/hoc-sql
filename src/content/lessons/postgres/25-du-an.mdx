@@ -1,0 +1,420 @@
+---
+title: "Dự án: hệ thống đơn hàng trên PostgreSQL"
+description: "Bài tổng kết lộ trình PostgreSQL: thiết kế schema đơn hàng có ENUM, DOMAIN, JSONB, ràng buộc và index, đặt đơn bằng một câu lệnh, viết báo cáo bằng CTE và window function, và tối ưu một truy vấn chậm bằng EXPLAIN ANALYZE."
+order: 25
+---
+
+Đây là bài cuối của lộ trình PostgreSQL. Bài không dạy từ khóa mới. Bạn sẽ dựng lại hệ thống đơn hàng của cửa hàng theo cách một người làm PostgreSQL chuyên nghiệp sẽ dựng, rồi trả lời các câu hỏi thật của chủ cửa hàng bằng mọi công cụ đã học: kiểu dữ liệu (data type), ràng buộc (constraint), JSONB, upsert, CTE (common table expression), window function (hàm cửa sổ), LATERAL, index (chỉ mục) và `EXPLAIN`.
+
+Bài gồm ba phần: thiết kế schema, cách làm một báo cáo, và quy trình tối ưu một câu truy vấn (query) chậm. Sau đó là 9 bài tập, mỗi bài nhắc lại bài nào cần dùng.
+
+## Thiết kế schema
+
+Thiết kế tốt để database tự giữ càng nhiều quy tắc càng tốt, thay vì trông vào code ứng dụng. Ô dưới dựng một bản rút gọn trong schema riêng `he_thong` (bài 4), để không đụng các bảng (table) của `shop`, rồi đặt một đơn hàng.
+
+<Playground engine="postgres">
+```sql
+CREATE SCHEMA he_thong;
+SET search_path = he_thong, public;
+
+CREATE TYPE trang_thai AS ENUM
+  ('chờ xác nhận', 'đang giao', 'đã giao', 'đã hủy');
+CREATE DOMAIN tien AS NUMERIC(12, 0) CHECK (VALUE >= 0);
+
+CREATE TABLE san_pham (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  ten TEXT NOT NULL UNIQUE,
+  gia tien NOT NULL,
+  ton_kho INTEGER NOT NULL CHECK (ton_kho >= 0),
+  thuoc_tinh JSONB NOT NULL DEFAULT '{}'
+);
+CREATE INDEX san_pham_thuoc_tinh_idx ON san_pham USING GIN (thuoc_tinh);
+
+CREATE TABLE don_hang (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  khach_id INTEGER NOT NULL REFERENCES public.customers (id),
+  dat_luc TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  trang_thai trang_thai NOT NULL DEFAULT 'chờ xác nhận'
+);
+CREATE INDEX don_hang_khach_idx ON don_hang (khach_id, dat_luc);
+
+CREATE TABLE chi_tiet_don (
+  don_id INTEGER NOT NULL REFERENCES don_hang (id) ON DELETE CASCADE,
+  san_pham_id INTEGER NOT NULL REFERENCES san_pham (id),
+  so_luong INTEGER NOT NULL CHECK (so_luong > 0),
+  don_gia tien NOT NULL,
+  PRIMARY KEY (don_id, san_pham_id)
+);
+
+INSERT INTO san_pham (ten, gia, ton_kho, thuoc_tinh)
+VALUES ('Cà phê Robusta 500g', 120000, 80, '{"roast": "đậm", "weight_g": 500}'),
+       ('Trà ô long 200g', 140000, 45, '{"weight_g": 200}');
+
+-- Đặt đơn: tạo đơn, ghi món theo giá hiện tại, trừ kho, trong một câu lệnh
+WITH don_moi AS (
+  INSERT INTO don_hang (khach_id)
+  VALUES (10)
+  RETURNING id
+),
+mon AS (
+  INSERT INTO chi_tiet_don (don_id, san_pham_id, so_luong, don_gia)
+  SELECT d.id,
+         sp.id,
+         m.so_luong,
+         sp.gia
+  FROM don_moi AS d
+  CROSS JOIN (VALUES ('Cà phê Robusta 500g', 2),
+                     ('Trà ô long 200g', 1)) AS m (ten, so_luong)
+  JOIN san_pham AS sp
+    ON sp.ten = m.ten
+  RETURNING san_pham_id, so_luong
+)
+UPDATE san_pham AS sp
+SET ton_kho = sp.ton_kho - mon.so_luong
+FROM mon
+WHERE sp.id = mon.san_pham_id
+RETURNING sp.ten, sp.ton_kho;
+
+SELECT d.id,
+       d.khach_id,
+       d.trang_thai,
+       SUM(c.so_luong * c.don_gia) AS tong_tien
+FROM don_hang AS d
+JOIN chi_tiet_don AS c
+  ON c.don_id = d.id
+GROUP BY d.id, d.khach_id, d.trang_thai;
+
+RESET search_path;
+```
+</Playground>
+
+Câu đặt đơn trả về tồn kho mới: Robusta còn 78, trà ô long còn 44. Bảng kết quả (result set) cuối cho thấy đơn số 1 của khách 10 (Lý Kim Chi), trạng thái mặc định "chờ xác nhận", tổng 380000 (2 × 120000 + 140000). Chạy lại ô sẽ báo `schema "he_thong" already exists`; bấm Khôi phục trước.
+
+Mỗi lựa chọn trong ô trên đến từ một bài:
+
+| Lựa chọn | Lý do | Bài |
+|---|---|---|
+| `GENERATED ALWAYS AS IDENTITY` | mã tự sinh, chặn chèn tay, không cần quyền sequence | 3, 22 |
+| `trang_thai` là ENUM | chặn trạng thái gõ sai, sắp theo vòng đời đơn | 23 |
+| `tien` là DOMAIN trên `NUMERIC` | tiền chính xác, không âm, một quy tắc cho mọi cột tiền | 2, 23 |
+| `dat_luc TIMESTAMPTZ DEFAULT NOW()` | thời điểm tuyệt đối, hiển thị theo múi giờ người xem | 5 |
+| `thuoc_tinh JSONB` + index GIN | thuộc tính khác nhau theo loại sản phẩm, lọc nhanh bằng `@>` | 7, 8, 15 |
+| `don_gia` lưu trong `chi_tiet_don` | giá lúc bán, không đổi khi giá hiện tại đổi | cơ bản 29 |
+| index `(khach_id, dat_luc)` | câu "đơn gần nhất của khách" là câu hỏi hay gặp | 13, 15 |
+| `ON DELETE CASCADE` ở món | xóa đơn thì xóa món của đơn | cơ bản 27 |
+| cột (column) `khach_id` là khóa ngoại (foreign key) sang `public.customers` | không có đơn của khách không tồn tại, kể cả khác schema | 4 |
+| đặt đơn bằng CTE ghi + `RETURNING` | một câu lệnh, một transaction (giao dịch), không ai thấy đơn dở dang | 9, 10 |
+
+Khi hai người cùng đặt món cuối cùng, `UPDATE` của người sau chờ khóa (lock) trên hàng (row) rồi tính lại trên tồn kho mới (bài 16, 17); `CHECK (ton_kho >= 0)` hủy cả câu lệnh (statement) của người sau, nên không bán vượt. Ứng dụng cần bắt lỗi này để báo "hết hàng" thay vì hiện lỗi thô.
+
+## Cách làm một báo cáo
+
+Câu hỏi báo cáo thường có ba lớp: lọc theo điều kiện (condition) và nối dữ liệu gốc, gom theo nhóm, rồi so sánh giữa các nhóm (xếp hạng, lũy kế, so với kỳ trước). Viết mỗi lớp thành một CTE (bài cơ bản 22, bài 10) và kiểm kết quả từng lớp trước khi viết lớp sau:
+
+1. **Lọc trạng thái đúng câu hỏi.** "Doanh thu" thường chỉ tính đơn đã giao; "số lượng đã đặt" thường bỏ đơn đã hủy. Đọc kỹ đề, và nói rõ trong báo cáo.
+2. **Gom trước khi dùng window function.** Window function (bài cơ bản 23, bài 12) chạy sau `GROUP BY`, nên dùng được trên kết quả đã gom; tách phần gom theo tháng ra CTE rồi đặt `SUM(doanh_thu) OVER (ORDER BY thang)` ở câu chính để mỗi lớp kiểm riêng được.
+3. **Giữ hàng "không có gì".** Khách chưa có đơn, tháng không bán được: dùng `LEFT JOIN` (điều kiện của bảng bên phải đặt trong `ON`, không đặt trong `WHERE`) và `COALESCE`, hoặc `GENERATE_SERIES` (bài 5).
+4. **Thứ tự duy nhất.** Có hòa thì thêm tiêu chí phụ.
+
+## Tối ưu một truy vấn chậm
+
+Trang "Đơn hàng của tôi" hiện 3 đơn gần nhất của khách. Trên bảng `orders_big` 200000 đơn (dataset `shop+shop-big-pg`), câu này chạy chậm. Quy trình: đo, đọc kế hoạch thực thi (execution plan), đoán nguyên nhân, sửa, đo lại. Ô dưới viết `EXPLAIN (ANALYZE, BUFFERS OFF)`: chạy thật như `EXPLAIN ANALYZE` (bài 14), nhưng bỏ các dòng `Buffers` cho kế hoạch gọn.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+EXPLAIN (ANALYZE, BUFFERS OFF)
+SELECT id,
+       ordered_on,
+       total
+FROM orders_big
+WHERE customer_id = 4242
+ORDER BY ordered_on DESC
+LIMIT 3;
+
+CREATE INDEX orders_big_khach_ngay_idx
+  ON orders_big (customer_id, ordered_on);
+
+EXPLAIN (ANALYZE, BUFFERS OFF)
+SELECT id,
+       ordered_on,
+       total
+FROM orders_big
+WHERE customer_id = 4242
+ORDER BY ordered_on DESC
+LIMIT 3;
+```
+</Playground>
+
+Kế hoạch đầu (bài 14): `Seq Scan on orders_big` đọc cả 200000 hàng, `Rows Removed by Filter: 199990`, để giữ 10 đơn của khách 4242, rồi `Sort` chúng và `Limit` lấy 3. Hầu hết công sức là đọc những hàng bị bỏ đi: dấu hiệu cần index.
+
+Index `(customer_id, ordered_on)` khớp cả điều kiện lọc lẫn thứ tự sắp (bài 14, 15); B-tree đọc được theo cả hai chiều, nên index tăng dần vẫn phục vụ `ORDER BY … DESC`. Kế hoạch thứ hai là `Index Scan Backward using orders_big_khach_ngay_idx`: đi thẳng tới phần của khách 4242 trong index, đọc ngược từ ngày mới nhất, dừng sau 3 hàng. Không còn bước `Sort`. Thời gian `Execution Time` giảm từ vài mili giây xuống dưới một phần mười mili giây (con số cụ thể tùy máy). Chạy lại ô sẽ báo index đã tồn tại; bấm Khôi phục trước.
+
+Trước khi tạo index trên server thật, cân nhắc thêm: index làm chậm mọi câu ghi vào bảng và chiếm chỗ (bài 15), và `CREATE INDEX` thường khóa ghi trên bảng trong lúc tạo (`CREATE INDEX CONCURRENTLY` tạo index mà không chặn ghi, đổi lại chậm hơn và không chạy được trong một transaction).
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Điều kiện của bảng bên phải `LEFT JOIN` đặt trong `WHERE`.** `LEFT JOIN orders AS o ON … WHERE o.status = 'đã giao'` loại mất những khách không có đơn đã giao, vì với họ `o.status` là NULL. `LEFT JOIN` thành `INNER JOIN` mà không báo gì. Điều kiện về bảng bên phải đặt trong `ON`.
+</Callout>
+
+<Callout type="warn">
+**Tối ưu bằng cảm giác.** Thêm index "cho chắc" vào mọi cột làm chậm việc ghi mà chưa chắc câu truy vấn được giúp. Luôn đo bằng `EXPLAIN ANALYZE` trước và sau, và đọc xem kế hoạch có thật sự dùng index không.
+</Callout>
+
+## Tóm tắt
+
+- Để database giữ quy tắc: kiểu đúng (`NUMERIC` cho tiền, `TIMESTAMPTZ` cho thời điểm, ENUM/DOMAIN), ràng buộc (`NOT NULL`, `CHECK`, `UNIQUE`, khóa ngoại), `IDENTITY` cho mã; JSONB cho thuộc tính thay đổi theo loại.
+- Ghi nhiều bảng liên quan trong một câu lệnh bằng CTE ghi + `RETURNING`.
+- Báo cáo: lọc đúng trạng thái, gom trong CTE, rồi window function; `LEFT JOIN` với điều kiện bên phải trong `ON` để giữ hàng không có cặp.
+- Tối ưu: đo bằng `EXPLAIN ANALYZE`, tìm bước đọc nhiều hàng rồi bỏ, thêm index khớp cả điều kiện lọc và thứ tự sắp, đo lại.
+
+## Bài tập
+
+<Exercise engine="postgres" starter={"-- Tạo bảng danh_gia ở đây\n\nINSERT INTO danh_gia (customer_id, product_id, so_sao, noi_dung)\nVALUES (1, 2, 5, 'Đậm, thơm'),\n       (3, 7, 4, 'Hương sen dịu'),\n       (6, 9, 5, 'Ngọt thanh')\nON CONFLICT (customer_id, product_id)\nDO UPDATE SET so_sao = EXCLUDED.so_sao,\n              noi_dung = EXCLUDED.noi_dung;\n\n-- Chị Hà đánh giá lại Robusta\nINSERT INTO danh_gia (customer_id, product_id, so_sao, noi_dung)\nVALUES (1, 2, 3, 'Lô này hơi chua')\nON CONFLICT (customer_id, product_id)\nDO UPDATE SET so_sao = EXCLUDED.so_sao,\n              noi_dung = EXCLUDED.noi_dung;\n\nSELECT customer_id,\n       product_id,\n       so_sao,\n       noi_dung\nFROM danh_gia\nORDER BY customer_id, product_id;\n"} hint="Bài 9: ON CONFLICT (cột, cột) cần một ràng buộc UNIQUE hay PRIMARY KEY đúng trên các cột đó. Số sao dùng CHECK (bài cơ bản 27), khóa ngoại tới customers và products.">
+Cửa hàng cho khách đánh giá sản phẩm: mỗi khách đánh giá mỗi sản phẩm **một lần** (đánh giá lại thì ghi đè), số sao từ 1 tới 5. Tạo bảng `danh_gia` gồm mã tự sinh, `customer_id` và `product_id` (khóa ngoại), `so_sao`, `noi_dung`, với các ràng buộc phù hợp. Phần còn lại giữ nguyên: hai câu upsert có sẵn và câu kiểm tra cuối (4 cột: mã khách, mã sản phẩm, số sao, nội dung; sắp theo mã khách rồi mã sản phẩm). (Trình chấm không thấy `CHECK` và khóa ngoại; tự thử ghi 6 sao, hay `product_id` 99, để thấy lỗi, rồi xóa câu đó.)
+
+```sql
+CREATE TABLE danh_gia (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id INTEGER NOT NULL REFERENCES customers (id),
+  product_id INTEGER NOT NULL REFERENCES products (id),
+  so_sao INTEGER NOT NULL CHECK (so_sao BETWEEN 1 AND 5),
+  noi_dung TEXT,
+  UNIQUE (customer_id, product_id)
+);
+
+INSERT INTO danh_gia (customer_id, product_id, so_sao, noi_dung)
+VALUES (1, 2, 5, 'Đậm, thơm'),
+       (3, 7, 4, 'Hương sen dịu'),
+       (6, 9, 5, 'Ngọt thanh')
+ON CONFLICT (customer_id, product_id)
+DO UPDATE SET so_sao = EXCLUDED.so_sao,
+              noi_dung = EXCLUDED.noi_dung;
+
+-- Chị Hà đánh giá lại Robusta
+INSERT INTO danh_gia (customer_id, product_id, so_sao, noi_dung)
+VALUES (1, 2, 3, 'Lô này hơi chua')
+ON CONFLICT (customer_id, product_id)
+DO UPDATE SET so_sao = EXCLUDED.so_sao,
+              noi_dung = EXCLUDED.noi_dung;
+
+SELECT customer_id,
+       product_id,
+       so_sao,
+       noi_dung
+FROM danh_gia
+ORDER BY customer_id, product_id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-pg" hint="Bài 7: -> đi vào object lồng, ->> lấy chữ, ép ::INTEGER trước khi tính; ? 'origin' kiểm có key.">
+Khách muốn so giá theo khối lượng các sản phẩm có ghi xuất xứ (key `origin` trong `attrs`). Lấy 4 cột: tên, tỉnh xuất xứ (`origin` → `province`, dạng chữ), khối lượng gram (`weight_g`, kiểu số nguyên), giá cho 100 gram (`price * 100 / weight_g`, kiểu số nguyên: chia hai số nguyên; với dữ liệu hiện có phép chia không dư); sắp theo giá cho 100 gram giảm dần, hòa thì theo tên.
+
+```sql
+SELECT name,
+       attrs -> 'origin' ->> 'province' AS tinh,
+       (attrs ->> 'weight_g')::INTEGER AS gram,
+       price * 100 / (attrs ->> 'weight_g')::INTEGER AS gia_100g
+FROM products
+WHERE attrs ? 'origin'
+ORDER BY gia_100g DESC, name;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="CTE gom doanh thu đơn đã giao theo tháng của ngày đặt (DATE_TRUNC trên ordered_on, bài 5, ép ::DATE). Câu chính dùng SUM(…) OVER (ORDER BY thang) và LAG (bài 12).">
+Báo cáo doanh thu theo tháng **đặt** (theo `ordered_on`), chỉ tính đơn **đã giao** (doanh thu = `quantity * unit_price`). Lấy 4 cột: tháng (ngày đầu tháng, kiểu `DATE`), doanh thu tháng, doanh thu lũy kế từ tháng đầu tới tháng đó, chênh lệch so với tháng trước có bán (tháng đầu ra NULL); sắp theo tháng.
+
+```sql
+WITH theo_thang AS (
+  SELECT DATE_TRUNC('month', o.ordered_on)::DATE AS thang,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM orders AS o
+  JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY 1
+)
+SELECT thang,
+       doanh_thu,
+       SUM(doanh_thu) OVER (ORDER BY thang) AS luy_ke,
+       doanh_thu - LAG(doanh_thu) OVER (ORDER BY thang) AS chenh_lech
+FROM theo_thang
+ORDER BY thang;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"SELECT c.name,\n       COUNT(o.id) AS so_don\nFROM customers AS c\nLEFT JOIN orders AS o\n  ON o.customer_id = c.id\nWHERE c.city IN ('Hà Nội', 'TP.HCM', 'Đà Nẵng')\n  AND o.status = 'đã giao'\nGROUP BY c.id, c.name\nORDER BY so_don DESC, c.name;\n"} hint="LEFT JOIN (bài cơ bản 17): khách chưa có đơn nào có o.status là NULL, khách chỉ có đơn chưa giao thì có status khác. Điều kiện nào đang loại họ, và đặt nó ở đâu để chỉ lọc đơn mà không lọc khách?">
+Chủ cửa hàng muốn biết mỗi khách ở Hà Nội, TP.HCM và Đà Nẵng có bao nhiêu đơn **đã giao**, kể cả khách chưa có đơn nào, hay chỉ có đơn chưa giao (ghi 0). Câu lệnh có sẵn thiếu mất vài khách. Sửa nó; giữ 2 cột tên khách, số đơn đã giao; sắp theo số đơn giảm dần rồi tên.
+
+```sql
+SELECT c.name,
+       COUNT(o.id) AS so_don
+FROM customers AS c
+LEFT JOIN orders AS o
+  ON o.customer_id = c.id
+ AND o.status = 'đã giao'
+WHERE c.city IN ('Hà Nội', 'TP.HCM', 'Đà Nẵng')
+GROUP BY c.id, c.name
+ORDER BY so_don DESC, c.name;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="CTE tính doanh thu theo sản phẩm (chỉ đơn đã giao), rồi RANK() OVER (PARTITION BY category ORDER BY … DESC) (bài cơ bản 23, bài 12) và lọc hạng 1 ở bước sau.">
+Mỗi danh mục, món nào mang về nhiều doanh thu nhất? Tính doanh thu (`quantity * unit_price`) của mỗi sản phẩm, chỉ trong các đơn **đã giao**, rồi lấy sản phẩm có doanh thu cao nhất trong từng danh mục. Lấy 3 cột: danh mục, tên sản phẩm, doanh thu; sắp theo danh mục rồi tên.
+
+```sql
+WITH ban AS (
+  SELECT p.category,
+         p.name,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM order_items AS oi
+  JOIN orders AS o
+    ON o.id = oi.order_id
+  JOIN products AS p
+    ON p.id = oi.product_id
+  WHERE o.status = 'đã giao'
+  GROUP BY p.category, p.name
+),
+xep_hang AS (
+  SELECT category,
+         name,
+         doanh_thu,
+         RANK() OVER (PARTITION BY category ORDER BY doanh_thu DESC) AS hang
+  FROM ban
+)
+SELECT category,
+       name,
+       doanh_thu
+FROM xep_hang
+WHERE hang = 1
+ORDER BY category, name;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="WITH RECURSIVE (bài 11): phần neo là những khách có referred_by = 1, phần đệ quy đi xuống con.referred_by = cte.id. Nối đơn và món ở câu chính bằng LEFT JOIN; FILTER (bài 12) hoặc điều kiện trong ON để chỉ cộng đơn đã giao.">
+Chị Nguyễn Thu Hà (khách 1) giới thiệu nhiều người, và những người đó lại giới thiệu tiếp. Liệt kê mọi người trong cây giới thiệu bắt đầu từ chị (không tính chính chị), kèm tổng tiền họ đã mua trong các đơn **đã giao** (người chưa mua thì 0). Lấy 4 cột: mã khách, tên, cấp (người được chị giới thiệu trực tiếp là cấp 1), tổng tiền; sắp theo cấp rồi mã khách.
+
+```sql
+WITH RECURSIVE cay AS (
+  SELECT id,
+         name,
+         1 AS cap
+  FROM customers
+  WHERE referred_by = 1
+  UNION ALL
+  SELECT c.id,
+         c.name,
+         cay.cap + 1
+  FROM customers AS c
+  JOIN cay
+    ON c.referred_by = cay.id
+)
+SELECT cay.id,
+       cay.name,
+       cay.cap,
+       COALESCE(SUM(oi.quantity * oi.unit_price)
+                  FILTER (WHERE o.status = 'đã giao'), 0) AS da_mua
+FROM cay
+LEFT JOIN orders AS o
+  ON o.customer_id = cay.id
+LEFT JOIN order_items AS oi
+  ON oi.order_id = o.id
+GROUP BY cay.id, cay.name, cay.cap
+ORDER BY cay.cap, cay.id;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="LEFT JOIN LATERAL (bài 13): truy vấn con nối orders với order_items, lọc đơn đã giao của khách bên trái, GROUP BY đơn, ORDER BY ordered_on DESC, id DESC LIMIT 1; ON true để giữ khách không có đơn đã giao.">
+Với mỗi khách ở TP.HCM và Đà Nẵng, cho biết đơn **đã giao** gần nhất (ngày đặt muộn nhất; cùng ngày thì mã đơn lớn hơn) và tổng tiền của đơn đó (`quantity * unit_price`). Khách chưa có đơn đã giao nào vẫn phải có mặt, các cột của đơn là NULL. Lấy 4 cột: tên khách, mã đơn, ngày đặt, tổng tiền; sắp theo tên khách.
+
+```sql
+SELECT c.name,
+       d.id,
+       d.ordered_on,
+       d.tong_tien
+FROM customers AS c
+LEFT JOIN LATERAL (
+  SELECT o.id,
+         o.ordered_on,
+         SUM(oi.quantity * oi.unit_price) AS tong_tien
+  FROM orders AS o
+  JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.customer_id = c.id
+    AND o.status = 'đã giao'
+  GROUP BY o.id, o.ordered_on
+  ORDER BY o.ordered_on DESC, o.id DESC
+  LIMIT 1
+) AS d ON true
+WHERE c.city IN ('TP.HCM', 'Đà Nẵng')
+ORDER BY c.name;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Bài 10: một CTE INSERT INTO orders … RETURNING id, một CTE INSERT INTO order_items … SELECT với giá lấy từ products, và câu chính UPDATE products trừ kho FROM CTE món. Câu SELECT kiểm tra viết thành câu lệnh riêng sau đó.">
+Khách 12 (Dương Hải Yến) đặt đơn mã **21** ngày `2025-12-01`, trạng thái chờ xác nhận: 2 gói Cà phê Arabica 250g (sản phẩm 3) và 3 hộp Bánh đậu xanh Hải Dương (sản phẩm 9), **theo giá hiện tại** trong `products`. Trong **một câu lệnh**, tạo đơn, ghi món và trừ tồn kho (làm như câu đặt đơn ở ô thiết kế, nhưng trên các bảng của `shop`). Sau đó (câu riêng) kiểm tra: liệt kê các món của đơn 21, 7 cột: mã khách, ngày đặt, trạng thái của đơn, tên sản phẩm, số lượng, đơn giá, tồn kho còn lại; sắp theo mã sản phẩm. (Trình chấm chỉ thấy kết quả, không kiểm được yêu cầu "một câu lệnh"; tự giữ yêu cầu đó.)
+
+```sql
+WITH don_moi AS (
+  INSERT INTO orders (id, customer_id, ordered_on, status)
+  VALUES (21, 12, '2025-12-01', 'chờ xác nhận')
+  RETURNING id
+),
+mon AS (
+  INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+  SELECT d.id,
+         p.id,
+         m.sl,
+         p.price
+  FROM don_moi AS d
+  CROSS JOIN (VALUES (3, 2), (9, 3)) AS m (product_id, sl)
+  JOIN products AS p
+    ON p.id = m.product_id
+  RETURNING product_id, quantity
+)
+UPDATE products AS p
+SET stock = p.stock - mon.quantity
+FROM mon
+WHERE p.id = mon.product_id;
+
+SELECT o.customer_id,
+       o.ordered_on,
+       o.status,
+       p.name,
+       oi.quantity,
+       oi.unit_price,
+       p.stock
+FROM orders AS o
+JOIN order_items AS oi
+  ON oi.order_id = o.id
+JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.id = 21
+ORDER BY p.id;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg" hint="Index một phần (bài 15): CREATE INDEX … ON bảng (cột) WHERE điều_kiện. Cột nào giúp bỏ bước Sort, điều kiện nào giúp bỏ dòng Filter? Không chạy ANALYZE.">
+Bộ phận giao hàng cần xem 5 đơn **đang giao** đặt muộn nhất trên cả cửa hàng (có 11 đơn cùng ngày muộn nhất, nên 5 đơn bạn thấy là 5 trong số đó). Đơn đang giao chỉ chiếm 5% `orders_big`, nên cửa hàng muốn một index nhỏ. Tạo một index một phần (partial index, bài 15) tên `don_dang_giao_idx` trên **đúng một cột** (thứ tự tăng mặc định, không `INCLUDE`), sao cho kế hoạch của câu dưới không còn bước `Sort` và không còn dòng `Filter`. Kết thúc bằng đúng câu này để trình chấm so kế hoạch:
+
+`EXPLAIN (COSTS OFF) SELECT id, customer_id, ordered_on FROM orders_big WHERE status = 'đang giao' ORDER BY ordered_on DESC LIMIT 5;`
+
+(Tự chạy câu `SELECT` không có `EXPLAIN` để xem 5 đơn đó, rồi xóa nó trước khi bấm Kiểm tra.)
+
+```sql
+CREATE INDEX don_dang_giao_idx
+  ON orders_big (ordered_on)
+  WHERE status = 'đang giao';
+
+EXPLAIN (COSTS OFF)
+SELECT id,
+       customer_id,
+       ordered_on
+FROM orders_big
+WHERE status = 'đang giao'
+ORDER BY ordered_on DESC
+LIMIT 5;
+```
+</Exercise>
+
+Bạn đã đi hết lộ trình PostgreSQL: từ kiểu dữ liệu và JSONB, qua CTE, window function, index và kế hoạch thực thi, tới MVCC, khóa, function, trigger, tìm kiếm, phân quyền, ràng buộc và phân vùng. Lộ trình tiếp theo dạy MySQL, một database phổ biến khác, và tập trung vào những chỗ nó khác PostgreSQL.

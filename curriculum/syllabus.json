@@ -1122,9 +1122,19 @@
         "GRANT",
         "REVOKE",
         "POLICY",
-        "ROW LEVEL SECURITY"
+        "ROW LEVEL SECURITY",
+        "SET ROLE",
+        "RESET ROLE",
+        "LOGIN",
+        "NOLOGIN",
+        "SESSION_USER",
+        "WITH CHECK",
+        "HAS_TABLE_PRIVILEGE",
+        "HAS_COLUMN_PRIVILEGE",
+        "USAGE"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học biết mọi tài khoản PostgreSQL là role: CREATE ROLE … LOGIN (kết nối được) hoặc NOLOGIN (nhóm), superuser bỏ qua mọi kiểm tra; SET ROLE đóng vai role khác (CURRENT_USER đổi, SESSION_USER giữ), RESET ROLE trả lại; bảng thuộc role tạo ra nó (chủ sở hữu có mọi quyền). Cấp/thu quyền bằng GRANT/REVOKE SELECT|INSERT|UPDATE|DELETE ON bảng TO/FROM role, theo cột (GRANT SELECT (id, name) … ; SELECT * khi thiếu cột báo permission denied), xem bằng information_schema.role_table_grants, HAS_TABLE_PRIVILEGE, HAS_COLUMN_PRIVILEGE (tính cả quyền qua nhóm); UPDATE … WHERE/RETURNING cần thêm SELECT. Schema cần USAGE (public cấp sẵn) và CREATE (PG 15+ role thường không tạo bảng trong public); SERIAL cần USAGE trên sequence, IDENTITY thì không; khóa ngoại tới bảng người khác cần REFERENCES; GRANT … ON ALL TABLES IN SCHEMA chỉ cho bảng đang có, ALTER DEFAULT PRIVILEGES cho bảng sau này. Gom quyền vào role nhóm, GRANT nhóm TO người, REVOKE nhóm FROM người; REVOKE trực tiếp không gỡ quyền đến từ nhóm/PUBLIC/cả bảng. Nguyên tắc quyền tối thiểu: ứng dụng không dùng superuser hay chủ bảng. Row Level Security: ALTER TABLE … ENABLE ROW LEVEL SECURITY (chưa policy thì role thường thấy 0 hàng), CREATE POLICY tên ON bảng FOR lệnh TO role USING (…) WITH CHECK (…); USING lọc lặng lẽ (UPDATE/DELETE hàng không thấy ra 0 hàng), WITH CHECK báo new row violates row-level security policy, policy UPDATE thiếu WITH CHECK dùng USING để kiểm; nhiều policy nối OR; EXPLAIN thấy policy thành Filter; nhận khách qua SET app.khach_id / SET LOCAL + CURRENT_SETTING (dạng an toàn NULLIF(CURRENT_SETTING(…, true), …)). Superuser, BYPASSRLS, chủ bảng (trừ FORCE) bỏ qua RLS; view mặc định chạy quyền chủ view (security_invoker), function SECURITY DEFINER chạy quyền chủ function; extension trusted như unaccent cần CREATE trên database."
     },
     {
       "id": "postgres/23-rang-buoc-nang-cao",
@@ -1141,9 +1151,19 @@
         "CREATE TYPE",
         "DOMAIN",
         "EXCLUDE",
-        "DEFERRABLE"
+        "DEFERRABLE",
+        "ALTER TYPE",
+        "ADD VALUE",
+        "ENUM_RANGE",
+        "CREATE DOMAIN",
+        "VALUE",
+        "TSRANGE",
+        "INITIALLY DEFERRED",
+        "SET CONSTRAINTS",
+        "ALTER CONSTRAINT"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học dùng CREATE TYPE tên AS ENUM (…) cho danh sách giá trị cố định (lưu 4 byte; giá trị lạ báo invalid input value for enum, cả khi so sánh trong WHERE; sắp, <, MAX theo thứ tự khai báo chứ không theo chữ; ENUM_RANGE(NULL::kiểu) liệt kê; ALTER TYPE … ADD VALUE … BEFORE/AFTER, RENAME VALUE, không xóa được giá trị; LIKE phải ép ::TEXT; giá trị mới dùng trong cùng transaction báo unsafe use of new value), đổi cột bằng ALTER COLUMN … TYPE … USING cột::kiểu; biết khi nào chọn ENUM / CHECK IN / bảng tra cứu. Dùng CREATE DOMAIN tên AS kiểu [NOT NULL] CHECK (VALUE …) để dùng lại một quy tắc cho nhiều cột (lỗi value for domain … violates check constraint; NULL qua CHECK; ALTER DOMAIN ADD CONSTRAINT kiểm dữ liệu cũ). Dùng EXCLUDE USING GIST (cột WITH =, khoảng WITH &&) [WHERE (…)] để cấm hai hàng trùng khoảng (TSRANGE/DATERANGE nửa mở [đầu, cuối)), cần CREATE EXTENSION btree_gist cho phép = (thiếu thì no default operator class for access method gist), lỗi conflicting key value violates exclusion constraint, ON CONFLICT DO NOTHING bỏ qua hàng vi phạm. Hiểu UNIQUE thường kiểm từng hàng (SET vi_tri = vi_tri + 1 báo trùng), DEFERRABLE (INITIALLY IMMEDIATE) kiểm cuối câu lệnh, INITIALLY DEFERRED hoặc SET CONSTRAINTS tên|ALL DEFERRED hoãn tới COMMIT (lỗi xuất hiện ở COMMIT và hủy cả transaction; SET CONSTRAINTS ALL IMMEDIATE để kiểm sớm); ALTER TABLE … ALTER CONSTRAINT đổi khóa ngoại thành DEFERRABLE; chỉ UNIQUE, PRIMARY KEY, khóa ngoại, EXCLUDE hoãn được; UNIQUE DEFERRABLE không làm đích ON CONFLICT, không được khóa ngoại trỏ tới. Ô thực hành nạp sẵn btree_gist."
     },
     {
       "id": "postgres/24-partitioning",
@@ -1157,9 +1177,17 @@
       ],
       "introduces": [
         "PARTITION OF",
-        "FOR VALUES"
+        "FOR VALUES",
+        "PARTITION BY RANGE",
+        "PARTITION BY LIST",
+        "PARTITION BY HASH",
+        "MODULUS",
+        "REMAINDER",
+        "COSTS OFF",
+        "DETACH PARTITION"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học tạo bảng phân vùng: bảng cha CREATE TABLE … PARTITION BY RANGE | LIST | HASH (cột) không chứa dữ liệu, mỗi phân vùng là một bảng PARTITION OF cha FOR VALUES FROM (…) TO (…) (cận cuối không tính), IN (…), hoặc WITH (MODULUS n, REMAINDER r), hay DEFAULT; ghi vào bảng cha thì hàng tự vào đúng phân vùng, xem bằng tableoid::REGCLASS::TEXT (REGCLASS tự sắp theo OID). Biết lỗi no partition of relation … found for row, phân vùng không được chồng nhau, DEFAULT tiện nhưng phải quét khi thêm phân vùng mới. Đọc partition pruning bằng EXPLAIN (COSTS OFF) (bỏ cost và ước tính): điều kiện trực tiếp trên cột phân vùng chỉ đọc phân vùng liên quan, không lọc theo cột đó thì Append qua mọi phân vùng, bọc cột trong hàm (EXTRACT, DATE_TRUNC) mất pruning; pruning lúc chạy (Subplans Removed, never executed); hash chỉ giúp phép bằng. Khóa chính/UNIQUE phải chứa cột phân vùng; CREATE INDEX trên bảng cha tạo index trên mọi phân vùng. Dọn dữ liệu cũ bằng ALTER TABLE … DETACH PARTITION (CONCURRENTLY) rồi DROP TABLE thay cho DELETE (DELETE để lại phiên bản chết, file không nhỏ đi); ATTACH PARTITION; UPDATE đổi cột phân vùng chuyển hàng sang phân vùng khác. Chỉ phân vùng khi bảng rất lớn và phần lớn truy vấn lọc theo cột phân vùng, dữ liệu cũ bỏ theo khối."
     },
     {
       "id": "postgres/25-du-an",
@@ -1172,7 +1200,9 @@
         "Tối ưu một truy vấn chậm bằng EXPLAIN ANALYZE"
       ],
       "introduces": [],
-      "status": "planned"
+      "status": "done",
+      "kind": "project",
+      "recap": "Người học tổng hợp lộ trình PostgreSQL: thiết kế schema đơn hàng (IDENTITY, ENUM trạng thái, DOMAIN tiền trên NUMERIC, TIMESTAMPTZ DEFAULT NOW(), JSONB thuộc tính + GIN, đơn giá lúc bán lưu ở món, khóa ngoại khác schema, ON DELETE CASCADE, index (khach_id, dat_luc)), đặt đơn trong một câu lệnh bằng CTE ghi + RETURNING (CHECK tồn kho chặn bán vượt khi hai người cùng đặt); viết báo cáo theo lớp lọc → gom trong CTE → window function (lũy kế, LAG, RANK), LEFT JOIN với điều kiện bên phải trong ON, LEFT JOIN LATERAL cho đơn gần nhất, CTE đệ quy cho cây giới thiệu, upsert ON CONFLICT; tối ưu truy vấn chậm bằng EXPLAIN (ANALYZE, BUFFERS OFF): nhận ra Seq Scan + Rows Removed by Filter + Sort, thêm index khớp điều kiện lọc và thứ tự sắp (B-tree đọc ngược cho DESC: Index Scan Backward), index một phần cho phần nhỏ của bảng, cân nhắc cái giá của index và CREATE INDEX CONCURRENTLY."
     },
     {
       "id": "mysql/01-gioi-thieu",

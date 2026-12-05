@@ -1,0 +1,489 @@
+---
+title: Role, quyền và Row Level Security
+description: "Phân quyền trong PostgreSQL: tạo role cho người và cho ứng dụng, cấp và thu quyền bằng GRANT, REVOKE tới từng bảng, từng cột, gom quyền vào role nhóm, và dùng Row Level Security để mỗi khách chỉ thấy, chỉ sửa đơn hàng của mình."
+order: 22
+---
+
+Từ bài 1 tới giờ, mọi ô thực hành đều chạy với tài khoản `postgres`. Đó là **superuser**: tài khoản được làm mọi việc, kể cả xóa toàn bộ database. Trên server thật, cửa hàng có nhiều bên cùng kết nối: trang web bán hàng, nhân viên kho cập nhật tồn kho, kế toán chạy báo cáo, và khách đăng nhập xem đơn của mình. Nếu tất cả đều dùng `postgres`, một lỗi nhỏ trong code trang web (ví dụ ghép chuỗi người dùng gõ vào câu SQL) đủ để kẻ xấu đọc email của mọi khách hay xóa bảng (table) `orders`.
+
+Bài này trả lời ba câu hỏi: ai được kết nối (role), mỗi người được làm gì trên bảng nào, cột (column) nào (`GRANT`, `REVOKE`), và trong một bảng, mỗi người được thấy những hàng (row) nào (Row Level Security). Nguyên tắc xuyên suốt là **quyền tối thiểu (least privilege)**: mỗi bên chỉ có đúng những quyền công việc của họ cần.
+
+## Role: một khái niệm cho cả người dùng và nhóm
+
+PostgreSQL gọi mọi tài khoản là **role (vai trò)**. Một role có thuộc tính `LOGIN` thì dùng để kết nối được, tức là một "người dùng"; role `NOLOGIN` không kết nối được, dùng làm **nhóm** để gom quyền (phần sau). Role thuộc về cả server, không thuộc riêng database nào.
+
+<Playground engine="postgres">
+```sql
+CREATE ROLE web_shop LOGIN;
+CREATE ROLE kho NOLOGIN;
+
+SELECT rolname,
+       rolsuper,
+       rolcanlogin
+FROM pg_roles
+WHERE rolname IN ('postgres', 'web_shop', 'kho')
+ORDER BY rolname;
+
+SET ROLE web_shop;
+SELECT CURRENT_USER, SESSION_USER;
+RESET ROLE;
+```
+</Playground>
+
+Bảng hệ thống `pg_roles` liệt kê các role; điều kiện (condition) `IN` chỉ giữ ba role đáng xem, bỏ qua các role có sẵn tên bắt đầu bằng `pg_`. Có ba role: `postgres` là superuser (`rolsuper` là `true`) và đăng nhập được; `web_shop` đăng nhập được nhưng không phải superuser; `kho` không đăng nhập được.
+
+Trên server thật, ứng dụng của cửa hàng kết nối bằng tên `web_shop` và mật khẩu (`CREATE ROLE web_shop LOGIN PASSWORD '…'`; `CREATE USER` là cách viết khác của `CREATE ROLE … LOGIN`). Ô thực hành chỉ có một kết nối, nên bài dùng **`SET ROLE`** để đóng vai role khác: từ câu đó, mọi câu lệnh (statement) được kiểm quyền như thể `web_shop` đang chạy. Bảng kết quả (result set) thứ hai cho thấy `CURRENT_USER` (bài 1) là `web_shop`, còn `SESSION_USER` (người thật sự đăng nhập) vẫn là `postgres`. **`RESET ROLE`** trả lại role ban đầu. Chỉ superuser hoặc thành viên của một role mới được `SET ROLE` sang role đó.
+
+Chạy lại ô sẽ báo `role "web_shop" already exists`; bấm Khôi phục trước. Các ô sau cũng vậy.
+
+Role mới tạo chưa có quyền gì trên các bảng của cửa hàng:
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE ROLE web_shop LOGIN;
+
+SET ROLE web_shop;
+SELECT name, price
+FROM products;
+```
+</Playground>
+
+PostgreSQL từ chối với `permission denied for table products`. Đây là mặc định an toàn: bảng thuộc về role đã tạo ra nó (chủ sở hữu, owner), ở đây là `postgres`, và chỉ chủ sở hữu (cùng superuser) mới làm được mọi việc trên bảng. Người khác muốn dùng phải được cấp quyền.
+
+## GRANT và REVOKE: cấp quyền tới từng bảng, từng cột
+
+**`GRANT quyền ON bảng TO role`** cấp quyền; **`REVOKE quyền ON bảng FROM role`** thu lại. Các quyền chính trên bảng là `SELECT`, `INSERT`, `UPDATE`, `DELETE`; `ALL` là tất cả. Quyền có thể cấp cho **từng cột**: `GRANT UPDATE (stock) ON products` cho sửa cột `stock` nhưng không cho sửa giá.
+
+Nhân viên kho cần xem sản phẩm và cập nhật tồn kho khi nhập hàng, không hơn:
+
+<Playground engine="postgres">
+```sql
+CREATE ROLE kho NOLOGIN;
+GRANT SELECT ON products TO kho;
+GRANT UPDATE (stock) ON products TO kho;
+
+SET ROLE kho;
+UPDATE products
+SET stock = stock + 30
+WHERE id = 5
+RETURNING id, name, stock;
+RESET ROLE;
+
+SELECT grantee,
+       table_name,
+       privilege_type
+FROM information_schema.role_table_grants
+WHERE grantee = 'kho';
+```
+</Playground>
+
+Câu `UPDATE` chạy dưới role `kho` thành công: Bình giữ nhiệt 500ml từ 0 lên 30 chiếc. Câu này cần cả hai quyền: `UPDATE` trên cột `stock`, và `SELECT` để đọc `id` trong `WHERE` và các cột trong `RETURNING` (bài 9). Nếu `kho` thử `SET price = …`, PostgreSQL báo `permission denied for table products`, vì quyền `UPDATE` chỉ cấp cho cột `stock`.
+
+Bảng kết quả thứ hai đọc view `information_schema.role_table_grants` (họ hàng của `information_schema.tables` ở bài 4): `kho` có đúng một quyền cấp cho **cả bảng**, `SELECT` trên `products`. Quyền theo cột không nằm ở đây mà ở `information_schema.column_privileges`.
+
+Bộ phận bán hàng cần tên và thành phố của khách để gọi điện chăm sóc, nhưng không cần email. Cấp `SELECT` theo cột, rồi kiểm bằng hàm thay vì đọc bảng hệ thống:
+
+<Playground engine="postgres">
+```sql
+CREATE ROLE ban_hang NOLOGIN;
+GRANT SELECT (id, name, city) ON customers TO ban_hang;
+
+SELECT HAS_TABLE_PRIVILEGE('ban_hang', 'customers', 'SELECT') AS ca_bang,
+       HAS_COLUMN_PRIVILEGE('ban_hang', 'customers', 'name', 'SELECT') AS cot_name,
+       HAS_COLUMN_PRIVILEGE('ban_hang', 'customers', 'email', 'SELECT') AS cot_email;
+
+SET ROLE ban_hang;
+SELECT id,
+       name,
+       city
+FROM customers
+WHERE city = 'Đà Nẵng';
+RESET ROLE;
+```
+</Playground>
+
+`HAS_TABLE_PRIVILEGE(role, bảng, quyền)` ra `false`: `ban_hang` không có `SELECT` trên cả bảng. `HAS_COLUMN_PRIVILEGE` cho thấy cột `name` đọc được, cột `email` thì không. Câu truy vấn (query) chỉ nhắc ba cột được cấp nên chạy bình thường: 2 khách ở Đà Nẵng, Lê Bảo Ngọc và Trịnh Quang Vinh. `SELECT * FROM customers` dưới role này sẽ báo `permission denied for table customers`, vì `*` gồm cả những cột chưa được cấp (`email`, `phone`, `referred_by`, `joined_on`).
+
+<Callout type="try">
+Thêm `GRANT SELECT ON customers TO ban_hang;` ngay sau câu `GRANT` theo cột (bấm Khôi phục rồi chạy lại). Cột `ca_bang` và `cot_email` thành `true`: quyền trên cả bảng bao trùm mọi cột.
+</Callout>
+
+## Quyền trên schema và chủ sở hữu
+
+Bảng nằm trong schema (bài 4), và schema cũng có quyền riêng. **`USAGE`** trên schema cho phép nhắc tới các đối tượng bên trong (vẫn cần quyền trên từng bảng); **`CREATE`** cho phép tạo đối tượng mới trong schema. Schema `public` cấp sẵn `USAGE` cho mọi role, nên các ô trên chỉ cần quyền trên bảng; nhưng từ PostgreSQL 15, role thường không còn quyền `CREATE` trên `public`. Schema mới tạo thì không ai ngoài chủ của nó có quyền gì, phải `GRANT USAGE`.
+
+Bài 4 nêu ví dụ bộ phận kho có schema `inventory` riêng. Cho `kho` tự tạo bảng phiếu nhập trong đó:
+
+<Playground engine="postgres">
+```sql
+CREATE ROLE kho NOLOGIN;
+CREATE SCHEMA inventory;
+GRANT USAGE, CREATE ON SCHEMA inventory TO kho;
+
+SET ROLE kho;
+CREATE TABLE inventory.phieu_nhap (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  product_id INTEGER NOT NULL,
+  so_luong INTEGER NOT NULL
+);
+INSERT INTO inventory.phieu_nhap (product_id, so_luong)
+VALUES (5, 30), (8, 20)
+RETURNING id, product_id, so_luong;
+RESET ROLE;
+
+SELECT schemaname,
+       tablename,
+       tableowner
+FROM pg_tables
+WHERE tablename = 'phieu_nhap';
+```
+</Playground>
+
+`kho` tạo được bảng và chèn hai phiếu nhập (mã 1 và 2 do `IDENTITY` cấp, bài 3). View `pg_tables` cho thấy chủ của `inventory.phieu_nhap` là `kho`: ai tạo bảng thì sở hữu bảng, và có mọi quyền trên nó mà không cần `GRANT`. Nếu `kho` chạy `CREATE TABLE phieu_nhap (…)` không ghi schema, bảng sẽ rơi vào `public` và PostgreSQL báo `permission denied for schema public`.
+
+Bảng này không có khóa ngoại (foreign key) tới `products`: tạo khóa ngoại trỏ tới bảng của người khác cần thêm quyền `REFERENCES` trên bảng đó (`kho` chưa có nên sẽ bị từ chối).
+
+<Callout type="note">
+Bài 3 nói sequence là một đối tượng có quyền riêng. Cột `SERIAL` lấy số từ một sequence thường, nên role chỉ có quyền `INSERT` trên bảng sẽ bị từ chối với `permission denied for sequence …` cho tới khi được `GRANT USAGE ON SEQUENCE`. Cột `IDENTITY` không cần cấp thêm: quyền `INSERT` trên bảng là đủ. Thêm một lý do để chọn `IDENTITY`.
+</Callout>
+
+## Role nhóm và nguyên tắc quyền tối thiểu
+
+Cấp quyền cho từng người rất nhanh thành mớ bòng bong: kho có ba nhân viên, mỗi người cần cùng một bộ quyền, và khi một người chuyển bộ phận thì phải nhớ thu đủ từng quyền. Cách làm chuẩn: cấp quyền cho role nhóm (`NOLOGIN`), rồi cho người dùng làm **thành viên** của nhóm bằng `GRANT nhóm TO người`. Thành viên tự động có mọi quyền của nhóm.
+
+<Playground engine="postgres">
+```sql
+CREATE ROLE kho NOLOGIN;
+CREATE ROLE lan LOGIN;
+CREATE ROLE minh LOGIN;
+GRANT SELECT, UPDATE (stock) ON products TO kho;
+GRANT kho TO lan, minh;
+
+SELECT rolname,
+       HAS_COLUMN_PRIVILEGE(rolname, 'products', 'stock', 'UPDATE') AS sua_ton_kho
+FROM pg_roles
+WHERE rolname IN ('kho', 'lan', 'minh')
+ORDER BY rolname;
+
+REVOKE kho FROM minh;
+
+SELECT rolname,
+       HAS_COLUMN_PRIVILEGE(rolname, 'products', 'stock', 'UPDATE') AS sua_ton_kho
+FROM pg_roles
+WHERE rolname IN ('kho', 'lan', 'minh')
+ORDER BY rolname;
+```
+</Playground>
+
+Bảng kết quả đầu: cả `lan` và `minh` đều sửa được tồn kho, dù không ai `GRANT` trực tiếp cho họ; quyền đến từ nhóm `kho`. Sau khi anh Minh chuyển sang bộ phận khác, chỉ cần một câu `REVOKE kho FROM minh`: bảng thứ hai cho thấy `minh` mất quyền, còn `kho` và `lan` giữ nguyên.
+
+Áp nguyên tắc quyền tối thiểu cho cửa hàng, một cách chia hợp lý là:
+
+| Role | Ai dùng | Quyền |
+|---|---|---|
+| `chu_shop` (`NOLOGIN`) | sở hữu mọi bảng; công cụ tạo/sửa bảng đăng nhập bằng role riêng là thành viên của `chu_shop`, rồi `SET ROLE chu_shop` | chủ sở hữu, không phải superuser |
+| `web_shop` | trang web bán hàng | `SELECT` sản phẩm; `SELECT`, `INSERT` đơn và món trong đơn |
+| `kho` (nhóm) | nhân viên kho | `SELECT` sản phẩm, `UPDATE (stock)` |
+| `bao_cao` (nhóm) | kế toán, công cụ báo cáo | chỉ `SELECT`, không đọc email/điện thoại khách |
+
+Không ai dùng `postgres` hằng ngày; superuser chỉ để quản trị server. Nếu trang web bị lỗi bảo mật, kẻ tấn công chỉ làm được những gì `web_shop` được phép.
+
+<Callout type="note">
+`GRANT SELECT ON ALL TABLES IN SCHEMA public TO bao_cao` cấp quyền trên mọi bảng **đang có** trong schema, nhưng bảng tạo sau đó thì không. Để bảng tương lai tự có quyền, dùng `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO bao_cao` (áp cho bảng do chính role chạy câu này tạo về sau).
+</Callout>
+
+## Row Level Security: mỗi khách chỉ thấy đơn của mình
+
+`GRANT` quyết định theo bảng và cột. Nhưng trang "Đơn hàng của tôi" cần quyết định theo **hàng**: khách Trần Minh Khoa (mã 2) đọc được bảng `orders`, nhưng chỉ những đơn có `customer_id = 2`. Viết `WHERE customer_id = …` trong từng câu truy vấn của ứng dụng là cách thường gặp, và chỉ cần quên ở một chỗ là lộ đơn của người khác. **Row Level Security** (RLS, bảo mật theo hàng) đưa điều kiện đó vào chính bảng: database tự thêm nó vào mọi câu lệnh.
+
+Bật RLS bằng `ALTER TABLE … ENABLE ROW LEVEL SECURITY`. Khi chưa có policy nào, role thường không thấy hàng nào:
+
+<Playground engine="postgres">
+```sql
+CREATE ROLE khach_web NOLOGIN;
+GRANT SELECT ON orders TO khach_web;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+
+SET ROLE khach_web;
+SELECT COUNT(*) AS khach_thay
+FROM orders;
+RESET ROLE;
+
+SELECT COUNT(*) AS chu_thay
+FROM orders;
+```
+</Playground>
+
+`khach_web` có quyền `SELECT` nhưng đếm ra 0: bật RLS mà chưa có policy nghĩa là "không cho thấy gì", một mặc định an toàn. Không có thông báo lỗi nào, câu truy vấn chỉ ra bảng rỗng. Còn `postgres` vẫn đếm đủ 20 đơn: superuser luôn bỏ qua RLS, và chủ sở hữu bảng cũng vậy (trừ khi bật thêm `FORCE ROW LEVEL SECURITY`).
+
+**Policy (chính sách)** mô tả hàng nào được phép. `CREATE POLICY tên ON bảng FOR lệnh TO role USING (điều_kiện)`: với lệnh `SELECT`, `UPDATE`, `DELETE`, chỉ những hàng làm điều kiện ra `true` mới được nhìn thấy.
+
+Còn một câu hỏi: database làm sao biết khách nào đang xem? Trang web kết nối bằng một role chung cho mọi khách, nên `CURRENT_USER` không giúp được. Cách hay dùng: sau khi khách đăng nhập vào trang web, ứng dụng ghi mã khách vào một **thiết lập tự đặt** của phiên (session) bằng `SET app.khach_id = '2'` (tên có dấu chấm, phần trước dấu chấm tự chọn), và policy đọc lại bằng hàm **`CURRENT_SETTING('app.khach_id')`** (ra chữ, nên ép sang `INTEGER`).
+
+<Playground engine="postgres">
+```sql
+CREATE ROLE khach_web NOLOGIN;
+GRANT SELECT ON orders TO khach_web;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY xem_don_cua_minh ON orders
+  FOR SELECT
+  TO khach_web
+  USING (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER);
+
+SET app.khach_id = '2';
+SET ROLE khach_web;
+SELECT id,
+       customer_id,
+       ordered_on,
+       status
+FROM orders
+ORDER BY id;
+
+EXPLAIN
+SELECT id, status
+FROM orders;
+RESET ROLE;
+```
+</Playground>
+
+Câu `SELECT` không có `WHERE`, nhưng chỉ ra 3 đơn của anh Khoa: 2 và 6 đã giao, 16 đang giao. Kế hoạch thực thi (execution plan, bài 14) cho thấy vì sao: PostgreSQL thêm điều kiện của policy thành `Filter: (customer_id = (current_setting('app.khach_id'::text))::integer)` ngay ở bước đọc bảng. Câu truy vấn của ứng dụng không cần nhớ gì cả.
+
+Trên server thật, ứng dụng thường giữ sẵn vài kết nối và cho nhiều khách dùng lại (connection pool). Khi đó dùng `SET LOCAL app.khach_id = '2'` bên trong `BEGIN … COMMIT` của mỗi yêu cầu: giá trị tự mất khi transaction (giao dịch) kết thúc, không sót sang khách sau.
+
+<Callout type="note">
+**Thiết lập `app.khach_id` chưa được đặt.** `CURRENT_SETTING('app.khach_id')` báo `unrecognized configuration parameter "app.khach_id"` nếu phiên chưa từng `SET`. Dạng `CURRENT_SETTING('app.khach_id', true)` trả `NULL` thay vì báo lỗi, nên policy ra không hàng nào, một mặc định an toàn. Nhưng sau khi một `SET LOCAL` kết thúc, giá trị trở thành chuỗi rỗng `''` chứ không phải `NULL`, và `''::INTEGER` báo `invalid input syntax for type integer`. Dạng chắc chắn nhất là `NULLIF(CURRENT_SETTING('app.khach_id', true), '')::INTEGER` (`NULLIF` ở bài 10); các ô trong bài dùng dạng ngắn cho dễ đọc, còn trên server thật nên dùng dạng này. Ngoài ra, role nào cũng tự `SET` được thiết lập này: cách làm này chỉ an toàn khi người dùng cuối không bao giờ gửi SQL trực tiếp, chỉ có ứng dụng làm việc đó.
+</Callout>
+
+## WITH CHECK: kiểm hàng được ghi vào
+
+`USING` lọc những hàng **đã có** mà câu lệnh được đọc hay sửa. Với hàng **mới** (từ `INSERT`, hay giá trị sau `UPDATE`), policy dùng điều kiện **`WITH CHECK`**: hàng ghi vào phải làm nó ra `true`, nếu không cả câu lệnh bị từ chối. Khách được đặt đơn, nhưng chỉ đơn của chính mình và ở trạng thái chờ xác nhận:
+
+<Playground engine="postgres">
+```sql
+CREATE ROLE khach_web NOLOGIN;
+GRANT SELECT, INSERT ON orders TO khach_web;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY xem_don_cua_minh ON orders
+  FOR SELECT
+  TO khach_web
+  USING (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER);
+CREATE POLICY dat_don ON orders
+  FOR INSERT
+  TO khach_web
+  WITH CHECK (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER
+              AND status = 'chờ xác nhận');
+
+SET app.khach_id = '2';
+SET ROLE khach_web;
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (21, 2, '2025-12-01', 'chờ xác nhận')
+RETURNING id, customer_id, status;
+RESET ROLE;
+```
+</Playground>
+
+Đơn 21 của khách 2 thỏa `WITH CHECK` nên được ghi, và `RETURNING` trả nó về (hàng trả về cũng phải qua policy `SELECT`, đơn này thỏa). Giờ giả sử code trang web có lỗi, cho anh Khoa đặt đơn đứng tên khách 5:
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE ROLE khach_web NOLOGIN;
+GRANT SELECT, INSERT ON orders TO khach_web;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY dat_don ON orders
+  FOR INSERT
+  TO khach_web
+  WITH CHECK (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER
+              AND status = 'chờ xác nhận');
+
+SET app.khach_id = '2';
+SET ROLE khach_web;
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (22, 5, '2025-12-01', 'chờ xác nhận');
+```
+</Playground>
+
+PostgreSQL từ chối: `new row violates row-level security policy for table "orders"`. Khác với `USING` (lặng lẽ lọc bớt hàng), `WITH CHECK` báo lỗi, vì không có cách nào "lọc bớt" một hàng người dùng chủ động ghi vào.
+
+Hai quy tắc cần nhớ khi viết policy:
+
+- Policy `FOR UPDATE` có cả hai: `USING` chọn hàng được sửa, `WITH CHECK` kiểm giá trị mới. **Nếu không ghi `WITH CHECK`, PostgreSQL dùng luôn điều kiện `USING` để kiểm giá trị mới.** `FOR ALL` (mặc định khi bỏ `FOR`) áp cho mọi lệnh.
+- Nhiều policy cho cùng một lệnh được nối bằng **OR**: hàng thỏa một policy là đủ. Thêm policy loại mặc định này chỉ mở rộng thêm hàng được thấy, không thu hẹp lại (policy khai báo `AS RESTRICTIVE` thì nối bằng AND và thu hẹp, ngoài phạm vi bài này).
+
+## Bên trong database
+
+**RLS là điều kiện được ghép vào câu lệnh.** Khi lập kế hoạch cho một câu lệnh trên bảng có RLS, PostgreSQL lấy các policy áp cho role hiện tại và lệnh đó, nối chúng bằng OR, rồi thêm vào như một điều kiện bắt buộc, đúng như `Filter` trong `EXPLAIN` ở trên. Vì vậy policy nên đơn giản và dùng được index (chỉ mục): `customer_id = …` trên cột có index thì rẻ. Policy có truy vấn con (subquery) như `EXISTS` thường vẫn ổn, vì PostgreSQL hay biến nó thành một lần đọc rồi tra bảng băm (`hashed SubPlan` trong `EXPLAIN`); chỉ truy vấn con không biến đổi được như vậy mới chạy lại cho từng hàng. Kiểm bằng `EXPLAIN` dưới đúng role của ứng dụng.
+
+**Ai bỏ qua RLS.** Superuser và role có thuộc tính `BYPASSRLS` luôn bỏ qua. Chủ sở hữu bảng cũng bỏ qua, trừ khi bảng bật `ALTER TABLE … FORCE ROW LEVEL SECURITY`. Đây là lý do ứng dụng không được kết nối bằng role sở hữu bảng (`chu_shop` ở bảng trên): bật RLS rồi mà ứng dụng vẫn thấy mọi hàng.
+
+**View chạy với quyền của chủ view.** Một view (bài cơ bản 32) mặc định đọc bảng gốc bằng quyền của role tạo ra view, không phải của người đang đọc. Đó là cách cũ để chỉ cho xem một số cột: tạo view gồm các cột đó và chỉ `GRANT SELECT` trên view. Nhưng nếu chủ view là `postgres`, view sẽ bỏ qua RLS của bảng gốc: chạy thử, `khach_web` đọc qua một view như vậy thấy đủ 20 đơn. Từ PostgreSQL 15, tạo view với `WITH (security_invoker = true)` để view kiểm quyền và RLS theo người đọc.
+
+**Function cũng vậy.** Function (hàm, bài 19) mặc định chạy với quyền của người gọi, và mọi role được gọi function mới tạo (quyền `EXECUTE` cấp sẵn cho tất cả qua role đặc biệt `PUBLIC`). Function khai báo `SECURITY DEFINER` chạy với quyền của chủ function: `khach_web` không có quyền đọc `orders` vẫn gọi được một function `SECURITY DEFINER` đếm đơn. Đây là cách mở một "cửa" có kiểm soát vào dữ liệu, và cũng là chỗ dễ hở nhất, nên chỉ dùng khi thật cần.
+
+**Extension.** Bài 21 nói `CREATE EXTENSION unaccent` cần quyền phù hợp. `unaccent` thuộc loại extension "tin cậy" (trusted): role có quyền `CREATE` trên database là cài được (`GRANT CREATE ON DATABASE …`); thiếu quyền đó thì báo `permission denied to create extension "unaccent"`. Các extension không thuộc loại này chỉ superuser cài được.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Ứng dụng kết nối bằng superuser hoặc chủ bảng.** RLS đã bật, policy đã viết, chạy thử bằng `psql` với `postgres` thấy đủ mọi hàng và tưởng policy hỏng; hoặc tệ hơn, ứng dụng thật cũng chạy bằng `postgres` và mọi khách thấy đơn của nhau. Superuser và chủ bảng bỏ qua RLS. Luôn kiểm policy bằng đúng role của ứng dụng (`SET ROLE khach_web`).
+</Callout>
+
+`USING` lọc hàng một cách lặng lẽ, kể cả với `UPDATE` và `DELETE`:
+
+<Playground engine="postgres">
+```sql
+CREATE ROLE khach_web NOLOGIN;
+GRANT SELECT, UPDATE ON orders TO khach_web;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY don_cua_minh ON orders
+  TO khach_web
+  USING (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER);
+
+SET app.khach_id = '2';
+SET ROLE khach_web;
+UPDATE orders
+SET status = 'đã hủy'
+WHERE id = 1
+RETURNING id, status;
+RESET ROLE;
+```
+</Playground>
+
+Đơn 1 là của chị Hà (khách 1), không thuộc khách 2. Câu `UPDATE` không báo lỗi, chỉ trả về 0 hàng: với `khach_web`, đơn 1 như không tồn tại. Policy này không ghi `FOR` nên áp cho mọi lệnh.
+
+<Callout type="warn">
+**Tưởng `UPDATE`/`DELETE` thành công vì không có lỗi.** Hàng không qua `USING` bị bỏ qua lặng lẽ, ứng dụng nhận "0 hàng bị thay đổi". Ứng dụng cần kiểm số hàng bị thay đổi (hoặc dùng `RETURNING`) và báo "không tìm thấy đơn" khi ra 0, thay vì coi như đã hủy xong.
+</Callout>
+
+<Callout type="warn">
+**`REVOKE` từ một người nhưng quyền vẫn còn.** Nếu anh Minh có quyền sửa `products` qua nhóm `kho`, thì `REVOKE UPDATE ON products FROM minh` không thay đổi gì: không có quyền nào được cấp trực tiếp cho `minh` để thu lại. Tương tự với quyền cấp cho `PUBLIC` (mọi role). Cũng vậy, `REVOKE SELECT (email, phone) ON customers` không gỡ được quyền `SELECT` đã cấp cho cả bảng. Kiểm lại bằng `HAS_TABLE_PRIVILEGE` hay `HAS_COLUMN_PRIVILEGE`, vì các hàm này tính cả quyền thừa hưởng qua nhóm.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Tài khoản | `CREATE ROLE … LOGIN` (role vừa là người dùng vừa là nhóm) | không có; ai mở được file database là làm được mọi việc | `CREATE USER 'web_shop'@'%' IDENTIFIED BY '…'` (người dùng gắn với máy kết nối tới) |
+| Nhóm quyền | `GRANT nhóm TO người` | không có | `CREATE ROLE` từ MySQL 8.0, phải `SET ROLE` hoặc đặt role mặc định |
+| Cấp quyền | `GRANT … ON bảng`, theo cột, theo schema | không có | `GRANT … ON shop.bảng`, theo cột, theo database (`shop.*`) |
+| Theo hàng | Row Level Security, `CREATE POLICY` | không có | không có; dùng view hoặc lọc trong ứng dụng |
+
+## Tóm tắt
+
+- Mọi tài khoản là **role**: `CREATE ROLE … LOGIN` để kết nối, `NOLOGIN` làm nhóm; `SET ROLE` đóng vai role khác (`CURRENT_USER` đổi, `SESSION_USER` giữ nguyên), `RESET ROLE` trả lại.
+- Bảng thuộc về role tạo ra nó; người khác cần `GRANT SELECT | INSERT | UPDATE | DELETE ON bảng TO role`, có thể theo từng cột, và `REVOKE … FROM` để thu lại. Schema cần `USAGE` (`public` cấp sẵn cho mọi role; schema mới thì phải cấp) và `CREATE` để tạo bảng; role thường không tạo được bảng trong `public` từ PostgreSQL 15.
+- Cấp quyền cho role nhóm rồi `GRANT nhóm TO người`; kiểm quyền thật sự (kể cả qua nhóm) bằng `HAS_TABLE_PRIVILEGE`, `HAS_COLUMN_PRIVILEGE`. Ứng dụng dùng role chỉ có đúng quyền nó cần, không dùng superuser.
+- `ALTER TABLE … ENABLE ROW LEVEL SECURITY` + `CREATE POLICY … USING (…)` cho mỗi role chỉ thấy, sửa, xóa những hàng thỏa điều kiện; chưa có policy thì không thấy gì; hàng bị lọc lặng lẽ (`UPDATE` ra 0 hàng, không lỗi).
+- `WITH CHECK` kiểm hàng được ghi vào và báo `new row violates row-level security policy`; policy `UPDATE` không ghi `WITH CHECK` thì dùng `USING` để kiểm. Superuser và chủ bảng bỏ qua RLS.
+- Khách của trang web được nhận ra qua `SET app.khach_id` (hoặc `SET LOCAL` trong transaction) và `CURRENT_SETTING` trong policy.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="GRANT SELECT (cột, cột, …) ON customers. Danh sách cột của bảng có trong information_schema.columns (bài 4), thứ tự cột là ordinal_position.">
+Tạo role `bao_cao` (không đăng nhập) cho kế toán: được đọc mọi cột của `customers` **trừ** `email` và `phone`. Sau đó kiểm kết quả: liệt kê mọi cột của bảng `customers` theo thứ tự cột trong bảng, mỗi cột kèm `bao_cao` có đọc được cột đó hay không. Lấy 2 cột: tên cột, đọc được (`true`/`false`).
+
+```sql
+CREATE ROLE bao_cao NOLOGIN;
+GRANT SELECT (id, name, city, referred_by, joined_on) ON customers TO bao_cao;
+
+SELECT column_name,
+       HAS_COLUMN_PRIVILEGE('bao_cao', 'customers', column_name, 'SELECT') AS doc_duoc
+FROM information_schema.columns
+WHERE table_name = 'customers'
+ORDER BY ordinal_position;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"CREATE ROLE kho NOLOGIN;\nCREATE ROLE bao_cao NOLOGIN;\nCREATE ROLE lan LOGIN;\nCREATE ROLE minh LOGIN;\nGRANT SELECT, UPDATE (stock) ON products TO kho;\nGRANT SELECT ON orders, products TO bao_cao;\nGRANT kho TO lan;\nGRANT kho, bao_cao TO minh;\n-- Hồi trước kho thiếu người, Minh được cấp riêng quyền sửa tồn kho\nGRANT UPDATE (stock) ON products TO minh;\n\n-- Minh rời kho, sang làm báo cáo\nREVOKE UPDATE (stock) ON products FROM kho;\n\nSELECT HAS_TABLE_PRIVILEGE('minh', 'products', 'SELECT') AS minh_doc_sp,\n       HAS_COLUMN_PRIVILEGE('minh', 'products', 'stock', 'UPDATE') AS minh_sua_kho,\n       HAS_TABLE_PRIVILEGE('minh', 'orders', 'SELECT') AS minh_doc_don,\n       HAS_COLUMN_PRIVILEGE('lan', 'products', 'stock', 'UPDATE') AS lan_sua_kho;\n"} hint="Minh có quyền sửa tồn kho từ hai nguồn. Thu quyền của nhóm kho thì Lan cũng mất; thu Minh khỏi nhóm bao_cao thì Minh mất quyền đọc.">
+Anh Minh rời bộ phận kho sang làm báo cáo: không còn được sửa tồn kho, nhưng vẫn phải đọc được `products` và `orders` như mọi người trong nhóm `bao_cao`; chị Lan ở lại kho. Câu `REVOKE` có sẵn sai: Minh vẫn sửa được tồn kho, còn Lan lại mất quyền. Thay câu `REVOKE` đó (giữ nguyên phần tạo role, cấp quyền và câu kiểm tra cuối) bằng những câu thu quyền đúng. Câu kiểm tra lấy 4 cột: Minh đọc `products`, Minh sửa `stock`, Minh đọc `orders`, Lan sửa `stock`.
+
+```sql
+CREATE ROLE kho NOLOGIN;
+CREATE ROLE bao_cao NOLOGIN;
+CREATE ROLE lan LOGIN;
+CREATE ROLE minh LOGIN;
+GRANT SELECT, UPDATE (stock) ON products TO kho;
+GRANT SELECT ON orders, products TO bao_cao;
+GRANT kho TO lan;
+GRANT kho, bao_cao TO minh;
+-- Hồi trước kho thiếu người, Minh được cấp riêng quyền sửa tồn kho
+GRANT UPDATE (stock) ON products TO minh;
+
+-- Minh rời kho, sang làm báo cáo
+REVOKE kho FROM minh;
+REVOKE UPDATE (stock) ON products FROM minh;
+
+SELECT HAS_TABLE_PRIVILEGE('minh', 'products', 'SELECT') AS minh_doc_sp,
+       HAS_COLUMN_PRIVILEGE('minh', 'products', 'stock', 'UPDATE') AS minh_sua_kho,
+       HAS_TABLE_PRIVILEGE('minh', 'orders', 'SELECT') AS minh_doc_don,
+       HAS_COLUMN_PRIVILEGE('lan', 'products', 'stock', 'UPDATE') AS lan_sua_kho;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"CREATE ROLE khach_web NOLOGIN;\nGRANT SELECT ON orders, order_items TO khach_web;\nALTER TABLE orders ENABLE ROW LEVEL SECURITY;\nCREATE POLICY xem_don_cua_minh ON orders\n  FOR SELECT\n  TO khach_web\n  USING (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER);\n\n-- Viết phần RLS cho order_items ở đây\n\nSET app.khach_id = '6';\nSET ROLE khach_web;\n-- Viết câu truy vấn ở đây (chỉ đọc order_items)\n"} hint="order_items không có cột customer_id. Policy có thể dùng EXISTS (bài cơ bản 20) để hỏi đơn của món đó thuộc về ai; truy vấn con trong policy cũng bị RLS của orders lọc.">
+Trang "Đơn hàng của tôi" cần hiện tổng tiền từng đơn, và chỉ đọc bảng `order_items`. Phần có sẵn đã bật RLS cho `orders`. Bật RLS cho `order_items` và viết policy `SELECT` cho `khach_web` để mỗi khách chỉ thấy các món thuộc đơn của chính mình. Sau đó, dưới role `khach_web` với khách 6 (chị Đặng Gia Linh), viết câu truy vấn **chỉ trên `order_items`** lấy 3 cột: mã đơn, số món (số hàng), tổng tiền (`quantity * unit_price`); tính mọi trạng thái đơn, sắp theo mã đơn.
+
+```sql
+CREATE ROLE khach_web NOLOGIN;
+GRANT SELECT ON orders, order_items TO khach_web;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY xem_don_cua_minh ON orders
+  FOR SELECT
+  TO khach_web
+  USING (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER);
+
+ALTER TABLE order_items ENABLE ROW LEVEL SECURITY;
+CREATE POLICY xem_mon_cua_minh ON order_items
+  FOR SELECT
+  TO khach_web
+  USING (EXISTS (SELECT 1
+                 FROM orders AS o
+                 WHERE o.id = order_items.order_id));
+
+SET app.khach_id = '6';
+SET ROLE khach_web;
+SELECT order_id,
+       COUNT(*) AS so_mon,
+       SUM(quantity * unit_price) AS tong_tien
+FROM order_items
+GROUP BY order_id
+ORDER BY order_id;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"CREATE ROLE khach_web NOLOGIN;\nGRANT SELECT, UPDATE ON orders TO khach_web;\nALTER TABLE orders ENABLE ROW LEVEL SECURITY;\nCREATE POLICY xem_don_cua_minh ON orders\n  FOR SELECT\n  TO khach_web\n  USING (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER);\n\n-- Viết policy cho UPDATE ở đây\n\n-- Chị Hà bấm \"Hủy mọi đơn còn hủy được\"\nSET app.khach_id = '1';\nSET ROLE khach_web;\nUPDATE orders\nSET status = 'đã hủy';\nRESET ROLE;\n\nSELECT id,\n       customer_id,\n       status\nFROM orders\nWHERE status IN ('chờ xác nhận', 'đã hủy')\n   OR customer_id = 1\nORDER BY id;\n"} hint="USING chọn hàng được sửa: của chính khách và còn chờ xác nhận. Không ghi WITH CHECK thì giá trị mới phải thỏa chính USING, mà trạng thái mới là 'đã hủy'.">
+Khách được tự hủy đơn của mình, nhưng **chỉ khi đơn còn chờ xác nhận**. Trang web có nút "Hủy mọi đơn còn hủy được", chạy một câu `UPDATE` không có `WHERE` và tin vào RLS để chỉ chạm đúng những đơn được phép. Viết policy `UPDATE` cho `khach_web` vào chỗ trống. Phần còn lại giữ nguyên: chị Nguyễn Thu Hà (khách 1) bấm nút, rồi câu cuối (chạy bằng `postgres`, thấy mọi đơn) liệt kê các đơn chờ xác nhận, đã hủy hoặc của khách 1: 3 cột mã đơn, mã khách, trạng thái, sắp theo mã đơn. Kết quả đúng: trong cả cửa hàng chỉ đơn 18 đổi trạng thái, không có lỗi.
+
+```sql
+CREATE ROLE khach_web NOLOGIN;
+GRANT SELECT, UPDATE ON orders TO khach_web;
+ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY xem_don_cua_minh ON orders
+  FOR SELECT
+  TO khach_web
+  USING (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER);
+
+CREATE POLICY huy_don ON orders
+  FOR UPDATE
+  TO khach_web
+  USING (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER
+         AND status = 'chờ xác nhận')
+  WITH CHECK (customer_id = CURRENT_SETTING('app.khach_id')::INTEGER);
+
+-- Chị Hà bấm "Hủy mọi đơn còn hủy được"
+SET app.khach_id = '1';
+SET ROLE khach_web;
+UPDATE orders
+SET status = 'đã hủy';
+RESET ROLE;
+
+SELECT id,
+       customer_id,
+       status
+FROM orders
+WHERE status IN ('chờ xác nhận', 'đã hủy')
+   OR customer_id = 1
+ORDER BY id;
+```
+</Exercise>
+
+Policy giữ cho mỗi khách đúng phần dữ liệu của mình, nhưng nhiều quy tắc nghiệp vụ khác vẫn chưa có ai giữ: trạng thái đơn chỉ được là vài giá trị cố định, hai lịch giao hàng không được trùng giờ. Bài tiếp theo dạy các ràng buộc (constraint) và kiểu dữ liệu (data type) tự định nghĩa của PostgreSQL để database tự giữ những quy tắc đó.

@@ -2,7 +2,7 @@
 
 > File này do `npm run validate` tự sinh từ `syllabus.json`. Đừng sửa tay.
 
-**Bài cần làm tiếp theo:** `postgres/22-role-rls` (Role, quyền và Row Level Security), trạng thái: Chưa viết
+**Bài cần làm tiếp theo:** `mysql/01-gioi-thieu` (Làm quen MySQL), trạng thái: Bản nháp cũ, cần viết lại
 
 ## SQL từ con số 0: 33/33 bài xong
 
@@ -42,7 +42,7 @@
 | 32 | Vận hành | View | Xong |
 | 33 | Tổng kết | Dự án: báo cáo bán hàng | Xong |
 
-## PostgreSQL chuyên sâu: 21/25 bài xong
+## PostgreSQL chuyên sâu: 25/25 bài xong
 
 | # | Module | Bài | Trạng thái |
 |---|---|---|---|
@@ -67,10 +67,10 @@
 | 19 | Đối tượng trong database | Function và PL/pgSQL | Xong |
 | 20 | Đối tượng trong database | Trigger | Xong |
 | 21 | Tìm kiếm | Tìm kiếm toàn văn | Xong |
-| 22 | Bảo mật | Role, quyền và Row Level Security | Chưa viết |
-| 23 | Thiết kế nâng cao | Ràng buộc và kiểu tự định nghĩa | Chưa viết |
-| 24 | Thiết kế nâng cao | Phân vùng bảng | Chưa viết |
-| 25 | Tổng kết | Dự án: hệ thống đơn hàng trên PostgreSQL | Chưa viết |
+| 22 | Bảo mật | Role, quyền và Row Level Security | Xong |
+| 23 | Thiết kế nâng cao | Ràng buộc và kiểu tự định nghĩa | Xong |
+| 24 | Thiết kế nâng cao | Phân vùng bảng | Xong |
+| 25 | Tổng kết | Dự án: hệ thống đơn hàng trên PostgreSQL | Xong |
 
 ## MySQL chuyên sâu: 0/17 bài xong
 

@@ -4327,5 +4327,362 @@
       "rows": 1,
       "hash": "05216cf65138"
     }
+  ],
+  "postgres/22-role-rls#3684d62b9f68": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "stock"
+      ],
+      "rows": 1,
+      "hash": "bac17f0026d4"
+    },
+    {
+      "columns": [
+        "grantee",
+        "table_name",
+        "privilege_type"
+      ],
+      "rows": 1,
+      "hash": "e4e7a83c1126"
+    }
+  ],
+  "postgres/22-role-rls#39e6afe8f852": [
+    {
+      "columns": [
+        "id",
+        "status"
+      ],
+      "rows": 0,
+      "hash": "97d170e1550e"
+    }
+  ],
+  "postgres/22-role-rls#5acd42510b04": [
+    {
+      "columns": [
+        "id",
+        "product_id",
+        "so_luong"
+      ],
+      "rows": 2,
+      "hash": "ad12892db849"
+    },
+    {
+      "columns": [
+        "schemaname",
+        "tablename",
+        "tableowner"
+      ],
+      "rows": 1,
+      "hash": "d741e1a2b559"
+    }
+  ],
+  "postgres/22-role-rls#91805f1ec091": [
+    {
+      "columns": [
+        "khach_thay"
+      ],
+      "rows": 1,
+      "hash": "668fcb3ee6f2"
+    },
+    {
+      "columns": [
+        "chu_thay"
+      ],
+      "rows": 1,
+      "hash": "91b8fa998c22"
+    }
+  ],
+  "postgres/22-role-rls#9bef64ac6684": [
+    {
+      "columns": [
+        "ca_bang",
+        "cot_name",
+        "cot_email"
+      ],
+      "rows": 1,
+      "hash": "95bacc729d5f"
+    },
+    {
+      "columns": [
+        "id",
+        "name",
+        "city"
+      ],
+      "rows": 2,
+      "hash": "43ef5ff1110e"
+    }
+  ],
+  "postgres/22-role-rls#adbb08c17504": [
+    {
+      "columns": [
+        "rolname",
+        "sua_ton_kho"
+      ],
+      "rows": 3,
+      "hash": "6349dd9f1ea4"
+    },
+    {
+      "columns": [
+        "rolname",
+        "sua_ton_kho"
+      ],
+      "rows": 3,
+      "hash": "48a84f9cfae9"
+    }
+  ],
+  "postgres/22-role-rls#e8813ecd5ce7": [
+    {
+      "columns": [
+        "id",
+        "customer_id",
+        "status"
+      ],
+      "rows": 1,
+      "hash": "e2e5d29069ea"
+    }
+  ],
+  "postgres/22-role-rls#ed4e012f00b7": [
+    {
+      "columns": [
+        "rolname",
+        "rolsuper",
+        "rolcanlogin"
+      ],
+      "rows": 3,
+      "hash": "0b93d14a9083"
+    },
+    {
+      "columns": [
+        "current_user",
+        "session_user"
+      ],
+      "rows": 1,
+      "hash": "e836d5320935"
+    }
+  ],
+  "postgres/22-role-rls#ff9229f4a2cb": [
+    {
+      "columns": [
+        "id",
+        "customer_id",
+        "ordered_on",
+        "status"
+      ],
+      "rows": 3,
+      "hash": "cb140fda54b6"
+    },
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 2,
+      "hash": "3eb58041d202"
+    }
+  ],
+  "postgres/23-rang-buoc-nang-cao#3abe16392518": [
+    {
+      "columns": [
+        "status",
+        "so_don"
+      ],
+      "rows": 4,
+      "hash": "eec5edea5cf8"
+    },
+    {
+      "columns": [
+        "kieu",
+        "so_byte"
+      ],
+      "rows": 1,
+      "hash": "823269c4a621"
+    }
+  ],
+  "postgres/23-rang-buoc-nang-cao#572e86a8efc5": [
+    {
+      "columns": [
+        "danh_sach"
+      ],
+      "rows": 1,
+      "hash": "ad8d6bb636b9"
+    },
+    {
+      "columns": [
+        "status",
+        "so_don"
+      ],
+      "rows": 5,
+      "hash": "0fa48bf6f42d"
+    },
+    {
+      "columns": [
+        "trang_thai_chu",
+        "so_don"
+      ],
+      "rows": 5,
+      "hash": "bdaa8c7befaf"
+    }
+  ],
+  "postgres/23-rang-buoc-nang-cao#826e686c42ff": [
+    {
+      "columns": [
+        "id",
+        "product_id",
+        "sl",
+        "gia_nhap"
+      ],
+      "rows": 2,
+      "hash": "635315c43870"
+    }
+  ],
+  "postgres/23-rang-buoc-nang-cao#afe701489722": [
+    {
+      "columns": [
+        "mon_cua_don_21"
+      ],
+      "rows": 1,
+      "hash": "e0cb2115120c"
+    },
+    {
+      "columns": [
+        "id",
+        "customer_id",
+        "product_id"
+      ],
+      "rows": 1,
+      "hash": "973a168e8868"
+    }
+  ],
+  "postgres/23-rang-buoc-nang-cao#e3a4a1deff7f": [
+    {
+      "columns": [
+        "vi_tri",
+        "name"
+      ],
+      "rows": 5,
+      "hash": "c740522e26b9"
+    }
+  ],
+  "postgres/23-rang-buoc-nang-cao#eb40e4dbd36d": [
+    {
+      "columns": [
+        "shipper",
+        "order_id",
+        "khung_gio",
+        "da_huy"
+      ],
+      "rows": 4,
+      "hash": "34c849317d54"
+    }
+  ],
+  "postgres/24-partitioning#0900ff88ebac": [
+    {
+      "columns": [
+        "phan_vung",
+        "so_don",
+        "so_khach"
+      ],
+      "rows": 4,
+      "hash": "305c09039b79"
+    },
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 3,
+      "hash": "a5b2e66ed65e"
+    }
+  ],
+  "postgres/24-partitioning#753b56ef8fc0": [
+    {
+      "columns": [
+        "don_luu_tru"
+      ],
+      "rows": 1,
+      "hash": "9253ed315f1c"
+    },
+    {
+      "columns": [
+        "phan_vung",
+        "so_don"
+      ],
+      "rows": 2,
+      "hash": "15f51104f41c"
+    },
+    {
+      "columns": [
+        "orders_big_truoc_delete"
+      ],
+      "rows": 1,
+      "hash": "62759545d0be"
+    },
+    {
+      "columns": [
+        "orders_big_sau_delete"
+      ],
+      "rows": 1,
+      "hash": "62759545d0be"
+    }
+  ],
+  "postgres/24-partitioning#7ba3a634556d": [
+    {
+      "columns": [
+        "phan_vung",
+        "so_don",
+        "dau",
+        "cuoi"
+      ],
+      "rows": 3,
+      "hash": "c65e6dfa5ada"
+    }
+  ],
+  "postgres/24-partitioning#c5b0c3e9306b": [
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 3,
+      "hash": "34e8eb73dd3e"
+    },
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 8,
+      "hash": "a26614449e1c"
+    }
+  ],
+  "postgres/25-du-an#426d69da034c": [
+    {
+      "columns": [
+        "ten",
+        "ton_kho"
+      ],
+      "rows": 2
+    },
+    {
+      "columns": [
+        "id",
+        "khach_id",
+        "trang_thai",
+        "tong_tien"
+      ],
+      "rows": 1
+    }
+  ],
+  "postgres/25-du-an#8f9cf44f1457": [
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 9
+    },
+    {
+      "columns": [
+        "QUERY PLAN"
+      ],
+      "rows": 6
+    }
   ]
 }

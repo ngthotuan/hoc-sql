@@ -1,0 +1,461 @@
+---
+title: Ràng buộc và kiểu tự định nghĩa
+description: "Để PostgreSQL tự giữ quy tắc nghiệp vụ: ENUM cho danh sách giá trị cố định, DOMAIN cho kiểu có sẵn ràng buộc dùng lại nhiều nơi, EXCLUDE chống hai lịch trùng giờ, và DEFERRABLE để kiểm ràng buộc vào cuối câu lệnh hoặc lúc COMMIT."
+order: 23
+---
+
+Cột (column) `status` của bảng (table) `orders` có kiểu `TEXT`, nên database chấp nhận mọi chuỗi. Chạy thử `UPDATE orders SET status = 'đã gửi' WHERE id = 1` trong một ô PostgreSQL: câu lệnh (statement) thành công, và đơn 1 lúc này mang một trạng thái không ai định nghĩa. Từ đó các báo cáo đếm theo bốn trạng thái quen thuộc sẽ lặng lẽ thiếu một đơn.
+
+Bài cơ bản 27 đã dạy các ràng buộc (constraint) chung của SQL: `NOT NULL`, `UNIQUE`, `CHECK`, khóa ngoại (foreign key). Bài này thêm những công cụ riêng của PostgreSQL để database tự giữ quy tắc nghiệp vụ: kiểu liệt kê, kiểu có sẵn ràng buộc, ràng buộc "không được trùng khoảng thời gian", và ràng buộc được kiểm muộn hơn.
+
+## ENUM: danh sách giá trị cố định
+
+**`CREATE TYPE tên AS ENUM (…)`** tạo một kiểu dữ liệu (data type) mới, gọi là kiểu liệt kê (enum), chỉ nhận đúng các giá trị đã liệt kê. Đổi cột `status` sang kiểu đó bằng `ALTER TABLE … ALTER COLUMN … TYPE` (bài cơ bản 28), với `USING` cho biết cách chuyển giá trị cũ. `USING` là bắt buộc ở đây: PostgreSQL không tự đổi `TEXT` sang ENUM (thiếu nó sẽ báo `cannot be cast automatically`), còn giữa các kiểu số thì tự đổi được.
+
+<Playground engine="postgres">
+```sql
+CREATE TYPE trang_thai_don AS ENUM
+  ('chờ xác nhận', 'đang giao', 'đã giao', 'đã hủy');
+
+ALTER TABLE orders
+  ALTER COLUMN status TYPE trang_thai_don
+  USING status::trang_thai_don;
+
+SELECT status,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY status
+ORDER BY status;
+
+SELECT PG_TYPEOF(status) AS kieu,
+       PG_COLUMN_SIZE(status) AS so_byte
+FROM orders
+WHERE id = 18;
+```
+</Playground>
+
+Cả 20 đơn được chuyển, vì mọi trạng thái đang có đều nằm trong danh sách (nếu có một đơn mang trạng thái lạ, cả câu `ALTER TABLE` báo lỗi và không có gì thay đổi). Bảng kết quả (result set) đầu đếm đủ bốn trạng thái. Bảng thứ hai: cột `status` bây giờ có kiểu `trang_thai_don`, và mỗi giá trị chỉ chiếm 4 byte (`PG_COLUMN_SIZE`, bài 3), trong khi ở cột `TEXT` cũ, "chờ xác nhận" chiếm 18 byte (17 byte chữ cộng 1 byte đầu). PostgreSQL lưu một mã số trỏ tới danh sách, không lưu chữ.
+
+Chạy lại ô sẽ báo `type "trang_thai_don" already exists`; bấm Khôi phục trước. Các ô sau trong bài cũng vậy.
+
+Từ đây, một trạng thái lạ bị chặn ngay khi ghi:
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE TYPE trang_thai_don AS ENUM
+  ('chờ xác nhận', 'đang giao', 'đã giao', 'đã hủy');
+ALTER TABLE orders
+  ALTER COLUMN status TYPE trang_thai_don
+  USING status::trang_thai_don;
+
+UPDATE orders
+SET status = 'đã gửi'
+WHERE id = 1;
+```
+</Playground>
+
+`invalid input value for enum trang_thai_don: "đã gửi"`. Cùng lỗi xuất hiện cả khi so sánh: `WHERE status = 'đã gửi'` cũng báo lỗi thay vì ra 0 hàng (row), nên gõ sai trạng thái trong câu truy vấn (query) cũng được phát hiện.
+
+### Thứ tự của ENUM là thứ tự khai báo
+
+Giá trị ENUM được sắp theo thứ tự trong danh sách lúc khai báo, không theo bảng chữ cái. Ở ô đầu, hai thứ tự này tình cờ trùng nhau. Cửa hàng thêm bước "đã đóng gói" giữa "chờ xác nhận" và "đang giao", bằng `ALTER TYPE … ADD VALUE … BEFORE` (`AFTER` để chèn sau một giá trị; không ghi gì thì thêm vào cuối):
+
+<Playground engine="postgres">
+```sql
+CREATE TYPE trang_thai_don AS ENUM
+  ('chờ xác nhận', 'đang giao', 'đã giao', 'đã hủy');
+ALTER TABLE orders
+  ALTER COLUMN status TYPE trang_thai_don
+  USING status::trang_thai_don;
+
+ALTER TYPE trang_thai_don ADD VALUE 'đã đóng gói' BEFORE 'đang giao';
+UPDATE orders
+SET status = 'đã đóng gói'
+WHERE id = 20;
+
+SELECT ENUM_RANGE(NULL::trang_thai_don) AS danh_sach;
+
+SELECT status,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY status
+ORDER BY status;
+
+SELECT status::TEXT AS trang_thai_chu,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY status::TEXT
+ORDER BY trang_thai_chu;
+```
+</Playground>
+
+`ENUM_RANGE(NULL::trang_thai_don)` liệt kê danh sách theo thứ tự (hàm chỉ cần biết kiểu, nên truyền một NULL đã ép sang kiểu đó): "đã đóng gói" đứng ngay sau "chờ xác nhận". Bảng thứ hai sắp theo đúng vòng đời của đơn: chờ xác nhận (2 đơn, vì đơn 20 đã chuyển đi), đã đóng gói (1), đang giao, đã giao, đã hủy. Bảng thứ ba ép sang `TEXT` và sắp theo chữ: "đang giao" đứng trước "đã đóng gói", vì so từng byte (ô thực hành dùng collation C, bài cơ bản 8) thì "a" của "đang" nhỏ hơn "ã" của "đã". Thứ tự khai báo cũng áp cho `<`, `>`, `MIN`, `MAX`: `MAX(status)` lấy giá trị khai báo sau cùng. Cẩn thận: "đã hủy" khai báo cuối, nên khách 3 (đơn 4 đã hủy, đơn 14 đã giao) có `MAX(status)` là "đã hủy".
+
+Ô này chạy được vì `CREATE TYPE` và `ADD VALUE` nằm cùng một transaction (giao dịch) ngầm của ô. Trên server thật, kiểu đã có từ trước: giá trị vừa `ADD VALUE` chỉ dùng được sau khi transaction chứa nó chốt; dùng ngay trong cùng transaction sẽ báo `unsafe use of new value "đã đóng gói"`.
+
+ENUM có những giới hạn cần biết trước khi chọn:
+
+- **Không xóa được giá trị**: `ALTER TYPE … DROP VALUE` báo `dropping an enum value is not implemented`. Chỉ thêm (`ADD VALUE`) hoặc đổi tên (`RENAME VALUE`). Muốn bỏ một giá trị phải tạo kiểu mới và chuyển cột sang.
+- **Không có các phép của chuỗi**: `status LIKE 'đã%'` báo `operator does not exist`; phải viết `status::TEXT LIKE 'đã%'`.
+
+| Cách giữ danh sách giá trị | Thêm giá trị | Bỏ giá trị | Thứ tự riêng | Khi nào dùng |
+|---|---|---|---|---|
+| `ENUM` | `ALTER TYPE … ADD VALUE` | không được | có (thứ tự khai báo) | danh sách ổn định, có thứ tự tự nhiên (trạng thái, mức độ) |
+| `CHECK (status IN (…))` | sửa ràng buộc | sửa ràng buộc | không | danh sách ngắn, có thể đổi |
+| Bảng tra cứu + khóa ngoại | `INSERT` | `DELETE` (nếu không còn ai dùng) | thêm cột thứ tự | danh sách do người dùng quản lý, cần thêm thông tin (tên hiển thị, màu) |
+
+## DOMAIN: kiểu có sẵn ràng buộc
+
+Nhiều cột khác nhau cùng một quy tắc: giá bán, giá lúc bán, giá nhập đều là tiền không âm; số lượng trong đơn, số lượng nhập kho đều là số nguyên dương. Viết lại cùng một `CHECK` ở từng bảng thì dễ quên ở một chỗ, và khi quy tắc đổi phải sửa nhiều chỗ. **`CREATE DOMAIN`** tạo một kiểu mới dựa trên kiểu có sẵn, kèm ràng buộc; mọi cột dùng kiểu đó tự có ràng buộc. Trong `CHECK` của domain, từ khóa (keyword) `VALUE` chỉ giá trị đang được kiểm.
+
+<Playground engine="postgres">
+```sql
+CREATE DOMAIN tien AS NUMERIC(12, 0)
+  CHECK (VALUE >= 0);
+CREATE DOMAIN so_luong AS INTEGER NOT NULL
+  CHECK (VALUE > 0);
+
+CREATE TABLE phieu_nhap (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products (id),
+  sl so_luong,
+  gia_nhap tien
+);
+
+INSERT INTO phieu_nhap (product_id, sl, gia_nhap)
+VALUES (5, 30, 150000),
+       (8, 20, 40000)
+RETURNING id, product_id, sl, gia_nhap;
+```
+</Playground>
+
+Bảng `phieu_nhap` dùng `so_luong` và `tien` như kiểu thường, và hai phiếu hợp lệ được ghi. Một phiếu nhập số lượng 0 thì sao:
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE DOMAIN so_luong AS INTEGER NOT NULL
+  CHECK (VALUE > 0);
+CREATE TABLE phieu_nhap (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products (id),
+  sl so_luong
+);
+
+INSERT INTO phieu_nhap (product_id, sl)
+VALUES (5, 0);
+```
+</Playground>
+
+`value for domain so_luong violates check constraint "so_luong_check"`: lỗi nói rõ quy tắc nào của domain nào bị vi phạm. Domain `so_luong` có thêm `NOT NULL`, nên `sl` bỏ trống cũng bị chặn (`domain so_luong does not allow null values`). Domain `tien` không có `NOT NULL`: như mọi `CHECK`, giá trị NULL qua được (NULL so với 0 không ra `false`), nên cột nào cần bắt buộc thì thêm `NOT NULL` ở cột.
+
+Khi quy tắc đổi, chỉ sửa domain: `ALTER DOMAIN tien ADD CONSTRAINT …` áp cho mọi cột dùng nó, và PostgreSQL kiểm lại dữ liệu đang có trước khi chấp nhận.
+
+## EXCLUDE: chống hai lịch trùng giờ
+
+Cửa hàng xếp lịch giao hàng: mỗi chuyến giao có một shipper và một khung giờ. Quy tắc: một shipper không thể có hai chuyến trùng giờ. `UNIQUE (shipper, khung_gio)` không giúp được: 8:00–9:00 và 8:30–9:30 là hai giá trị khác nhau, nhưng chúng **chồng lên nhau**.
+
+**Ràng buộc loại trừ (exclusion constraint)** tổng quát hóa `UNIQUE`. `UNIQUE (a)` nghĩa là "không có hai hàng có `a` bằng nhau". `EXCLUDE USING GIST (a WITH =, b WITH &&)` nghĩa là "không có hai hàng mà `a` bằng nhau **và** `b` giao nhau". Khung giờ dùng kiểu khoảng `TSRANGE` (khoảng `TIMESTAMP`, họ hàng của `DATERANGE` ở bài 15), viết `[đầu, cuối)`: gồm giờ đầu, không gồm giờ cuối, nên 8:00–9:00 và 9:00–10:30 nối tiếp mà không giao nhau.
+
+<Playground engine="postgres">
+```sql
+CREATE EXTENSION btree_gist;
+
+CREATE TABLE lich_giao (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  shipper TEXT NOT NULL,
+  order_id INTEGER NOT NULL REFERENCES orders (id),
+  khung_gio TSRANGE NOT NULL,
+  da_huy BOOLEAN NOT NULL DEFAULT false,
+  EXCLUDE USING GIST (shipper WITH =, khung_gio WITH &&)
+    WHERE (NOT da_huy)
+);
+
+INSERT INTO lich_giao (shipper, order_id, khung_gio, da_huy)
+VALUES ('Hải', 17, '[2025-12-01 08:00, 2025-12-01 09:00)', false),
+       ('Hải', 18, '[2025-12-01 09:00, 2025-12-01 10:30)', false),
+       ('Nam', 20, '[2025-12-01 08:30, 2025-12-01 09:30)', false),
+       ('Nam', 15, '[2025-12-01 09:00, 2025-12-01 10:00)', true);
+
+SELECT shipper,
+       order_id,
+       khung_gio,
+       da_huy
+FROM lich_giao
+ORDER BY shipper, khung_gio;
+```
+</Playground>
+
+Bốn chuyến đều được ghi:
+
+- Hai chuyến của anh Hải nối tiếp nhau (9:00 là giờ cuối của chuyến đầu, không tính vào nó), không giao nhau.
+- Chuyến của anh Nam (8:30–9:30) trùng giờ với anh Hải, nhưng khác shipper nên `shipper WITH =` sai, không vi phạm.
+- Chuyến đơn 15 của anh Nam trùng giờ với chuyến đơn 20, nhưng đã hủy. Phần **`WHERE (NOT da_huy)`** cho ràng buộc chỉ xét các chuyến chưa hủy, giống index (chỉ mục) một phần (bài 15).
+
+`EXCLUDE USING GIST` cần một index GiST (bài 15) để tìm nhanh hàng va chạm. GiST tự biết `&&` trên khoảng, nhưng không biết `=` trên `TEXT` hay `INTEGER`. Extension **`btree_gist`** bổ sung phần đó; thiếu nó, PostgreSQL báo `data type text has no default operator class for access method "gist"`. Nếu chỉ có một nguồn lực (một phòng, một xe), `EXCLUDE USING GIST (khung_gio WITH &&)` không cần extension. Chạy lại ô sẽ báo `extension "btree_gist" already exists`; bấm Khôi phục trước.
+
+Thêm một chuyến cho anh Hải lúc 10:00–11:00, giao với chuyến 9:00–10:30:
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE EXTENSION btree_gist;
+CREATE TABLE lich_giao (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  shipper TEXT NOT NULL,
+  order_id INTEGER NOT NULL REFERENCES orders (id),
+  khung_gio TSRANGE NOT NULL,
+  EXCLUDE USING GIST (shipper WITH =, khung_gio WITH &&)
+);
+INSERT INTO lich_giao (shipper, order_id, khung_gio)
+VALUES ('Hải', 18, '[2025-12-01 09:00, 2025-12-01 10:30)');
+
+INSERT INTO lich_giao (shipper, order_id, khung_gio)
+VALUES ('Hải', 19, '[2025-12-01 10:00, 2025-12-01 11:00)');
+```
+</Playground>
+
+`conflicting key value violates exclusion constraint "lich_giao_shipper_khung_gio_excl"`. Trên server thật, thông báo còn kèm dòng chi tiết (`DETAIL`) nêu hai hàng va chạm. `INSERT … ON CONFLICT DO NOTHING` (không kèm cột, bài 9) cũng bỏ qua lặng lẽ hàng vi phạm ràng buộc loại trừ thay vì báo lỗi. Ràng buộc này giữ đúng cả khi hai nhân viên cùng xếp lịch một lúc ở hai phiên (session) khác nhau, điều mà kiểm tra bằng `SELECT` trước khi `INSERT` trong ứng dụng không làm được (bài 16: hai transaction cùng đọc thấy "chưa trùng" rồi cùng ghi).
+
+## DEFERRABLE: kiểm ràng buộc muộn hơn
+
+Trang chủ có mục "sản phẩm nổi bật", mỗi sản phẩm một vị trí, không hai sản phẩm cùng vị trí (`UNIQUE`). Muốn đưa một sản phẩm mới lên đầu, cửa hàng đẩy mọi sản phẩm xuống một bậc:
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE TABLE noi_bat (
+  product_id INTEGER PRIMARY KEY REFERENCES products (id),
+  vi_tri INTEGER NOT NULL UNIQUE
+);
+INSERT INTO noi_bat (product_id, vi_tri)
+VALUES (2, 1), (7, 2), (9, 3), (10, 4);
+
+UPDATE noi_bat
+SET vi_tri = vi_tri + 1;
+```
+</Playground>
+
+`duplicate key value violates unique constraint "noi_bat_vi_tri_key"`, dù **sau** câu lệnh, các vị trí 2, 3, 4, 5 không trùng nhau. Lý do: `UNIQUE` thường được kiểm **ngay khi từng hàng được sửa** (bài 10). Hàng ở vị trí 1 được sửa thành 2 trong khi hàng ở vị trí 2 chưa kịp thành 3, nên trong khoảnh khắc đó có hai số 2. SQLite cũng báo lỗi với câu này.
+
+Khai báo ràng buộc **`DEFERRABLE`** (có thể hoãn) đổi thời điểm kiểm:
+
+<Playground engine="postgres">
+```sql
+CREATE TABLE noi_bat (
+  product_id INTEGER PRIMARY KEY REFERENCES products (id),
+  vi_tri INTEGER NOT NULL UNIQUE DEFERRABLE
+);
+INSERT INTO noi_bat (product_id, vi_tri)
+VALUES (2, 1), (7, 2), (9, 3), (10, 4);
+
+UPDATE noi_bat
+SET vi_tri = vi_tri + 1;
+INSERT INTO noi_bat (product_id, vi_tri)
+VALUES (3, 1);
+
+SELECT n.vi_tri, p.name
+FROM noi_bat AS n
+JOIN products AS p
+  ON p.id = n.product_id
+ORDER BY n.vi_tri;
+```
+</Playground>
+
+Lần này câu `UPDATE` thành công: ràng buộc `DEFERRABLE` (mặc định là `INITIALLY IMMEDIATE`) được kiểm **ở cuối mỗi câu lệnh**, khi mọi hàng đã sửa xong, giống cách khóa ngoại được kiểm. Cà phê Arabica 250g lên vị trí 1, bốn sản phẩm cũ lùi xuống 2–5.
+
+Có thể hoãn xa hơn nữa, tới lúc `COMMIT`:
+
+- Khai báo `DEFERRABLE INITIALLY DEFERRED`: mặc định kiểm lúc `COMMIT`.
+- Hoặc giữ `INITIALLY IMMEDIATE` và, trong một transaction cụ thể, chạy **`SET CONSTRAINTS tên DEFERRED`** (hay `SET CONSTRAINTS ALL DEFERRED`) để hoãn tới `COMMIT` chỉ trong transaction đó.
+
+Hoãn khóa ngoại hữu ích khi thứ tự ghi không theo kiểu "cha trước con": nạp dữ liệu từ một file xuất mà các bảng nằm lộn thứ tự, hay hai bảng trỏ vòng vào nhau. Khóa ngoại của `shop` không khai báo `DEFERRABLE`, nên muốn ghi món của đơn trước rồi mới ghi đơn thì phải đổi ràng buộc bằng `ALTER TABLE … ALTER CONSTRAINT` (khóa ngoại cho phép đổi như vậy, không cần tạo lại):
+
+<Playground engine="postgres">
+```sql
+ALTER TABLE order_items
+  ALTER CONSTRAINT order_items_order_id_fkey DEFERRABLE;
+
+BEGIN;
+SET CONSTRAINTS order_items_order_id_fkey DEFERRED;
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (21, 3, 1, 165000);
+SELECT COUNT(*) AS mon_cua_don_21
+FROM order_items
+WHERE order_id = 21;
+INSERT INTO orders (id, customer_id, ordered_on, status)
+VALUES (21, 8, '2025-12-01', 'chờ xác nhận');
+COMMIT;
+
+SELECT o.id,
+       o.customer_id,
+       oi.product_id
+FROM orders AS o
+JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.id = 21;
+```
+</Playground>
+
+Trong transaction, món của đơn 21 được ghi khi đơn 21 chưa tồn tại (bảng kết quả đầu đếm được 1 món), vì khóa ngoại được hoãn tới `COMMIT`. Tới `COMMIT`, đơn 21 đã có, ràng buộc thỏa, và câu cuối cho thấy đơn của khách 8 kèm sản phẩm 3. Nếu tới `COMMIT` mà đơn 21 vẫn chưa có, `COMMIT` báo lỗi và **cả transaction bị hủy**.
+
+Chỉ `UNIQUE`, `PRIMARY KEY`, khóa ngoại và `EXCLUDE` khai báo được `DEFERRABLE`. `CHECK` và `NOT NULL` luôn kiểm từng hàng (`CHECK (…) DEFERRABLE` báo `misplaced DEFERRABLE clause`).
+
+## Bên trong database
+
+**ENUM.** Mỗi giá trị của một kiểu ENUM là một hàng trong bảng hệ thống `pg_enum`, có cột `enumsortorder` (số thực) quyết định thứ tự. Cột kiểu ENUM chỉ lưu mã 4 byte của giá trị. `ADD VALUE … BEFORE` chèn được vào giữa vì PostgreSQL chọn một số thực nằm giữa hai giá trị kề nhau, không phải đánh số lại cả danh sách.
+
+**DOMAIN** không phải kiểu mới trên đĩa: dữ liệu lưu như kiểu gốc (`NUMERIC`, `INTEGER`), PostgreSQL chỉ chạy thêm các `CHECK` của domain mỗi khi một giá trị được ép sang domain (ghi vào cột, hay `CAST`).
+
+**EXCLUDE** tạo một index GiST (tên ràng buộc chính là tên index). Mỗi lần ghi một hàng, PostgreSQL dùng index tìm những hàng đã có mà mọi toán tử đều ra `true` với hàng mới; tìm thấy là lỗi. Nếu một transaction khác đang ghi một hàng va chạm mà chưa chốt, câu lệnh chờ transaction đó kết thúc (giống `UNIQUE`: hai phiên cùng thêm một khóa thì phiên sau chờ phiên trước chốt rồi mới biết có trùng hay không).
+
+**DEFERRABLE.** Với `UNIQUE` thường, index B-tree từ chối khóa trùng ngay khi chèn. Với `UNIQUE DEFERRABLE`, index tạm chấp nhận khóa trùng, PostgreSQL ghi nhớ những khóa đáng ngờ và kiểm lại ở cuối câu lệnh hoặc lúc `COMMIT`. Việc ghi nhớ và kiểm lại tốn thêm công, nên chỉ khai báo `DEFERRABLE` cho ràng buộc thật sự cần. Ràng buộc `UNIQUE DEFERRABLE` cũng không làm được đích của `ON CONFLICT` (bài 9) và không được khóa ngoại trỏ tới.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Định xóa một giá trị ENUM.** Thêm nhầm một giá trị thì không bỏ ra được (`dropping an enum value is not implemented`). Trước khi chọn ENUM, tự hỏi danh sách có thể co lại không. Nếu có, dùng `CHECK (… IN (…))` hoặc bảng tra cứu.
+</Callout>
+
+<Callout type="warn">
+**`EXCLUDE` báo lỗi về `operator class` vì quên `btree_gist`.** Ràng buộc có cột so bằng `=` (shipper, mã phòng) cần `CREATE EXTENSION btree_gist` trước. Thông báo `data type text has no default operator class for access method "gist"` (hay `integer`) là dấu hiệu.
+</Callout>
+
+Ràng buộc được hoãn tới `COMMIT` thì lỗi cũng xuất hiện ở `COMMIT`, không phải ở câu gây ra nó:
+
+<Playground engine="postgres" expect="error">
+```sql
+ALTER TABLE order_items
+  ALTER CONSTRAINT order_items_order_id_fkey DEFERRABLE INITIALLY DEFERRED;
+
+BEGIN;
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (21, 3, 1, 165000);
+COMMIT;
+```
+</Playground>
+
+`insert or update on table "order_items" violates foreign key constraint "order_items_order_id_fkey"`, báo khi chạy `COMMIT`. Câu `INSERT` chạy êm, và mọi câu sau nó trong transaction cũng vậy, cho tới khi `COMMIT` hủy tất cả.
+
+<Callout type="warn">
+**Hoãn ràng buộc rồi tưởng các câu trong transaction đã thành công.** Với `INITIALLY DEFERRED`, ứng dụng nhận "thành công" cho từng câu `INSERT`, rồi mất trắng ở `COMMIT`. Ứng dụng phải kiểm kết quả của chính `COMMIT`. Nếu muốn biết sớm, chạy `SET CONSTRAINTS ALL IMMEDIATE` trước `COMMIT`: các ràng buộc đang hoãn được kiểm ngay tại câu đó.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Danh sách giá trị | `CREATE TYPE … AS ENUM`, dùng chung nhiều bảng | không có ENUM; dùng `CHECK (… IN (…))` | `ENUM('a', 'b')` khai báo ngay trong cột, mỗi cột một danh sách |
+| Kiểu có sẵn ràng buộc | `CREATE DOMAIN` | không có | không có |
+| Chống trùng khoảng | `EXCLUDE USING GIST` | không có; dùng trigger | không có; dùng trigger hoặc kiểm trong ứng dụng có khóa |
+| Hoãn kiểm tra | `DEFERRABLE` cho `UNIQUE`, `PRIMARY KEY`, khóa ngoại, `EXCLUDE` | chỉ khóa ngoại (`DEFERRABLE INITIALLY DEFERRED`) | không có; `UPDATE … ORDER BY vi_tri DESC` để tránh trùng tạm thời |
+
+## Tóm tắt
+
+- `CREATE TYPE … AS ENUM (…)` tạo kiểu chỉ nhận các giá trị đã liệt kê (giá trị lạ báo `invalid input value for enum`), lưu 4 byte, sắp theo thứ tự khai báo; `ALTER TYPE … ADD VALUE … BEFORE` (hoặc `AFTER`) để thêm, nhưng không xóa được giá trị.
+- `CREATE DOMAIN tên AS kiểu CHECK (VALUE …)` (có thể kèm `NOT NULL`) gói một quy tắc để dùng lại cho nhiều cột; sửa quy tắc ở một chỗ.
+- `EXCLUDE USING GIST (a WITH =, khoảng WITH &&)` cấm hai hàng cùng `a` mà khoảng giao nhau (lịch trùng giờ); cần `btree_gist` cho phép `=`; `WHERE (…)` để chỉ xét một phần các hàng. Khoảng `[đầu, cuối)` cho phép hai khung nối tiếp.
+- `UNIQUE` thường kiểm từng hàng nên `SET vi_tri = vi_tri + 1` báo trùng; `DEFERRABLE` kiểm ở cuối câu lệnh, `INITIALLY DEFERRED` hoặc `SET CONSTRAINTS … DEFERRED` hoãn tới `COMMIT`, và lỗi khi đó hủy cả transaction. `CHECK`, `NOT NULL` không hoãn được.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="CASE (bài cơ bản 11) trả về chữ; ép kết quả sang kiểu ENUM bằng :: rồi ORDER BY trên giá trị đã ép. Khách chưa có đơn cần LEFT JOIN.">
+Cửa hàng xếp hạng khách theo số đơn (tính mọi trạng thái): từ 3 đơn là `vàng`, đúng 2 đơn là `bạc`, còn lại (kể cả khách chưa có đơn) là `mới`. Tạo kiểu ENUM `hang_khach` với thứ tự từ thấp lên cao `mới`, `bạc`, `vàng`. Liệt kê mọi khách, 2 cột: tên khách, hạng (kiểu `hang_khach`); sắp theo hạng từ cao xuống thấp (theo thứ tự của ENUM), cùng hạng thì theo tên.
+
+```sql
+CREATE TYPE hang_khach AS ENUM ('mới', 'bạc', 'vàng');
+
+SELECT c.name,
+       (CASE
+          WHEN COUNT(o.id) >= 3 THEN 'vàng'
+          WHEN COUNT(o.id) = 2 THEN 'bạc'
+          ELSE 'mới'
+        END)::hang_khach AS hang
+FROM customers AS c
+LEFT JOIN orders AS o
+  ON o.customer_id = c.id
+GROUP BY c.id, c.name
+ORDER BY hang DESC, c.name;
+```
+</Exercise>
+
+<Exercise engine="postgres" hint="Một domain tên tien dựa trên NUMERIC(12, 0) với CHECK (VALUE >= 0), rồi ALTER TABLE … ALTER COLUMN … TYPE tien cho từng cột. information_schema.columns có cột domain_name.">
+Giá tiền nằm ở hai cột: `products.price` và `order_items.unit_price`. Tạo domain `tien` (dựa trên `NUMERIC(12, 0)`, không âm) và đổi kiểu cả hai cột sang `tien`. Sau đó kiểm bằng `information_schema.columns` (bài 4): liệt kê mọi cột trong schema `public` **đang dùng một domain nào đó**, 3 cột: tên bảng, tên cột, tên domain; sắp theo tên bảng. Các bảng của chính `information_schema` cũng dùng domain, nên đừng quên lọc schema. Trình chấm không thấy điều kiện (condition) `CHECK` của domain: tự thử chèn một giá âm để thấy lỗi, rồi xóa câu đó trước khi bấm Kiểm tra.
+
+```sql
+CREATE DOMAIN tien AS NUMERIC(12, 0)
+  CHECK (VALUE >= 0);
+
+ALTER TABLE products
+  ALTER COLUMN price TYPE tien;
+ALTER TABLE order_items
+  ALTER COLUMN unit_price TYPE tien;
+
+SELECT table_name,
+       column_name,
+       domain_name
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND domain_name IS NOT NULL
+ORDER BY table_name;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"-- Tạo extension và bảng khuyen_mai ở đây\n\nINSERT INTO khuyen_mai (product_id, giam_phan_tram, hieu_luc)\nVALUES (2, 10, '[2025-12-01, 2025-12-08)'),\n       (2, 15, '[2025-12-05, 2025-12-12)'),\n       (2, 20, '[2025-12-08, 2025-12-15)'),\n       (7, 10, '[2025-12-01, 2025-12-31)'),\n       (9, 5, '[2025-12-03, 2025-12-10)')\nON CONFLICT DO NOTHING;\n\nSELECT product_id,\n       giam_phan_tram,\n       hieu_luc\nFROM khuyen_mai\nORDER BY product_id, hieu_luc;\n"} hint="Bảng cần cột product_id INTEGER, giam_phan_tram INTEGER, hieu_luc DATERANGE và một EXCLUDE USING GIST trên hai cột. ON CONFLICT DO NOTHING (bài 9) bỏ qua hàng vi phạm ràng buộc loại trừ.">
+Mỗi sản phẩm chỉ được có **một** đợt giảm giá tại mỗi thời điểm. Tạo bảng `khuyen_mai (product_id, giam_phan_tram, hieu_luc)` với `hieu_luc` kiểu `DATERANGE` (bài 15) và một ràng buộc `EXCLUDE` giữ quy tắc trên. Phần còn lại giữ nguyên: câu `INSERT … ON CONFLICT DO NOTHING` có sẵn thêm 5 đợt, đợt nào trùng thời gian với một đợt đã thêm trước của cùng sản phẩm thì bị bỏ qua; câu cuối liệt kê các đợt được giữ lại (3 cột mã sản phẩm, phần trăm giảm, khoảng hiệu lực; sắp theo mã sản phẩm rồi khoảng hiệu lực).
+
+```sql
+CREATE EXTENSION btree_gist;
+
+CREATE TABLE khuyen_mai (
+  id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  product_id INTEGER NOT NULL REFERENCES products (id),
+  giam_phan_tram INTEGER NOT NULL,
+  hieu_luc DATERANGE NOT NULL,
+  EXCLUDE USING GIST (product_id WITH =, hieu_luc WITH &&)
+);
+
+INSERT INTO khuyen_mai (product_id, giam_phan_tram, hieu_luc)
+VALUES (2, 10, '[2025-12-01, 2025-12-08)'),
+       (2, 15, '[2025-12-05, 2025-12-12)'),
+       (2, 20, '[2025-12-08, 2025-12-15)'),
+       (7, 10, '[2025-12-01, 2025-12-31)'),
+       (9, 5, '[2025-12-03, 2025-12-10)')
+ON CONFLICT DO NOTHING;
+
+SELECT product_id,
+       giam_phan_tram,
+       hieu_luc
+FROM khuyen_mai
+ORDER BY product_id, hieu_luc;
+```
+</Exercise>
+
+<Exercise engine="postgres" starter={"CREATE TABLE noi_bat (\n  product_id INTEGER PRIMARY KEY REFERENCES products (id),\n  vi_tri INTEGER NOT NULL UNIQUE DEFERRABLE\n);\nINSERT INTO noi_bat (product_id, vi_tri)\nVALUES (2, 1), (7, 2), (9, 3), (10, 4);\n\n-- Ứng dụng đổi chỗ bằng hai câu riêng: Robusta (2) xuống 2, Trà sen (7) lên 1\nBEGIN;\nUPDATE noi_bat\nSET vi_tri = 2\nWHERE product_id = 2;\nUPDATE noi_bat\nSET vi_tri = 1\nWHERE product_id = 7;\nCOMMIT;\n\nSELECT n.vi_tri, p.name\nFROM noi_bat AS n\nJOIN products AS p\n  ON p.id = n.product_id\nORDER BY n.vi_tri;\n"} hint="Ràng buộc đã DEFERRABLE nhưng vẫn là INITIALLY IMMEDIATE: kiểm ở cuối mỗi câu. Thêm một câu ngay sau BEGIN để hoãn nó tới COMMIT trong transaction này.">
+Ứng dụng đổi chỗ hai sản phẩm nổi bật bằng **hai câu `UPDATE` riêng** trong một transaction, và câu đầu báo `duplicate key value`, dù cột `vi_tri` đã khai báo `DEFERRABLE`. Không sửa phần tạo bảng, hai câu `UPDATE` và câu kiểm tra cuối; chỉ thêm một câu trong transaction để việc đổi chỗ thành công mà hai sản phẩm vẫn không được trùng vị trí sau khi transaction chốt. Câu kiểm tra lấy 2 cột: vị trí, tên sản phẩm; sắp theo vị trí.
+
+```sql
+CREATE TABLE noi_bat (
+  product_id INTEGER PRIMARY KEY REFERENCES products (id),
+  vi_tri INTEGER NOT NULL UNIQUE DEFERRABLE
+);
+INSERT INTO noi_bat (product_id, vi_tri)
+VALUES (2, 1), (7, 2), (9, 3), (10, 4);
+
+-- Ứng dụng đổi chỗ bằng hai câu riêng: Robusta (2) xuống 2, Trà sen (7) lên 1
+BEGIN;
+SET CONSTRAINTS noi_bat_vi_tri_key DEFERRED;
+UPDATE noi_bat
+SET vi_tri = 2
+WHERE product_id = 2;
+UPDATE noi_bat
+SET vi_tri = 1
+WHERE product_id = 7;
+COMMIT;
+
+SELECT n.vi_tri, p.name
+FROM noi_bat AS n
+JOIN products AS p
+  ON p.id = n.product_id
+ORDER BY n.vi_tri;
+```
+</Exercise>
+
+Các ràng buộc trong bài giữ dữ liệu đúng, nhưng khi bảng đơn hàng lớn dần qua nhiều năm, câu hỏi chuyển sang chuyện khác: làm sao xóa dữ liệu cũ nhanh và chỉ đọc đúng phần dữ liệu cần. Bài tiếp theo dạy phân vùng bảng.

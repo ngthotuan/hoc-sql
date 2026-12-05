@@ -1,0 +1,390 @@
+---
+title: Phân vùng bảng
+description: "Chia một bảng lớn thành nhiều phân vùng theo khoảng ngày, theo danh sách giá trị hay theo hash; xem PostgreSQL bỏ qua phân vùng không liên quan (partition pruning) bằng EXPLAIN; xóa dữ liệu cũ bằng một câu DROP; và biết khi nào phân vùng không đáng làm."
+order: 24
+---
+
+Bảng (table) `orders_big` của dataset `shop+shop-big-pg` (bài 14) có 200000 đơn từ đầu 2023 tới tháng 11/2025. Hai nhu cầu lặp lại hằng ngày: báo cáo gần như chỉ hỏi về tháng này, tháng trước; và theo quy định lưu trữ, mỗi đầu năm cửa hàng chuyển dữ liệu năm cũ nhất sang kho lưu trữ rồi xóa khỏi database. Với một bảng duy nhất, câu `DELETE` cho cả năm 2023 phải đánh dấu xóa từng hàng (row) trong số hơn 70000 hàng, sinh ra chừng ấy phiên bản hàng chết (bài 16); `VACUUM` chỉ cho dùng lại chỗ trống, file của bảng không nhỏ đi.
+
+**Phân vùng (partitioning)** chia một bảng thành nhiều bảng con gọi là **phân vùng (partition)**, mỗi phân vùng giữ một phần dữ liệu theo một quy tắc (ví dụ mỗi năm một phân vùng). Ứng dụng vẫn đọc và ghi vào một bảng duy nhất; PostgreSQL tự đưa mỗi hàng vào đúng phân vùng, và khi đọc thì chỉ mở những phân vùng có thể chứa kết quả (result set).
+
+## Phân vùng theo khoảng: PARTITION BY RANGE
+
+Bảng cha khai báo **cách chia** bằng `PARTITION BY RANGE (cột)` ở cuối `CREATE TABLE`. Bảng cha không chứa dữ liệu. Mỗi phân vùng là một bảng tạo bằng **`PARTITION OF bảng_cha FOR VALUES FROM (đầu) TO (cuối)`**: khoảng gồm giá trị đầu, không gồm giá trị cuối, giống khoảng `[đầu, cuối)` ở bài 15 và bài 23, nên các năm nối tiếp nhau không chồng lên nhau.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE TABLE don_pv (
+  id INTEGER NOT NULL,
+  customer_id INTEGER NOT NULL,
+  ordered_on DATE NOT NULL,
+  status TEXT NOT NULL,
+  total INTEGER NOT NULL
+) PARTITION BY RANGE (ordered_on);
+
+CREATE TABLE don_2023 PARTITION OF don_pv
+  FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');
+CREATE TABLE don_2024 PARTITION OF don_pv
+  FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+CREATE TABLE don_2025 PARTITION OF don_pv
+  FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+
+INSERT INTO don_pv (id, customer_id, ordered_on, status, total)
+SELECT id,
+       customer_id,
+       ordered_on,
+       status,
+       total
+FROM orders_big;
+
+SELECT tableoid::REGCLASS::TEXT AS phan_vung,
+       COUNT(*) AS so_don,
+       MIN(ordered_on) AS dau,
+       MAX(ordered_on) AS cuoi
+FROM don_pv
+GROUP BY tableoid
+ORDER BY phan_vung;
+```
+</Playground>
+
+Câu `INSERT` ghi cả 200000 đơn vào bảng cha `don_pv`, và PostgreSQL tự chia: 70468 đơn vào `don_2023`, 70657 vào `don_2024`, 58875 vào `don_2025` (năm 2025 chỉ có dữ liệu tới 1/11). Cột ẩn `tableoid` cho biết hàng thực sự nằm ở bảng nào; ép sang `REGCLASS` để thấy tên bảng thay vì một con số, rồi sang `TEXT` để `ORDER BY` sắp theo tên (giá trị `REGCLASS` tự nó sắp theo mã số của bảng, tức thứ tự tạo bảng). Ngày đầu và ngày cuối của `don_2023`, `don_2024` đúng là ngày đầu và cuối năm; `don_2025` dừng ở 2025-11-01, ngày cuối có dữ liệu.
+
+Ô này nạp và chép 200000 hàng nên mất khoảng một giây. Chạy lại sẽ báo `relation "don_pv" already exists`; bấm Khôi phục trước. Các ô sau trong bài cũng vậy.
+
+Một đơn đặt năm 2026 thì sao, khi chưa có phân vùng nào cho năm đó?
+
+<Playground engine="postgres" dataset="shop+shop-big-pg" expect="error">
+```sql
+CREATE TABLE don_pv (
+  id INTEGER NOT NULL,
+  customer_id INTEGER NOT NULL,
+  ordered_on DATE NOT NULL,
+  status TEXT NOT NULL,
+  total INTEGER NOT NULL
+) PARTITION BY RANGE (ordered_on);
+CREATE TABLE don_2025 PARTITION OF don_pv
+  FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+
+INSERT INTO don_pv (id, customer_id, ordered_on, status, total)
+VALUES (200001, 1, '2026-01-05', 'chờ xác nhận', 100000);
+```
+</Playground>
+
+`no partition of relation "don_pv" found for row`: không phân vùng nào nhận hàng này, nên câu lệnh (statement) bị từ chối. Có hai cách xử lý. Cách thường dùng là tạo trước phân vùng cho kỳ sắp tới (một công việc định kỳ cuối năm tạo phân vùng năm sau). Cách thứ hai là phân vùng mặc định: `CREATE TABLE don_khac PARTITION OF don_pv DEFAULT` nhận mọi hàng không thuộc phân vùng nào. Phân vùng mặc định tiện nhưng có cái giá: khi tạo phân vùng mới, PostgreSQL phải quét nó để chắc không có hàng nào thuộc về phân vùng mới, nên đừng để nó phình to.
+
+Hai phân vùng cũng không được chồng lên nhau: tạo thêm phân vùng `FROM ('2025-06-01') TO ('2026-06-01')` báo `partition "…" would overlap partition "don_2025"`.
+
+## Partition pruning: chỉ đọc phân vùng liên quan
+
+Lợi ích chính khi đọc là **partition pruning (cắt tỉa phân vùng)**: nếu điều kiện (condition) của câu truy vấn (query) đặt trên cột (column) phân vùng, PostgreSQL loại hẳn những phân vùng không thể chứa kết quả, không mở chúng ra. Kiểm bằng `EXPLAIN` (bài 14). Bài này viết **`EXPLAIN (COSTS OFF)`**: tùy chọn `COSTS OFF` bỏ phần cost và số hàng ước tính, chỉ giữ hình dạng kế hoạch thực thi (execution plan), vì ở đây ta chỉ quan tâm phân vùng nào được đọc.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE TABLE don_pv (
+  id INTEGER NOT NULL,
+  customer_id INTEGER NOT NULL,
+  ordered_on DATE NOT NULL,
+  status TEXT NOT NULL,
+  total INTEGER NOT NULL
+) PARTITION BY RANGE (ordered_on);
+CREATE TABLE don_2023 PARTITION OF don_pv
+  FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');
+CREATE TABLE don_2024 PARTITION OF don_pv
+  FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+CREATE TABLE don_2025 PARTITION OF don_pv
+  FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+INSERT INTO don_pv (id, customer_id, ordered_on, status, total)
+SELECT id,
+       customer_id,
+       ordered_on,
+       status,
+       total
+FROM orders_big;
+
+EXPLAIN (COSTS OFF)
+SELECT COUNT(*)
+FROM don_pv
+WHERE ordered_on >= '2024-03-01'
+  AND ordered_on < '2024-04-01';
+
+EXPLAIN (COSTS OFF)
+SELECT COUNT(*)
+FROM don_pv
+WHERE customer_id = 4242;
+```
+</Playground>
+
+Kế hoạch đầu chỉ có một nút `Seq Scan on don_2024 don_pv` (tên đứng sau, `don_pv` hay `don_pv_1`, `don_pv_2`… ở kế hoạch thứ hai, là bí danh (alias) PostgreSQL đặt cho bảng cha trong từng nhánh): câu hỏi về tháng 3/2024 chỉ đọc phân vùng năm 2024 (khoảng 70 nghìn hàng) thay vì cả 200 nghìn. Hai phân vùng kia bị loại ngay lúc lập kế hoạch, không xuất hiện trong kế hoạch.
+
+Kế hoạch thứ hai hỏi theo khách 4242, mà `customer_id` không phải cột phân vùng. Đơn của một khách có thể nằm ở bất kỳ năm nào, nên PostgreSQL phải đọc cả ba phân vùng và nối kết quả lại bằng nút **`Append`** (mỗi phân vùng một nhánh). Phân vùng chỉ giúp những câu truy vấn lọc theo cột phân vùng. Câu theo khách vẫn cần index (chỉ mục) trên `customer_id`, như bảng thường.
+
+Partition pruning cũng xảy ra lúc chạy, khi giá trị so sánh chỉ biết được lúc thực thi. Với tham số của câu lệnh do ứng dụng gửi, `EXPLAIN` ghi `Subplans Removed: n`; với một truy vấn con (subquery), `EXPLAIN` thường vẫn liệt kê mọi nhánh, chỉ `EXPLAIN ANALYZE` mới cho thấy các nhánh bị bỏ qua, ghi `(never executed)`.
+
+## Khóa chính và index trên bảng phân vùng
+
+Mỗi phân vùng là một bảng riêng với index riêng. `CREATE INDEX` trên bảng cha tự tạo một index trên **mỗi** phân vùng (kể cả phân vùng tạo sau). Nhưng không có index nào bao trùm mọi phân vùng, nên PostgreSQL chỉ đảm bảo được `UNIQUE` khi khóa có chứa cột phân vùng: hai hàng trùng khóa khi đó chắc chắn rơi vào cùng một phân vùng, và index của phân vùng đó bắt được.
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE TABLE don_pv (
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL,
+  ordered_on DATE NOT NULL
+) PARTITION BY RANGE (ordered_on);
+```
+</Playground>
+
+`unique constraint on partitioned table must include all partitioning columns`: khóa chính (primary key) chỉ gồm `id` không được phép. Khóa chính phải chứa cả `ordered_on`, ví dụ `PRIMARY KEY (id, ordered_on)`. Hệ quả: database không còn chặn hai đơn trùng `id` ở hai năm khác nhau. Thường điều này chấp nhận được vì `id` do `GENERATED ALWAYS AS IDENTITY` (bài 3) cấp nên không trùng, trừ khi ai đó cố ý chèn mã bằng tay; nhưng đó là một ràng buộc (constraint) bạn đánh đổi khi phân vùng. Khóa ngoại (foreign key) **trỏ tới** bảng phân vùng cũng phải trỏ tới khóa có cột phân vùng.
+
+## Quản lý phân vùng: xóa cả năm bằng một câu
+
+Lợi ích lớn nhất của phân vùng theo thời gian nằm ở việc dọn dữ liệu cũ. Thay vì `DELETE` từng hàng, tách cả phân vùng ra khỏi bảng cha bằng **`ALTER TABLE … DETACH PARTITION`**: phân vùng trở thành một bảng độc lập (để chép sang kho lưu trữ), rồi `DROP TABLE` nó. Chiều ngược lại, **`ATTACH PARTITION`** gắn một bảng có sẵn vào làm phân vùng.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE TABLE don_pv (
+  id INTEGER NOT NULL,
+  customer_id INTEGER NOT NULL,
+  ordered_on DATE NOT NULL,
+  status TEXT NOT NULL,
+  total INTEGER NOT NULL
+) PARTITION BY RANGE (ordered_on);
+CREATE TABLE don_2023 PARTITION OF don_pv
+  FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');
+CREATE TABLE don_2024 PARTITION OF don_pv
+  FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+CREATE TABLE don_2025 PARTITION OF don_pv
+  FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+INSERT INTO don_pv (id, customer_id, ordered_on, status, total)
+SELECT id,
+       customer_id,
+       ordered_on,
+       status,
+       total
+FROM orders_big;
+
+-- Đầu năm 2026: lưu trữ năm 2023, mở phân vùng năm 2026
+ALTER TABLE don_pv DETACH PARTITION don_2023;
+SELECT COUNT(*) AS don_luu_tru
+FROM don_2023;
+DROP TABLE don_2023;
+CREATE TABLE don_2026 PARTITION OF don_pv
+  FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+
+SELECT tableoid::REGCLASS::TEXT AS phan_vung,
+       COUNT(*) AS so_don
+FROM don_pv
+GROUP BY tableoid
+ORDER BY phan_vung;
+
+-- So sánh: xóa năm 2023 khỏi bảng thường
+SELECT PG_SIZE_PRETTY(PG_RELATION_SIZE('orders_big')) AS orders_big_truoc_delete;
+DELETE FROM orders_big
+WHERE ordered_on < '2024-01-01';
+SELECT PG_SIZE_PRETTY(PG_RELATION_SIZE('orders_big')) AS orders_big_sau_delete;
+```
+</Playground>
+
+Sau `DETACH`, `don_2023` vẫn giữ đủ 70468 đơn nhưng không còn thuộc `don_pv`; lúc này có thể chép nó sang nơi lưu trữ, rồi `DROP TABLE` xóa cả file của nó trong tích tắc, không để lại phiên bản hàng chết nào. Bảng thứ hai: `don_pv` còn 70657 đơn năm 2024 và 58875 đơn năm 2025; phân vùng `don_2026` mới tạo chưa có đơn nên không xuất hiện khi gom theo `tableoid`.
+
+Câu `DELETE` cùng việc đó trên bảng thường `orders_big` xóa 70468 hàng, nhưng hai bảng kết quả cuối cho thấy bảng vẫn chiếm 12 MB như trước khi xóa: các hàng chỉ được đánh dấu chết, chỗ trống chờ `VACUUM` dọn để dùng lại, còn file không nhỏ đi (bài 16).
+
+`DETACH` cần khóa mạnh trên bảng cha, chặn cả người đọc trong lúc chạy (bài 17). `DETACH PARTITION … CONCURRENTLY` (PostgreSQL 14+) tránh chặn người đọc, đổi lại chạy lâu hơn và không chạy được trong một transaction (giao dịch).
+
+## Phân vùng theo danh sách và theo hash
+
+Ngoài khoảng, PostgreSQL có hai cách chia khác:
+
+- **`PARTITION BY LIST (cột)`** với `FOR VALUES IN (…)`: mỗi phân vùng nhận một danh sách giá trị, hợp với cột có ít giá trị như vùng miền hay trạng thái. Ví dụ bảng cha `… PARTITION BY LIST (city)` và phân vùng `CREATE TABLE khach_mien_bac PARTITION OF khach FOR VALUES IN ('Hà Nội', 'Hải Phòng')`.
+- **`PARTITION BY HASH (cột)`** với `FOR VALUES WITH (MODULUS n, REMAINDER r)`: PostgreSQL băm giá trị cột thành một số, chia cho `n`, phần dư `r` quyết định phân vùng. Dữ liệu được rải đều vào `n` phân vùng khi không có cách chia tự nhiên nào. Mọi hàng cùng một giá trị luôn vào cùng một phân vùng.
+
+<Playground engine="postgres" dataset="shop+shop-big-pg">
+```sql
+CREATE TABLE don_theo_khach (
+  id INTEGER NOT NULL,
+  customer_id INTEGER NOT NULL,
+  total INTEGER NOT NULL
+) PARTITION BY HASH (customer_id);
+
+CREATE TABLE don_khach_0 PARTITION OF don_theo_khach
+  FOR VALUES WITH (MODULUS 4, REMAINDER 0);
+CREATE TABLE don_khach_1 PARTITION OF don_theo_khach
+  FOR VALUES WITH (MODULUS 4, REMAINDER 1);
+CREATE TABLE don_khach_2 PARTITION OF don_theo_khach
+  FOR VALUES WITH (MODULUS 4, REMAINDER 2);
+CREATE TABLE don_khach_3 PARTITION OF don_theo_khach
+  FOR VALUES WITH (MODULUS 4, REMAINDER 3);
+
+INSERT INTO don_theo_khach (id, customer_id, total)
+SELECT id,
+       customer_id,
+       total
+FROM orders_big;
+
+SELECT tableoid::REGCLASS::TEXT AS phan_vung,
+       COUNT(*) AS so_don,
+       COUNT(DISTINCT customer_id) AS so_khach
+FROM don_theo_khach
+GROUP BY tableoid
+ORDER BY phan_vung;
+
+EXPLAIN (COSTS OFF)
+SELECT SUM(total)
+FROM don_theo_khach
+WHERE customer_id = 4242;
+```
+</Playground>
+
+20000 khách được rải vào 4 phân vùng gần đều nhau: từ 4929 tới 5051 khách, mỗi khách 10 đơn nên mỗi phân vùng chừng 50 nghìn đơn. Kế hoạch cho khách 4242 chỉ đọc `don_khach_0`: partition pruning hoạt động với hash khi điều kiện là phép bằng trên cột phân vùng. Còn câu hỏi theo khoảng (`customer_id < 100`) thì hash không giúp được, vì các khách liền số bị rải khắp các phân vùng.
+
+## Khi nào nên và không nên phân vùng
+
+Phân vùng không làm mọi thứ nhanh hơn. Nó đổi một bảng thành nhiều bảng, và mỗi câu truy vấn không lọc theo cột phân vùng phải đọc qua tất cả.
+
+**Nên** khi:
+- Bảng rất lớn (hàng chục triệu hàng trở lên, hoặc lớn hơn bộ nhớ server) **và** phần lớn truy vấn lọc theo cùng một cột, thường là thời gian.
+- Dữ liệu cũ được bỏ theo từng khối (theo tháng, theo năm): `DETACH`/`DROP` thay cho `DELETE` khổng lồ.
+- Cần `VACUUM`, tạo lại index trên từng phần nhỏ thay vì cả bảng.
+
+**Không nên** khi:
+- Bảng còn nhỏ (như 200 nghìn hàng của `orders_big`; bài này dùng nó để minh họa): một index B-tree tốt (bài 15) đã đủ nhanh.
+- Truy vấn chính không lọc theo cột phân vùng: mọi câu phải đọc mọi phân vùng, chậm hơn một bảng có index.
+- Chia quá nhỏ (hàng nghìn phân vùng): việc lập kế hoạch và quản lý tốn thêm công cho mỗi phân vùng.
+
+## Bên trong database
+
+Mỗi phân vùng là một bảng thật, có file riêng trên đĩa, có thống kê (statistics) riêng (`ANALYZE`), index riêng, và được `VACUUM` riêng. Bảng cha chỉ lưu quy tắc chia trong danh mục hệ thống. Khi ghi một hàng vào bảng cha, PostgreSQL tính giá trị cột phân vùng, tìm phân vùng có khoảng (hay danh sách, hay phần dư) khớp, rồi ghi vào bảng đó. Một câu `UPDATE` đổi giá trị cột phân vùng (ví dụ sửa `ordered_on` từ 2024 sang 2025) được thực hiện như xóa ở phân vùng cũ rồi thêm vào phân vùng mới.
+
+Khi lập kế hoạch, PostgreSQL so điều kiện của câu truy vấn với khoảng của từng phân vùng để loại bớt. Việc so này chỉ làm được khi điều kiện đặt **trực tiếp** trên cột phân vùng. Phân vùng cũng là một cách để `VACUUM` và `DROP` làm việc trên phần nhỏ: phân vùng năm cũ không còn ai ghi thì không sinh phiên bản hàng chết mới.
+
+## Lỗi hay gặp
+
+<Callout type="warn">
+**Bọc cột phân vùng trong hàm làm mất partition pruning.** `WHERE EXTRACT(YEAR FROM ordered_on) = 2024` đọc cả ba phân vùng, vì PostgreSQL không suy ra được khoảng ngày từ một biểu thức (expression) trên cột. Viết lại thành khoảng trên chính cột: `ordered_on >= '2024-01-01' AND ordered_on < '2025-01-01'`. Đây cũng là lý do index thường không được dùng khi cột bị bọc trong hàm (bài 15).
+</Callout>
+
+<Callout type="warn">
+**Quên tạo phân vùng cho kỳ mới.** Ngày 1/1, mọi đơn mới bị từ chối với `no partition of relation … found for row`. Tạo trước phân vùng cho vài kỳ tới bằng một công việc định kỳ (cron, pg_cron), và giám sát xem phân vùng mới nhất có tồn tại không. Phân vùng `DEFAULT` là lưới an toàn, nhưng hàng rơi vào đó cần được chuyển đi trước khi tạo phân vùng đúng cho chúng.
+</Callout>
+
+<Callout type="warn">
+**Phân vùng một bảng nhỏ để "cho nhanh".** Với vài trăm nghìn hàng, câu truy vấn lọc theo khách phải đọc qua mọi phân vùng, còn câu theo ngày thì index trên `ordered_on` đã đủ nhanh. Đo bằng `EXPLAIN ANALYZE` trước khi phân vùng, và chọn cột phân vùng theo điều kiện mà phần lớn truy vấn thực sự dùng.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| Khai báo | bảng cha `PARTITION BY …` + mỗi phân vùng là một bảng `PARTITION OF … FOR VALUES …` | không có phân vùng | khai báo mọi phân vùng ngay trong `CREATE TABLE … PARTITION BY RANGE (…) (PARTITION p2024 VALUES LESS THAN (…), …)` |
+| Kiểu chia | `RANGE`, `LIST`, `HASH` | | `RANGE`, `LIST`, `HASH`, `KEY` |
+| Khóa chính, `UNIQUE` | phải chứa cột phân vùng | | phải chứa cột phân vùng |
+| Khóa ngoại | được (cả từ và tới bảng phân vùng) | | bảng phân vùng InnoDB không có khóa ngoại |
+| Bỏ dữ liệu cũ | `DETACH PARTITION` rồi `DROP TABLE` | `DELETE` | `ALTER TABLE … DROP PARTITION` |
+
+## Tóm tắt
+
+- Bảng cha `PARTITION BY RANGE | LIST | HASH (cột)` không chứa dữ liệu; mỗi phân vùng là một bảng `PARTITION OF cha FOR VALUES FROM (…) TO (…)` (cận cuối không tính), `IN (…)`, hoặc `WITH (MODULUS n, REMAINDER r)`. Ghi vào bảng cha, PostgreSQL tự chuyển hàng vào đúng phân vùng; `tableoid::REGCLASS` cho biết hàng nằm ở đâu.
+- Hàng không thuộc phân vùng nào bị từ chối (`no partition … found for row`) trừ khi có phân vùng `DEFAULT`; các phân vùng không được chồng nhau.
+- Partition pruning chỉ đọc phân vùng có thể chứa kết quả khi điều kiện đặt trực tiếp trên cột phân vùng (xem bằng `EXPLAIN (COSTS OFF)`); câu không lọc theo cột phân vùng đọc mọi phân vùng qua nút `Append`; bọc cột trong hàm làm mất partition pruning.
+- Khóa chính và `UNIQUE` phải chứa cột phân vùng; `CREATE INDEX` trên bảng cha tạo index trên mọi phân vùng.
+- Dọn dữ liệu cũ bằng `DETACH PARTITION` rồi `DROP TABLE` thay cho `DELETE` (không để lại phiên bản hàng chết); chỉ phân vùng khi bảng thật sự lớn và truy vấn lọc theo cột phân vùng.
+
+## Bài tập
+
+<Exercise engine="postgres" hint="PARTITION BY LIST (status), hai phân vùng FOR VALUES IN (…), chép từ orders bằng INSERT … SELECT. Gom theo tableoid.">
+Cửa hàng muốn tách đơn **đang xử lý** (chờ xác nhận, đang giao) khỏi đơn **đã xong** (đã giao, đã hủy) của bảng `orders` (dataset `shop`). Tạo bảng `don_theo_tt (id, customer_id, status)` phân vùng theo danh sách trạng thái, với hai phân vùng `don_dang_xu_ly` và `don_da_xong`, rồi chép mọi đơn của `orders` vào. Lấy 3 cột: tên phân vùng (ép `tableoid` sang `REGCLASS` rồi `TEXT`), số đơn, mã đơn nhỏ nhất; sắp theo tên phân vùng.
+
+```sql
+CREATE TABLE don_theo_tt (
+  id INTEGER NOT NULL,
+  customer_id INTEGER NOT NULL,
+  status TEXT NOT NULL
+) PARTITION BY LIST (status);
+
+CREATE TABLE don_dang_xu_ly PARTITION OF don_theo_tt
+  FOR VALUES IN ('chờ xác nhận', 'đang giao');
+CREATE TABLE don_da_xong PARTITION OF don_theo_tt
+  FOR VALUES IN ('đã giao', 'đã hủy');
+
+INSERT INTO don_theo_tt (id, customer_id, status)
+SELECT id,
+       customer_id,
+       status
+FROM orders;
+
+SELECT tableoid::REGCLASS::TEXT AS phan_vung,
+       COUNT(*) AS so_don,
+       MIN(id) AS ma_nho_nhat
+FROM don_theo_tt
+GROUP BY tableoid
+ORDER BY phan_vung;
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg" starter={"CREATE TABLE don_pv (\n  id INTEGER NOT NULL,\n  customer_id INTEGER NOT NULL,\n  ordered_on DATE NOT NULL,\n  status TEXT NOT NULL,\n  total INTEGER NOT NULL\n) PARTITION BY RANGE (ordered_on);\nCREATE TABLE don_2023 PARTITION OF don_pv\n  FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');\nCREATE TABLE don_2024 PARTITION OF don_pv\n  FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');\nCREATE TABLE don_2025 PARTITION OF don_pv\n  FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');\nINSERT INTO don_pv (id, customer_id, ordered_on, status, total)\nSELECT id,\n       customer_id,\n       ordered_on,\n       status,\n       total\nFROM orders_big;\n\nEXPLAIN (COSTS OFF)\nSELECT SUM(total)\nFROM don_pv\nWHERE DATE_TRUNC('quarter', ordered_on) = '2025-04-01';\n"} hint="DATE_TRUNC bọc cột phân vùng; viết lại thành khoảng ngày như ở phần Lỗi hay gặp.">
+Câu báo cáo doanh thu quý 2/2025 có sẵn đọc cả ba phân vùng. Giữ nguyên phần tạo và nạp bảng; sửa điều kiện `WHERE` (vẫn tính đúng quý 2/2025) để PostgreSQL chỉ đọc phân vùng năm 2025. Câu cuối vẫn là `EXPLAIN (COSTS OFF)` của câu `SELECT SUM(total) FROM don_pv WHERE …`. Trình chấm so kế hoạch, mà kế hoạch chép lại điều kiện, nên viết điều kiện là khoảng nửa mở `[đầu, cuối)` trên chính cột `ordered_on` như trong bài: một phép `>=` với ngày đầu quý, rồi `AND` một phép `<` với ngày đầu quý sau, ngày viết dạng `'YYYY-MM-DD'`. Tự chạy thêm câu `SELECT` không có `EXPLAIN` để thấy hai cách viết cho cùng tổng tiền, rồi xóa nó trước khi bấm Kiểm tra.
+
+```sql
+CREATE TABLE don_pv (
+  id INTEGER NOT NULL,
+  customer_id INTEGER NOT NULL,
+  ordered_on DATE NOT NULL,
+  status TEXT NOT NULL,
+  total INTEGER NOT NULL
+) PARTITION BY RANGE (ordered_on);
+CREATE TABLE don_2023 PARTITION OF don_pv
+  FOR VALUES FROM ('2023-01-01') TO ('2024-01-01');
+CREATE TABLE don_2024 PARTITION OF don_pv
+  FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');
+CREATE TABLE don_2025 PARTITION OF don_pv
+  FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');
+INSERT INTO don_pv (id, customer_id, ordered_on, status, total)
+SELECT id,
+       customer_id,
+       ordered_on,
+       status,
+       total
+FROM orders_big;
+
+EXPLAIN (COSTS OFF)
+SELECT SUM(total)
+FROM don_pv
+WHERE ordered_on >= '2025-04-01'
+  AND ordered_on < '2025-07-01';
+```
+</Exercise>
+
+<Exercise engine="postgres" dataset="shop+shop-big-pg" hint="Phân vùng theo tháng của quý 4/2025 bằng RANGE; tháng 12 chưa có đơn nên không cần. Đơn trước tháng 10 rơi vào phân vùng DEFAULT. Gom theo tableoid.">
+Bảng `orders_big` có đơn tới ngày 1/11/2025. Tạo bảng `don_q4 (id, ordered_on, total)` phân vùng theo khoảng ngày với hai phân vùng tháng: `don_2025_10` (tháng 10/2025) và `don_2025_11` (tháng 11/2025), cùng một phân vùng mặc định `don_cu` cho mọi ngày khác. Chép mọi đơn **từ ngày 1/9/2025** của `orders_big` vào. Lấy 4 cột: tên phân vùng, số đơn, ngày đặt sớm nhất, tổng tiền; sắp theo tên phân vùng.
+
+```sql
+CREATE TABLE don_q4 (
+  id INTEGER NOT NULL,
+  ordered_on DATE NOT NULL,
+  total INTEGER NOT NULL
+) PARTITION BY RANGE (ordered_on);
+
+CREATE TABLE don_2025_10 PARTITION OF don_q4
+  FOR VALUES FROM ('2025-10-01') TO ('2025-11-01');
+CREATE TABLE don_2025_11 PARTITION OF don_q4
+  FOR VALUES FROM ('2025-11-01') TO ('2025-12-01');
+CREATE TABLE don_cu PARTITION OF don_q4 DEFAULT;
+
+INSERT INTO don_q4 (id, ordered_on, total)
+SELECT id,
+       ordered_on,
+       total
+FROM orders_big
+WHERE ordered_on >= '2025-09-01';
+
+SELECT tableoid::REGCLASS::TEXT AS phan_vung,
+       COUNT(*) AS so_don,
+       MIN(ordered_on) AS ngay_som_nhat,
+       SUM(total) AS tong_tien
+FROM don_q4
+GROUP BY tableoid
+ORDER BY phan_vung;
+```
+</Exercise>
+
+Bài tiếp theo là dự án cuối lộ trình PostgreSQL: dựng một hệ thống đơn hàng từ đầu, dùng lại JSONB, ràng buộc, index, CTE, window function, và tối ưu một truy vấn chậm bằng `EXPLAIN ANALYZE`.

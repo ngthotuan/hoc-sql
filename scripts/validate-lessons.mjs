@@ -127,7 +127,7 @@ async function runSqlite(ds, sql) {
 // PostgreSQL: một instance cho mỗi dataset; mỗi câu chạy trong BEGIN … ROLLBACK
 // (PostgreSQL hỗ trợ DDL trong transaction). Câu tự quản lý transaction thì dùng instance riêng.
 let PGlite = null;
-let pgExt = null; // giống postgres.worker.ts: nạp sẵn unaccent
+let pgExt = null; // giống postgres.worker.ts: nạp sẵn unaccent, btree_gist
 // Giống src/engines/postgres.worker.ts: ngày giờ trả về đúng dạng chữ của PostgreSQL.
 const asText = (v) => v;
 // ngày giờ, json/jsonb, mảng: giữ dạng chữ của PostgreSQL
@@ -152,7 +152,10 @@ async function execAll(db, sql, opts) {
 }
 async function runPostgres(ds, sql) {
   PGlite ??= (await import(require.resolve('@electric-sql/pglite'))).PGlite;
-  pgExt ??= { unaccent: (await import(require.resolve('@electric-sql/pglite/contrib/unaccent'))).unaccent };
+  pgExt ??= {
+    unaccent: (await import(require.resolve('@electric-sql/pglite/contrib/unaccent'))).unaccent,
+    btree_gist: (await import(require.resolve('@electric-sql/pglite/contrib/btree_gist'))).btree_gist,
+  };
   if (/\b(BEGIN|COMMIT|ROLLBACK|VACUUM|SAVEPOINT)\b/i.test(sql)) {
     const db = await PGlite.create({ extensions: pgExt });
     try {
