@@ -14,6 +14,21 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-10: mysql/11–17 (transaction, khóa, procedure, trigger/event, phân quyền, sao lưu/replication, dự án)
+- Đã làm (done, reviewer PASS hoặc sửa xong mọi vấn đề của vòng cuối): 11 transaction isolation, 12 khóa và deadlock, 13 procedure (vòng 4), 14 trigger và Event Scheduler (vòng 6), 15 người dùng và phân quyền (vòng 2), 16 sao lưu và replication (vòng 3), 17 dự án (vòng 2).
+- Vượt giới hạn 3 vòng của skill ở 13 và 14: mỗi vòng sau chỉ còn một hai lỗi cụ thể mới (múi giờ của event theo time_zone của phiên, dọn event trong câu hỏi viết tay…), nên tiếp tục sửa thay vì dừng. Vòng cuối của 14 và 17 chỉ còn lỗi nhỏ đã sửa đúng như đề xuất và kiểm lại bằng --mysql; đánh dấu done không chạy thêm vòng.
+- Harness (scratchpad, không commit):
+  - Nhiều phiên/người dùng cho bài 15: `l15.sh` (tạo user, kết nối lại để thấy thời điểm quyền có hiệu lực: bảng/cột ngay, database ở lần USE sau, global ở kết nối mới).
+  - Bài 16: `l16.sh` (container mới `hoc-bk`: mysqldump --source-data=2 --flush-logs, xóa nhầm, SHOW BINLOG EVENTS trước khi nạp lại, mysqlbinlog của Homebrew vì image mysql:8.4 không có), `l16r.sh` (hai container `hoc-nguon`/`hoc-bansao`, mạng `hoc-net`, GTID).
+  - Bài 14, 17: ghép mọi khung MySQL theo thứ tự rồi chạy --mysql một lần, so từng dòng.
+- Quyết định:
+  - Cảnh báo validate chấp nhận ở 14 (bài tập có `WHERE id = 20` nằm trong starter, người học không viết).
+  - Bài 16 mở đầu bằng nạp lại `shop` sạch, vì các bài 11–15 đã thêm đơn, trigger, procedure; số vị trí binlog phụ thuộc máy nên dặn người học đọc từ máy mình.
+  - Glossary: binary log (viết tắt binlog được dùng), replication (không dịch là "sao chép"); phân biệt "bản sao" (replica) và "bản sao lưu" (backup).
+  - Style-guide mục 8 thêm: khung có tác dụng phụ phải dọn; khẳng định về kết nối/quyền phải khớp Docker; dữ liệu biên cho bài tập "tìm điểm dừng / dọn dẹp".
+- Bài học kinh nghiệm: reviewer bắt được nhiều khẳng định "nghe đúng" nhưng sai với MySQL thật (NOW() trong binlog statement, mysqldump khóa từng bảng, mysqlbinlog dừng giữa transaction, event theo múi giờ server, collation vi trong WHERE). Luôn kiểm bằng thí nghiệm trước khi viết.
+- Còn dang dở: không. Lộ trình MySQL hoàn tất.
+
 ## 2026-12-05: mysql/01–10 (nền tảng, khác biệt cú pháp, InnoDB, tính năng MySQL 8)
 - Đã làm (done, reviewer PASS): 01 làm quen (vòng 2, viết lại bản nháp), 02 cài đặt (vòng 2), 03 kiểu dữ liệu (vòng 2), 04 bảng mã và collation (vòng 1), 05 khác biệt cú pháp (vòng 2), 06 AUTO_INCREMENT và upsert (vòng 4: các vòng sau chỉ còn một lỗi bài tập cụ thể, như bài tập chép playground, SELECT cuối không lộ giá trị nhập), 07 InnoDB và clustered index (vòng 2), 08 index và EXPLAIN (vòng 2), 09 JSON (vòng 3), 10 CTE và window function (vòng 3).
 - Công cụ mới:

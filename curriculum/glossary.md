@@ -65,3 +65,10 @@ Từ ở cột **"Tránh"** sẽ bị `npm run validate` cảnh báo khi xuất 
 | secondary index | index phụ | | Lần đầu: "index phụ (secondary index)" |
 | generated column | cột sinh | | Lần đầu: "cột sinh (generated column)" |
 | locking read | câu đọc có khóa | | `SELECT … FOR UPDATE`, `FOR SHARE` |
+| stored procedure | procedure | thủ tục lưu trữ | Lần đầu: "stored procedure (thủ tục lưu trữ)"; `CALL` |
+| definer | definer | người định nghĩa | Tài khoản tạo procedure/view/trigger/event; mặc định chạy với quyền của nó |
+| event (MySQL) | event | | Tác vụ theo lịch của Event Scheduler |
+| backup | bản sao lưu | | Lần đầu: "bản sao lưu (backup)"; `mysqldump` là sao lưu logic |
+| binary log | binary log | | Viết tắt binlog được dùng sau lần đầu; nhật ký thay đổi của MySQL; dùng cho khôi phục tới thời điểm và replication |
+| point-in-time recovery | khôi phục tới một thời điểm | | Nạp bản sao lưu rồi chạy lại binlog tới trước câu gây hại |
+| replication | replication | | Lần đầu: "replication (sao chép)"; nguồn (source), bản sao (replica) |

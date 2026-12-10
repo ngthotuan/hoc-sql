@@ -1,0 +1,526 @@
+---
+title: "Dự án: chuyển dataset sang MySQL và tối ưu"
+description: "Bài tổng kết lộ trình MySQL: kiểm tra dữ liệu trước khi chuyển, dựng schema MySQL với kiểu dữ liệu, ENUM, CHECK và collation phù hợp, chép dữ liệu, viết báo cáo, và tối ưu một truy vấn chậm bằng index và EXPLAIN."
+order: 17
+---
+
+Đây là bài cuối của lộ trình MySQL. Bài không dạy từ khóa mới. Tình huống: cửa hàng đã chạy trên SQLite (đúng dữ liệu bạn dùng trong các ô thực hành), nay chuyển sang MySQL 8.4 để nhiều người dùng cùng lúc. Việc chuyển gồm ba phần, cũng là ba phần của bài: kiểm tra và chuyển schema cùng dữ liệu, viết lại các báo cáo, rồi tìm và sửa câu truy vấn (query) chậm. Cuối bài là 9 bài tập; gợi ý của mỗi bài nhắc lại kỹ thuật cần dùng.
+
+## Phần 1: Kiểm tra dữ liệu, rồi chuyển schema
+
+SQLite dễ tính với dữ liệu: cột (column) `TEXT` nhận chuỗi dài bao nhiêu cũng được, cột ngày chỉ là chuỗi, cột trạng thái nhận mọi giá trị. MySQL khắt khe hơn: `VARCHAR(50)` từ chối chuỗi dài hơn 50 ký tự (strict mode, bài 3), `DATE` từ chối ngày sai định dạng, `ENUM` từ chối giá trị lạ. Vì vậy trước khi chuyển, **đo** dữ liệu đang có:
+
+<Playground>
+```sql
+SELECT MAX(LENGTH(name)) AS ten_dai_nhat,
+       MAX(LENGTH(city)) AS tp_dai_nhat,
+       MAX(LENGTH(email)) AS email_dai_nhat
+FROM customers;
+SELECT status,
+       COUNT(*) AS so_don
+FROM orders
+GROUP BY status
+ORDER BY so_don DESC, status;
+SELECT COUNT(*) AS ngay_loi
+FROM orders
+WHERE ordered_on NOT LIKE '____-__-__'
+   OR shipped_on < ordered_on;
+```
+</Playground>
+
+Tên khách dài nhất 16 ký tự, thành phố 9, email 24: `VARCHAR(100)`, `VARCHAR(50)`, `VARCHAR(100)` của `shop.mysql.sql` còn rộng. (`LENGTH` của SQLite đếm ký tự với chuỗi; trên MySQL, `LENGTH` đếm byte và `CHAR_LENGTH` mới đếm ký tự, bài 3.) Trạng thái chỉ có đúng 4 giá trị (12 đã giao, 3 chờ xác nhận, 3 đang giao, 2 đã hủy), nên dùng được `ENUM`. `NOT LIKE '____-__-__'` (mỗi `_` là đúng một ký tự, bài cơ bản 6) bắt mọi ngày không có dạng `năm-tháng-ngày` 10 ký tự. Không có ngày sai định dạng, không có đơn gửi trước ngày đặt: `ngay_loi` là 0. Dữ liệu thật hiếm khi sạch như vậy; ba bài tập đầu xử lý dữ liệu bẩn.
+
+Schema trên MySQL chọn kiểu theo những gì vừa đo, và để database tự giữ quy tắc. Thứ tự tạo bảng theo khóa ngoại (foreign key): bảng được tham chiếu trước, nên `customers` trước `orders`. Tạo một database mới `shop2` với bảng mã (character set) và collation ghi rõ (bài 4), rồi bảng (table) `customers` và chép dữ liệu sang từ `shop` (một câu lệnh (statement) đọc được bảng của database khác bằng `database.bảng`, bài 16):
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+```sql
+CREATE DATABASE shop2 CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+CREATE TABLE shop2.customers (
+  id INT PRIMARY KEY,
+  name VARCHAR(100) COLLATE utf8mb4_vi_0900_ai_ci NOT NULL,
+  city VARCHAR(50) NOT NULL,
+  email VARCHAR(100) UNIQUE,
+  phone VARCHAR(15),
+  referred_by INT,
+  joined_on DATE NOT NULL,
+  FOREIGN KEY (referred_by) REFERENCES shop2.customers (id)
+);
+INSERT INTO shop2.customers
+SELECT id,
+       name,
+       city,
+       email,
+       phone,
+       referred_by,
+       joined_on
+FROM shop.customers
+ORDER BY id;
+SELECT id, name
+FROM shop2.customers
+ORDER BY name
+LIMIT 4;
+```
+
+```text
+Query OK, 1 row affected
+
+Query OK, 0 rows affected
+
+Query OK, 12 rows affected
+Records: 12  Duplicates: 0  Warnings: 0
+
++----+---------------+
+| id | name          |
++----+---------------+
+|  7 | Bùi Anh Tuấn  |
+| 12 | Dương Hải Yến |
+|  6 | Đặng Gia Linh |
+|  8 | Hoàng Mai Anh |
++----+---------------+
+4 rows in set
+```
+</MySQL>
+
+Collation chọn theo việc của từng cột (bài 4):
+
+- `name` dùng `utf8mb4_vi_0900_ai_ci`, quy tắc tiếng Việt: `Dương` đứng trước `Đặng` vì `D` trước `Đ`. Với collation mặc định của database, `Đ` được coi như `D` và `Đặng` đứng trước `Dương`.
+- `email` giữ `utf8mb4_0900_ai_ci` của database. Collation này không phân biệt hoa thường, nên cột `UNIQUE` chặn được một email chỉ khác cách viết hoa. Đó đúng là điều cần cho email.
+- `referred_by` có khóa ngoại trỏ về chính bảng. Câu chép có `ORDER BY id` vì người giới thiệu luôn có mã nhỏ hơn người được giới thiệu. MySQL kiểm khóa ngoại ở từng hàng (row), nên người giới thiệu phải được chép vào trước.
+
+Tiếp theo là bảng `orders`, có khóa ngoại tới `shop2.customers`:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+```sql
+CREATE TABLE shop2.orders (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  customer_id INT NOT NULL,
+  ordered_on DATE NOT NULL,
+  status ENUM('chờ xác nhận', 'đang giao', 'đã giao', 'đã hủy') NOT NULL DEFAULT 'chờ xác nhận',
+  shipped_on DATE,
+  CHECK (shipped_on IS NULL OR shipped_on >= ordered_on),
+  INDEX idx_kh_ngay (customer_id, ordered_on),
+  FOREIGN KEY (customer_id) REFERENCES shop2.customers (id)
+);
+INSERT INTO shop2.orders (id, customer_id, ordered_on, status, shipped_on)
+SELECT id,
+       customer_id,
+       ordered_on,
+       status,
+       shipped_on
+FROM shop.orders;
+SELECT status,
+       COUNT(*) AS so_don
+FROM shop2.orders
+GROUP BY status
+ORDER BY status;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 20 rows affected
+Records: 20  Duplicates: 0  Warnings: 0
+
++--------------+--------+
+| status       | so_don |
++--------------+--------+
+| chờ xác nhận |      3 |
+| đang giao    |      3 |
+| đã giao      |     12 |
+| đã hủy       |      2 |
++--------------+--------+
+4 rows in set
+```
+</MySQL>
+
+So với bản trong `shop.mysql.sql`, bảng mới giữ khóa ngoại và có thêm ba thứ:
+
+- `status` là `ENUM` có giá trị mặc định;
+- một `CHECK` cấm ngày gửi trước ngày đặt;
+- index (chỉ mục) `(customer_id, ordered_on)` cho câu "các đơn của một khách theo thời gian" (bài 8). `INDEX tên (cột, …)` viết ngay trong `CREATE TABLE` cũng tạo index như `CREATE INDEX`. Index này bắt đầu bằng `customer_id`, nên MySQL dùng luôn nó cho khóa ngoại, không tạo thêm index riêng.
+
+`ENUM` hợp khi tập trạng thái ít đổi. Nếu cửa hàng hay thêm trạng thái mới, `VARCHAR` kèm `CHECK (status IN (…))` cũng chặn được giá trị lạ. Đổi danh sách khi đó chỉ là thay `CHECK`, không phải định nghĩa lại cột (bài 3).
+
+Cả 20 đơn sang đủ, mỗi trạng thái đúng số đã đo. Để ý thứ tự của `ORDER BY status`: chờ xác nhận, đang giao, đã giao, đã hủy. Đó là **thứ tự khai báo** trong `ENUM`, không phải thứ tự chữ cái (bài 3).
+
+Trước khi cho ứng dụng dùng, thử xem schema chặn đúng những gì cần chặn:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+```sql
+INSERT INTO shop2.customers (id, name, city, email, joined_on)
+VALUES (13, 'Hà Thu', 'Hà Nội', 'HA.NGUYEN@example.com', '2025-11-20');
+INSERT INTO shop2.orders (customer_id, ordered_on, status)
+VALUES (3, '2025-11-20', 'da giao');
+INSERT INTO shop2.orders (customer_id, ordered_on, status)
+VALUES (3, '2025-11-20', 'đã nhận');
+INSERT INTO shop2.orders (customer_id, ordered_on, status, shipped_on)
+VALUES (3, '2025-11-20', 'đang giao', '2025-11-18');
+INSERT INTO shop2.orders (customer_id, ordered_on)
+VALUES (99, '2025-11-20');
+SELECT id, status
+FROM shop2.orders
+WHERE id > 20;
+DROP DATABASE shop2;
+```
+
+```text
+ERROR 1062 (23000): Duplicate entry 'HA.NGUYEN@example.com' for key 'customers.email'
+
+Query OK, 1 row affected
+
+ERROR 1265 (01000): Data truncated for column 'status' at row 1
+
+ERROR 3819 (HY000): Check constraint 'orders_chk_1' is violated.
+
+ERROR 1452 (23000): Cannot add or update a child row: a foreign key constraint fails (`shop2`.`orders`, CONSTRAINT `orders_ibfk_1` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`))
+
++----+---------+
+| id | status  |
++----+---------+
+| 21 | đã giao |
++----+---------+
+1 row in set
+
+Query OK, 2 rows affected
+```
+</MySQL>
+
+Kết quả từng câu thử:
+
+- Email `HA.NGUYEN@example.com` bị coi là trùng với `ha.nguyen@example.com` của khách 1 (`ERROR 1062`).
+- Trạng thái lạ `đã nhận` bị từ chối (`ERROR 1265`).
+- Ngày gửi trước ngày đặt bị `CHECK` chặn (`ERROR 3819`).
+- Khách 99 không tồn tại bị khóa ngoại chặn (`ERROR 1452`).
+- `'da giao'`, viết không dấu, lại **được nhận** và lưu thành `đã giao`. `ENUM` so giá trị theo collation của cột, và `utf8mb4_0900_ai_ci` không phân biệt dấu (bài 4). Ở đây đó là điều tốt.
+
+Cùng quy tắc so sánh đó làm `WHERE city = 'ha noi'` tìm ra đủ 4 khách ở Hà Nội. Cột `name` thì khác: `utf8mb4_vi_0900_ai_ci` chỉ bỏ qua dấu thanh, còn ă, â, đ, ê, ô, ơ, ư vẫn là chữ riêng (bài 4). Vì vậy `WHERE name = 'nguyen thu ha'` không tìm ra Nguyễn Thu Hà (e khác ê), còn `'nguyễn thu ha'` thì tìm ra. Chọn collation là chọn cách so sánh, nên chọn theo từng cột như trên.
+
+Câu cuối xóa database thử nghiệm: `DROP DATABASE` xóa cả database cùng mọi bảng trong đó, và báo số bảng đã xóa (2).
+
+Bảng `products` và `order_items` chuyển theo cùng quy trình: đo, chọn kiểu, tạo bảng, chép bằng `INSERT … SELECT`, đếm lại. `order_items` tạo cuối cùng vì nó tham chiếu cả `orders` lẫn `products`.
+
+## Phần 2: Báo cáo trên MySQL
+
+Phần lớn các báo cáo viết cho SQLite chạy nguyên trên MySQL 8: `JOIN`, `GROUP BY`, CTE (common table expression), window function (hàm cửa sổ) đều giống nhau. Chỗ phải sửa là hàm: `STRFTIME('%Y-%m', ngày)` của SQLite thành `DATE_FORMAT(ngày, '%Y-%m')` (bài 10), nối chuỗi `||` thành `CONCAT` (bài 5). Báo cáo doanh thu theo tháng trong ô thực hành:
+
+<Playground>
+```sql
+SELECT STRFTIME('%Y-%m', o.ordered_on) AS thang,
+       COUNT(DISTINCT o.id) AS so_don,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM orders AS o
+JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao'
+GROUP BY thang
+ORDER BY thang;
+```
+</Playground>
+
+8 tháng, từ 2025-03 (608000) tới 2025-10 (925000). Tiền tính từ `unit_price`, giá lúc bán, không phải `products.price` hiện tại; số đơn đếm bằng `COUNT(DISTINCT o.id)` vì sau `JOIN` mỗi đơn lặp lại theo số món. Hai bẫy này là hai lỗi báo cáo hay gặp. Trên MySQL chỉ cần đổi dòng đầu thành `DATE_FORMAT(o.ordered_on, '%Y-%m') AS thang`, và nhờ `ONLY_FULL_GROUP_BY` (bài 5), MySQL sẽ báo lỗi nếu bạn lỡ chọn một cột không gom nhóm và không phụ thuộc vào cột trong `GROUP BY`.
+
+## Phần 3: Tìm và sửa truy vấn chậm
+
+Bảng `orders_big` (200000 đơn, dataset `shop-big` của bài 8) đóng vai dữ liệu sau vài năm bán hàng. Báo cáo "5 khách mua nhiều tiền nhất từ tháng 7/2025, chỉ tính đơn đã giao" chạy mỗi sáng. Xem kế hoạch thực thi (execution plan) trước:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · database shop có orders_big">
+```sql
+EXPLAIN
+SELECT customer_id,
+       COUNT(*) AS so_don,
+       SUM(total) AS tong_tien
+FROM orders_big
+WHERE status = 'đã giao'
+  AND ordered_on >= '2025-07-01'
+GROUP BY customer_id
+ORDER BY tong_tien DESC, customer_id
+LIMIT 5;
+```
+
+```text
++----+-------------+------------+------------+------+---------------+------+---------+------+--------+----------+----------------------------------------------+
+| id | select_type | table      | partitions | type | possible_keys | key  | key_len | ref  | rows   | filtered | Extra                                        |
++----+-------------+------------+------------+------+---------------+------+---------+------+--------+----------+----------------------------------------------+
+|  1 | SIMPLE      | orders_big | NULL       | ALL  | NULL          | NULL | NULL    | NULL | 199868 |     3.33 | Using where; Using temporary; Using filesort |
++----+-------------+------------+------------+------+---------------+------+---------+------+--------+----------+----------------------------------------------+
+1 row in set, 1 warning
+```
+</MySQL>
+
+`type = ALL`, `key = NULL`: đọc cả bảng, khoảng 200000 hàng (`rows` là ước lượng từ thống kê, nên lệch chút ít giữa các lần nạp, bài 8), để giữ lại khoảng 20000 đơn đã giao từ tháng 7. Hai điều kiện lọc là **bằng** trên `status` và **khoảng** trên `ordered_on`; theo quy tắc của bài cơ bản 31, cột so bằng đứng trước, cột so khoảng đứng sau. Thêm `customer_id` và `total` vào cuối để index **phủ** (covering) mọi cột câu truy vấn cần, khỏi phải quay về bảng:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · database shop có orders_big">
+```sql
+CREATE INDEX idx_ob_tt_ngay ON orders_big (status, ordered_on, customer_id, total);
+EXPLAIN
+SELECT customer_id,
+       COUNT(*) AS so_don,
+       SUM(total) AS tong_tien
+FROM orders_big
+WHERE status = 'đã giao'
+  AND ordered_on >= '2025-07-01'
+GROUP BY customer_id
+ORDER BY tong_tien DESC, customer_id
+LIMIT 5;
+SELECT customer_id,
+       COUNT(*) AS so_don,
+       SUM(total) AS tong_tien
+FROM orders_big
+WHERE status = 'đã giao'
+  AND ordered_on >= '2025-07-01'
+GROUP BY customer_id
+ORDER BY tong_tien DESC, customer_id
+LIMIT 5;
+```
+
+```text
+Query OK, 0 rows affected
+Records: 0  Duplicates: 0  Warnings: 0
+
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+-------+----------+-----------------------------------------------------------+
+| id | select_type | table      | partitions | type  | possible_keys  | key            | key_len | ref  | rows  | filtered | Extra                                                     |
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+-------+----------+-----------------------------------------------------------+
+|  1 | SIMPLE      | orders_big | NULL       | range | idx_ob_tt_ngay | idx_ob_tt_ngay | 85      | NULL | 40270 |   100.00 | Using where; Using index; Using temporary; Using filesort |
++----+-------------+------------+------------+-------+----------------+----------------+---------+------+-------+----------+-----------------------------------------------------------+
+1 row in set, 1 warning
+
++-------------+--------+-----------+
+| customer_id | so_don | tong_tien |
++-------------+--------+-----------+
+|        1140 |      2 |   1898000 |
+|        2490 |      2 |   1898000 |
+|       12390 |      2 |   1898000 |
+|        2729 |      2 |   1896000 |
+|        4079 |      2 |   1896000 |
++-------------+--------+-----------+
+5 rows in set
+```
+</MySQL>
+
+Giờ `type = range` trên `idx_ob_tt_ngay`, ước tính 40270 hàng thay vì 199868, và `Using index`: chỉ đọc index. `Using temporary; Using filesort` vẫn còn, vì gom nhóm theo khách và sắp theo tổng tiền phải làm sau khi lọc; không index nào sắp sẵn được một tổng tính ra. Đo bằng `EXPLAIN ANALYZE` (bài 8) trên máy viết bài, thời gian giảm từ khoảng 27 ms xuống khoảng 8 ms. Con số trên máy bạn sẽ khác, nhưng tỷ lệ tương tự, và chênh lệch lớn dần khi bảng lớn lên.
+
+Kết quả có ba khách cùng 1898000 và nhiều khách cùng 1896000. Vì vậy `ORDER BY` có thêm `customer_id`: thiếu nó, "5 khách đứng đầu" không xác định, và cùng câu đó có thể trả về khách khác nhau giữa hai lần chạy hay giữa trước và sau khi tạo index. Khi thử trên MySQL không có `customer_id` trong `ORDER BY`, hai khách ở vị trí 4, 5 là 16679 và 13979 trước khi tạo index, rồi 16679 và 4079 sau khi tạo index: cùng một câu, kết quả đổi theo index. Báo cáo có `LIMIT` luôn cần một cột phá hòa.
+
+Trong ô thực hành, SQLite cho kết quả (result set) tương tự với `EXPLAIN QUERY PLAN` (bài 8):
+
+<Playground dataset="shop+shop-big">
+```sql
+CREATE INDEX idx_ob_tt_ngay ON orders_big (status, ordered_on, customer_id, total);
+EXPLAIN QUERY PLAN
+SELECT customer_id,
+       COUNT(*) AS so_don,
+       SUM(total) AS tong_tien
+FROM orders_big
+WHERE status = 'đã giao'
+  AND ordered_on >= '2025-07-01'
+GROUP BY customer_id
+ORDER BY tong_tien DESC, customer_id
+LIMIT 5;
+```
+</Playground>
+
+Dòng đầu là `SEARCH orders_big USING COVERING INDEX idx_ob_tt_ngay (status=? AND ordered_on>?)`, tương ứng `range` và `Using index` của MySQL; hai dòng `USE TEMP B-TREE` tương ứng `Using temporary` và `Using filesort`. Xóa dòng `CREATE INDEX` rồi chạy lại để thấy `SCAN orders_big`.
+
+Quy trình chung cho một câu chậm: đọc `EXPLAIN` tìm `type = ALL` trên bảng lớn; xác định cột lọc bằng, cột lọc khoảng, cột cần đọc; tạo index theo thứ tự đó; đọc lại `EXPLAIN` và đo bằng `EXPLAIN ANALYZE`; giữ index chỉ khi câu truy vấn đáng giá, vì mỗi index làm mọi câu ghi chậm thêm (bài 8).
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Chuyển dữ liệu mà không đo trước">
+Nạp thẳng dữ liệu từ hệ thống cũ vào bảng có `VARCHAR(n)`, `DATE`, `ENUM`, `UNIQUE` thì gặp lỗi ở hàng thứ vài nghìn, hoặc tệ hơn, ở chế độ không strict, dữ liệu bị cắt bớt kèm cảnh báo mà không ai đọc. Đo độ dài lớn nhất, liệt kê giá trị khác nhau của cột trạng thái, kiểm tra định dạng ngày và các giá trị trùng theo collation của MySQL **trước** khi nạp, rồi đếm lại số hàng sau khi nạp.
+</Callout>
+
+<Callout type="warn" title="Báo cáo có LIMIT mà thiếu cột phá hòa">
+`ORDER BY tong_tien DESC LIMIT 5` khi có nhiều hàng cùng tổng tiền cho kết quả không xác định: đổi index, đổi phiên bản, đổi số hàng là danh sách có thể đổi. Thêm một cột duy nhất (thường là mã) vào cuối `ORDER BY`.
+</Callout>
+
+## Tóm tắt
+
+- Trước khi chuyển: đo dữ liệu (độ dài lớn nhất, giá trị khác nhau, định dạng ngày, giá trị trùng theo collation), làm sạch, rồi mới chọn kiểu `VARCHAR(n)`, `DATE`, `ENUM` hay `VARCHAR` kèm `CHECK`.
+- Schema MySQL nên tự giữ quy tắc: `NOT NULL`, `CHECK`, `ENUM`, khóa ngoại, `UNIQUE`; ghi rõ `CHARACTER SET utf8mb4` và collation, chọn theo từng cột (`utf8mb4_vi_0900_ai_ci` cho tên cần sắp theo tiếng Việt). `utf8mb4_0900_ai_ci` không phân biệt hoa thường và dấu, cả khi so sánh, khi kiểm `UNIQUE` và khi nhận giá trị `ENUM`; `utf8mb4_vi_0900_ai_ci` chỉ bỏ qua dấu thanh, ă, â, đ, ê, ô, ơ, ư vẫn là chữ riêng.
+- Chép dữ liệu bằng `INSERT … SELECT` giữa hai database (`database.bảng`), theo thứ tự khóa ngoại, rồi đếm lại và thử các câu phải bị từ chối.
+- Báo cáo SQLite chạy gần nguyên trên MySQL 8; đổi hàm (`STRFTIME` → `DATE_FORMAT`, `||` → `CONCAT`); tiền lấy từ giá lúc bán, đếm đơn bằng `COUNT(DISTINCT …)`, `LIMIT` luôn kèm cột phá hòa.
+- Tối ưu: `EXPLAIN` tìm `type = ALL`, tạo index theo thứ tự cột so bằng, cột so khoảng, cột cần đọc (index phủ), đọc lại `EXPLAIN` (`range`, `Using index`) và đo bằng `EXPLAIN ANALYZE`.
+
+## Bài tập
+
+<Exercise hint="Ôn GROUP BY, HAVING và hàm chuỗi: chuẩn hóa email bằng LOWER và TRIM trước khi gom nhóm." starter={"CREATE TABLE khach_nhap (ma INTEGER, ten TEXT, email TEXT, ngay_tham_gia TEXT);\nINSERT INTO khach_nhap VALUES\n  (1, 'Hoàng Mai', 'mai.hoang@example.com', '03/01/2025'),\n  (2, 'Lương Bảo', 'bao.luong@example.com', '15/01/2025'),\n  (3, 'Hoàng Mai', 'Mai.Hoang@example.com ', '03/01/2025'),\n  (4, 'Tạ Minh', 'minh.ta@example.com', '28/02/2025'),\n  (5, 'Lương Bảo', 'BAO.LUONG@EXAMPLE.COM', '16/01/2025'),\n  (6, 'Kiều Anh', 'anh.kieu@example.com', '01/03/2025');\n\n-- Viết câu kiểm tra ở đây"}>
+Bảng `khach_nhap` trong ô làm bài là danh sách khách xuất từ một phần mềm cũ, sắp nạp vào bảng MySQL có cột email `UNIQUE` với collation `utf8mb4_0900_ai_ci`. `UNIQUE` sẽ chặn email chỉ khác hoa thường, nhưng **không** chặn email có khoảng trắng thừa ở cuối (collation NO PAD, bài 4): hàng đó lọt vào thành một khách trùng. Vì vậy tìm trùng trước khi nạp, so sánh sau khi bỏ khoảng trắng hai đầu và đổi về chữ thường. Lấy 3 cột: email đã chuẩn hóa, số hàng dùng email đó, mã nhỏ nhất trong số đó; chỉ các email có từ 2 hàng trở lên, sắp theo email.
+
+```sql
+CREATE TABLE khach_nhap (ma INTEGER, ten TEXT, email TEXT, ngay_tham_gia TEXT);
+INSERT INTO khach_nhap VALUES
+  (1, 'Hoàng Mai', 'mai.hoang@example.com', '03/01/2025'),
+  (2, 'Lương Bảo', 'bao.luong@example.com', '15/01/2025'),
+  (3, 'Hoàng Mai', 'Mai.Hoang@example.com ', '03/01/2025'),
+  (4, 'Tạ Minh', 'minh.ta@example.com', '28/02/2025'),
+  (5, 'Lương Bảo', 'BAO.LUONG@EXAMPLE.COM', '16/01/2025'),
+  (6, 'Kiều Anh', 'anh.kieu@example.com', '01/03/2025');
+
+SELECT LOWER(TRIM(email)) AS email_chuan,
+       COUNT(*) AS so_hang,
+       MIN(ma) AS ma_dau
+FROM khach_nhap
+GROUP BY LOWER(TRIM(email))
+HAVING COUNT(*) > 1
+ORDER BY email_chuan;
+```
+</Exercise>
+
+<Exercise hint="SUBSTR(chuỗi, vị_trí, độ_dài) cắt từng phần ngày, tháng, năm; ghép lại theo thứ tự năm-tháng-ngày bằng ||." starter={"CREATE TABLE khach_nhap (ma INTEGER, ten TEXT, email TEXT, ngay_tham_gia TEXT);\nINSERT INTO khach_nhap VALUES\n  (1, 'Hoàng Mai', 'mai.hoang@example.com', '03/01/2025'),\n  (2, 'Lương Bảo', 'bao.luong@example.com', '15/01/2025'),\n  (3, 'Hoàng Mai', 'Mai.Hoang@example.com ', '03/01/2025'),\n  (4, 'Tạ Minh', 'minh.ta@example.com', '28/02/2025'),\n  (5, 'Lương Bảo', 'BAO.LUONG@EXAMPLE.COM', '16/01/2025'),\n  (6, 'Kiều Anh', 'anh.kieu@example.com', '01/03/2025');\n\n-- Viết câu đổi định dạng ngày ở đây"}>
+Cột `ngay_tham_gia` của `khach_nhap` viết theo kiểu `ngày/tháng/năm` (`03/01/2025` là ngày 3 tháng 1). Cột `DATE` của MySQL cần dạng `năm-tháng-ngày`. Lấy 2 cột cho mọi khách: mã, ngày tham gia đã đổi sang dạng `2025-01-03`; sắp theo mã.
+
+```sql
+CREATE TABLE khach_nhap (ma INTEGER, ten TEXT, email TEXT, ngay_tham_gia TEXT);
+INSERT INTO khach_nhap VALUES
+  (1, 'Hoàng Mai', 'mai.hoang@example.com', '03/01/2025'),
+  (2, 'Lương Bảo', 'bao.luong@example.com', '15/01/2025'),
+  (3, 'Hoàng Mai', 'Mai.Hoang@example.com ', '03/01/2025'),
+  (4, 'Tạ Minh', 'minh.ta@example.com', '28/02/2025'),
+  (5, 'Lương Bảo', 'BAO.LUONG@EXAMPLE.COM', '16/01/2025'),
+  (6, 'Kiều Anh', 'anh.kieu@example.com', '01/03/2025');
+
+SELECT ma,
+       SUBSTR(ngay_tham_gia, 7, 4) || '-' || SUBSTR(ngay_tham_gia, 4, 2) || '-' || SUBSTR(ngay_tham_gia, 1, 2) AS ngay
+FROM khach_nhap
+ORDER BY ma;
+```
+</Exercise>
+
+<Exercise hint="NOT IN với danh sách 4 trạng thái hợp lệ; so khớp chính xác từng ký tự." starter={"CREATE TABLE don_nhap (ma INTEGER, trang_thai TEXT);\nINSERT INTO don_nhap VALUES\n  (1, 'đã giao'), (2, 'đang giao'), (3, 'đã nhận'), (4, 'đã giao'),\n  (5, 'hủy'), (6, 'chờ xác nhận'), (7, 'đã hủy'), (8, 'đang ship');\n\n-- Viết câu kiểm tra ở đây"}>
+Bảng `don_nhap` trong ô làm bài là trạng thái đơn xuất từ phần mềm cũ, sắp nạp vào cột `ENUM('chờ xác nhận', 'đang giao', 'đã giao', 'đã hủy')`. Liệt kê các đơn có trạng thái **không** nằm trong 4 giá trị đó (MySQL sẽ từ chối chúng với `ERROR 1265`), để sửa trước khi nạp: 2 cột mã, trạng thái; sắp theo mã.
+
+```sql
+CREATE TABLE don_nhap (ma INTEGER, trang_thai TEXT);
+INSERT INTO don_nhap VALUES
+  (1, 'đã giao'), (2, 'đang giao'), (3, 'đã nhận'), (4, 'đã giao'),
+  (5, 'hủy'), (6, 'chờ xác nhận'), (7, 'đã hủy'), (8, 'đang ship');
+
+SELECT ma, trang_thai
+FROM don_nhap
+WHERE trang_thai NOT IN ('chờ xác nhận', 'đang giao', 'đã giao', 'đã hủy')
+ORDER BY ma;
+```
+</Exercise>
+
+<Exercise hint="Giá trong báo cáo là giá nào: giá lúc khách mua, hay giá đang bán hôm nay?" starter={"SELECT STRFTIME('%Y-%m', o.ordered_on) AS thang,\n       SUM(oi.quantity * p.price) AS doanh_thu\nFROM orders AS o\nJOIN order_items AS oi\n  ON oi.order_id = o.id\nJOIN products AS p\n  ON p.id = oi.product_id\nWHERE o.status = 'đã giao'\nGROUP BY thang\nORDER BY thang;"}>
+Kế toán báo doanh thu tháng 2025-03 và 2025-05 trong báo cáo dưới đây không khớp sổ sách. Tìm lỗi và sửa, giữ nguyên 2 cột: tháng, doanh thu của các đơn đã giao; sắp theo tháng.
+
+```sql
+SELECT STRFTIME('%Y-%m', o.ordered_on) AS thang,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM orders AS o
+JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao'
+GROUP BY thang
+ORDER BY thang;
+```
+</Exercise>
+
+<Exercise hint="Ôn NOT EXISTS: khách không có đơn nào ở trạng thái đã giao.">
+Đội chăm sóc khách hàng muốn gọi cho những khách **chưa từng nhận** một đơn hàng nào (không có đơn ở trạng thái đã giao; có thể có đơn khác hoặc chưa đặt lần nào). Lấy 2 cột: tên khách, thành phố; sắp theo mã khách.
+
+```sql
+SELECT c.name, c.city
+FROM customers AS c
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM orders AS o
+  WHERE o.customer_id = c.id
+    AND o.status = 'đã giao'
+)
+ORDER BY c.id;
+```
+</Exercise>
+
+<Exercise hint="Gom doanh thu theo danh mục trong một CTE; tỷ trọng là doanh thu chia cho SUM(...) OVER () của cả bảng.">
+Với các đơn đã giao, tính doanh thu (theo giá lúc bán) của từng danh mục sản phẩm và tỷ trọng của nó trên tổng doanh thu, tính theo phần trăm, làm tròn 1 chữ số thập phân. Lấy 3 cột: danh mục, doanh thu, tỷ trọng; sắp theo doanh thu giảm dần.
+
+```sql
+WITH theo_dm AS (
+  SELECT p.category,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM order_items AS oi
+  JOIN orders AS o
+    ON o.id = oi.order_id
+  JOIN products AS p
+    ON p.id = oi.product_id
+  WHERE o.status = 'đã giao'
+  GROUP BY p.category
+)
+SELECT category,
+       doanh_thu,
+       ROUND(100.0 * doanh_thu / SUM(doanh_thu) OVER (), 1) AS ty_trong
+FROM theo_dm
+ORDER BY doanh_thu DESC;
+```
+</Exercise>
+
+<Exercise hint="ROW_NUMBER() OVER (PARTITION BY danh mục ORDER BY số lượng giảm dần, mã sản phẩm) trong một CTE, rồi lọc hàng số 1.">
+Với các đơn đã giao, tìm sản phẩm bán được nhiều **số lượng** nhất trong mỗi danh mục (nếu bằng nhau, lấy sản phẩm có mã nhỏ hơn). Lấy 3 cột: danh mục, tên sản phẩm, tổng số lượng đã bán; sắp theo danh mục.
+
+```sql
+WITH ban AS (
+  SELECT p.category,
+         p.name,
+         SUM(oi.quantity) AS so_luong,
+         ROW_NUMBER() OVER (
+           PARTITION BY p.category
+           ORDER BY SUM(oi.quantity) DESC, p.id
+         ) AS hang
+  FROM order_items AS oi
+  JOIN orders AS o
+    ON o.id = oi.order_id
+  JOIN products AS p
+    ON p.id = oi.product_id
+  WHERE o.status = 'đã giao'
+  GROUP BY p.id, p.category, p.name
+)
+SELECT category,
+       name,
+       so_luong
+FROM ban
+WHERE hang = 1
+ORDER BY category;
+```
+</Exercise>
+
+<Exercise hint="Gom theo tháng trong một CTE; lũy kế là SUM(...) OVER (ORDER BY tháng), chênh lệch dùng LAG.">
+Mở rộng báo cáo doanh thu theo tháng của Phần 2 (đơn đã giao, giá lúc bán): lấy 4 cột, tháng, doanh thu, doanh thu lũy kế từ tháng đầu tới tháng đó, chênh lệch so với tháng liền trước (NULL ở tháng đầu); sắp theo tháng.
+
+```sql
+WITH theo_thang AS (
+  SELECT STRFTIME('%Y-%m', o.ordered_on) AS thang,
+         SUM(oi.quantity * oi.unit_price) AS doanh_thu
+  FROM orders AS o
+  JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY thang
+)
+SELECT thang,
+       doanh_thu,
+       SUM(doanh_thu) OVER (ORDER BY thang) AS luy_ke,
+       doanh_thu - LAG(doanh_thu) OVER (ORDER BY thang) AS chenh_lech
+FROM theo_thang
+ORDER BY thang;
+```
+</Exercise>
+
+<Exercise dataset="shop+shop-big" hint="Lọc ngày theo khoảng nửa mở: từ ngày 1 tháng 10 tới trước ngày 1 tháng 11. Tỷ trọng: SUM(total) chia cho tổng của mọi nhóm, SUM(SUM(total)) OVER ()." >
+Trên `orders_big`, làm báo cáo cho các đơn **đặt trong tháng 10/2025**: với mỗi trạng thái, lấy 4 cột, trạng thái, số đơn, tổng tiền (`total`), tỷ trọng tiền của trạng thái đó trên tổng tiền của cả tháng (phần trăm, làm tròn 1 chữ số); sắp theo tổng tiền giảm dần. Bảng có đơn đặt ngày 2025-11-01; đơn đó không thuộc tháng 10.
+
+```sql
+SELECT status,
+       COUNT(*) AS so_don,
+       SUM(total) AS tong_tien,
+       ROUND(100.0 * SUM(total) / SUM(SUM(total)) OVER (), 1) AS ty_trong
+FROM orders_big
+WHERE ordered_on >= '2025-10-01'
+  AND ordered_on < '2025-11-01'
+GROUP BY status
+ORDER BY tong_tien DESC;
+```
+</Exercise>
+
+Bạn đã đi hết lộ trình MySQL: từ cài đặt, những khác biệt với SQLite và PostgreSQL, InnoDB, index, transaction và khóa, tới procedure, trigger, phân quyền, sao lưu và replication. Cách tốt nhất để giữ những gì đã học là dùng chúng cho một dữ liệu của chính bạn: dựng schema, nạp dữ liệu, viết vài báo cáo, và đọc `EXPLAIN` của câu chậm nhất.

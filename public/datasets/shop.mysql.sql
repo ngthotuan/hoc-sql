@@ -32,7 +32,7 @@ CREATE TABLE products (
 ) DEFAULT CHARSET = utf8mb4;
 
 CREATE TABLE orders (
-  id          INT PRIMARY KEY,
+  id          INT AUTO_INCREMENT PRIMARY KEY,       -- đơn mới do MySQL cấp mã (bài mysql/06)
   customer_id INT NOT NULL,
   ordered_on  DATE NOT NULL,
   status      VARCHAR(20) NOT NULL,                 -- chờ xác nhận | đang giao | đã giao | đã hủy

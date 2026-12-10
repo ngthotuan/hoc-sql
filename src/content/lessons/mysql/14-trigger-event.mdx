@@ -1,0 +1,708 @@
+---
+title: Trigger và Event Scheduler
+description: "Viết trigger trên MySQL để database tự chạy logic khi dữ liệu thay đổi (NEW, OLD, BEFORE, AFTER), biết các giới hạn của trigger MySQL, và chạy tác vụ định kỳ bằng CREATE EVENT."
+order: 14
+---
+
+Procedure ở bài 13 chỉ chạy khi có người gọi `CALL`. Cửa hàng còn có những việc phải xảy ra **mỗi khi** dữ liệu thay đổi, dù ai thay đổi và bằng cách nào: ghi lại lịch sử mỗi lần đổi giá, chặn một lần giảm giá vô lý. Và có những việc phải chạy **theo lịch**: mỗi đêm hủy các đơn chờ xác nhận quá lâu.
+
+Việc thứ nhất là của **trigger** (bộ kích hoạt): một đoạn SQL gắn vào bảng (table), tự chạy khi có `INSERT`, `UPDATE` hay `DELETE`. Việc thứ hai là của **Event Scheduler** (bộ lập lịch sự kiện) của MySQL. SQLite có trigger (cú pháp hơi khác), nên phần trigger chạy được trong ô thực hành; Event Scheduler chỉ có trên MySQL.
+
+## Trigger ghi lịch sử giá
+
+Mỗi lần giá một sản phẩm đổi, cửa hàng muốn lưu giá cũ và giá mới. Một trigger trên MySQL:
+
+<MySQL>
+```sql
+CREATE TABLE lich_su_gia (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  product_id INT NOT NULL,
+  gia_cu INT NOT NULL,
+  gia_moi INT NOT NULL
+);
+DELIMITER //
+CREATE TRIGGER ghi_lich_su_gia
+AFTER UPDATE ON products
+FOR EACH ROW
+BEGIN
+  IF NEW.price <> OLD.price THEN
+    INSERT INTO lich_su_gia (product_id, gia_cu, gia_moi) VALUES (OLD.id, OLD.price, NEW.price);
+  END IF;
+END //
+DELIMITER ;
+UPDATE products
+SET price = price * 110 DIV 100
+WHERE category = 'Trà';
+UPDATE products
+SET stock = stock - 1
+WHERE id = 6;
+SELECT product_id,
+       gia_cu,
+       gia_moi
+FROM lich_su_gia
+ORDER BY product_id;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 3 rows affected
+Rows matched: 3  Changed: 3  Warnings: 0
+
+Query OK, 1 row affected
+Rows matched: 1  Changed: 1  Warnings: 0
+
++------------+--------+---------+
+| product_id | gia_cu | gia_moi |
++------------+--------+---------+
+|          6 | 140000 |  154000 |
+|          7 | 390000 |  429000 |
+|         12 | 260000 |  286000 |
++------------+--------+---------+
+3 rows in set
+```
+</MySQL>
+
+Từng phần của `CREATE TRIGGER`:
+
+- `AFTER UPDATE ON products`: chạy **sau khi** mỗi hàng (row) của `products` được một câu `UPDATE` sửa xong (`BEFORE`: trước khi ghi hàng đó). Ngoài `UPDATE` còn `INSERT`, `DELETE`.
+- `FOR EACH ROW`: thân trigger chạy một lần cho **mỗi hàng** bị sửa. MySQL chỉ có trigger theo hàng.
+- `OLD.cột` là giá trị trước khi sửa, `NEW.cột` là giá trị sau khi sửa (`INSERT` chỉ có `NEW`, `DELETE` chỉ có `OLD`).
+- Thân trigger có nhiều câu nên cần `DELIMITER` và `BEGIN … END` như procedure ở bài 13.
+
+Câu tăng giá 10% cho danh mục Trà sửa 3 hàng, nên trigger chạy 3 lần và ghi 3 hàng lịch sử: trà ô long 140000 lên 154000, trà sen 390000 lên 429000, trà shan tuyết 260000 lên 286000. Câu trừ kho trà ô long cũng là một `UPDATE` và trigger cũng chạy, nhưng giá không đổi nên điều kiện (condition) `NEW.price <> OLD.price` sai và không có gì được ghi. (So sánh `<>` đủ dùng vì `price` là `NOT NULL`; với cột (column) cho phép NULL, `<>` bỏ sót lần đổi từ hoặc sang NULL vì phép so sánh cho NULL, và MySQL viết `NOT (NEW.cột <=> OLD.cột)`.) Người sửa giá không cần nhớ ghi lịch sử: database tự làm, dù câu `UPDATE` đến từ trang quản trị, một công cụ có giao diện, hay một tác vụ tự động.
+
+SQLite viết cùng ý gọn hơn một chút: `AFTER UPDATE OF price` chỉ chạy khi câu `UPDATE` có ghi vào cột `price`, và điều kiện đặt ở `WHEN`:
+
+<Playground>
+```sql
+CREATE TABLE lich_su_gia (
+  id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL,
+  gia_cu INTEGER NOT NULL,
+  gia_moi INTEGER NOT NULL
+);
+CREATE TRIGGER ghi_lich_su_gia
+AFTER UPDATE OF price ON products
+FOR EACH ROW
+WHEN NEW.price <> OLD.price
+BEGIN
+  INSERT INTO lich_su_gia (product_id, gia_cu, gia_moi) VALUES (OLD.id, OLD.price, NEW.price);
+END;
+UPDATE products
+SET price = price * 110 / 100
+WHERE category = 'Trà';
+UPDATE products
+SET stock = stock - 1
+WHERE id = 6;
+SELECT product_id,
+       gia_cu,
+       gia_moi
+FROM lich_su_gia
+ORDER BY product_id;
+```
+</Playground>
+
+Cùng 3 hàng lịch sử như MySQL. Câu trừ kho không ghi vào `price` nên trigger của SQLite không chạy lần nào cho câu đó. SQLite không cần `DELIMITER`: thân trigger nằm trọn giữa `BEGIN` và `END;`.
+
+## BEFORE trigger: kiểm tra và sửa dữ liệu trước khi ghi
+
+Trigger `BEFORE` chạy **trước** khi hàng được ghi, nên có thể chặn hoặc sửa nó. Chặn giảm giá quá một nửa bằng `SIGNAL` (bài 13):
+
+<MySQL>
+```sql
+DELIMITER //
+CREATE TRIGGER chan_giam_gia_sau
+BEFORE UPDATE ON products
+FOR EACH ROW
+BEGIN
+  IF NEW.price < OLD.price * 0.5 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Không được giảm giá quá 50%';
+  END IF;
+END //
+DELIMITER ;
+UPDATE products
+SET price = 50000
+WHERE id = 7;
+SELECT id, price
+FROM products
+WHERE id = 7;
+```
+
+```text
+Query OK, 0 rows affected
+
+ERROR 1644 (45000): Không được giảm giá quá 50%
+
++----+--------+
+| id | price  |
++----+--------+
+|  7 | 429000 |
++----+--------+
+1 row in set
+```
+</MySQL>
+
+Câu đặt giá trà sen xuống 50000 (dưới một nửa 429000) bị từ chối với thông báo của trigger, và giá vẫn là 429000. Một `CHECK` (bài cơ bản 27) không làm được việc này, vì `CHECK` chỉ thấy giá trị mới, không thấy giá trị cũ.
+
+`BEFORE` trigger còn **sửa** được hàng sắp ghi bằng `SET NEW.cột = …`. Ví dụ ứng dụng gửi món mới với đơn giá 0 thì lấy giá hiện tại của sản phẩm:
+
+<MySQL>
+```sql
+DELIMITER //
+CREATE TRIGGER gan_gia_ban
+BEFORE INSERT ON order_items
+FOR EACH ROW
+BEGIN
+  IF NEW.unit_price = 0 THEN
+    SET NEW.unit_price = (SELECT price FROM products WHERE id = NEW.product_id);
+  END IF;
+END //
+DELIMITER ;
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (20, 6, 1, 0);
+SELECT order_id,
+       product_id,
+       quantity,
+       unit_price
+FROM order_items
+WHERE order_id = 20
+ORDER BY product_id;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
++----------+------------+----------+------------+
+| order_id | product_id | quantity | unit_price |
++----------+------------+----------+------------+
+|       20 |          6 |        1 |     154000 |
+|       20 |          8 |        3 |      75000 |
+|       20 |          9 |        2 |      55000 |
++----------+------------+----------+------------+
+3 rows in set
+```
+</MySQL>
+
+Món trà ô long thêm vào đơn 20 với đơn giá 0 được lưu với 154000, giá hiện tại sau lần tăng ở phần trước. Ràng buộc (constraint) `CHECK (unit_price > 0)` cũng không báo lỗi, vì MySQL kiểm `CHECK` **sau** khi `BEFORE` trigger đã sửa giá trị.
+
+SQLite chặn được bằng `RAISE(ABORT, '…')`, nhưng `BEFORE` trigger của SQLite **không** sửa được `NEW`:
+
+<Playground expect="error">
+```sql
+CREATE TRIGGER chan_giam_gia_sau
+BEFORE UPDATE OF price ON products
+FOR EACH ROW
+WHEN NEW.price < OLD.price * 0.5
+BEGIN
+  SELECT RAISE(ABORT, 'Không được giảm giá quá 50%');
+END;
+UPDATE products
+SET price = 50000
+WHERE id = 7;
+```
+</Playground>
+
+Ô thực hành báo lỗi `Không được giảm giá quá 50%`: trà sen đang 390000, giảm xuống 50000 là quá một nửa. `RAISE` là một biểu thức (expression) chỉ dùng được trong trigger; cách viết quen thuộc là đặt nó trong một câu `SELECT`. `ABORT` hủy câu lệnh (statement) hiện tại, giữ nguyên những gì đã làm trước đó trong transaction (giao dịch).
+
+## Giới hạn của trigger trên MySQL
+
+Trigger của MySQL có hai giới hạn mà SQLite và PostgreSQL không có. Thử một trigger tự gắn chữ "(hết)" vào tên sản phẩm khi tồn kho về 0, bằng cách sửa **chính bảng** `products`:
+
+<MySQL>
+```sql
+DELIMITER //
+CREATE TRIGGER tu_dong_het_hang
+AFTER UPDATE ON products
+FOR EACH ROW
+BEGIN
+  IF NEW.stock = 0 THEN
+    UPDATE products
+    SET name = CONCAT(NEW.name, ' (hết)')
+    WHERE id = NEW.id;
+  END IF;
+END //
+DELIMITER ;
+UPDATE products
+SET stock = 0
+WHERE id = 7;
+DROP TRIGGER tu_dong_het_hang;
+```
+
+```text
+Query OK, 0 rows affected
+
+ERROR 1442 (HY000): Can't update table 'products' in stored function/trigger because it is already used by statement which invoked this stored function/trigger.
+
+Query OK, 0 rows affected
+```
+</MySQL>
+
+Trigger trên một bảng **không được sửa chính bảng đó**: câu `UPDATE` gốc bị hủy với lỗi 1442. Việc này phải làm bằng `BEFORE` trigger với `SET NEW.name = …`, hoặc để ứng dụng làm.
+
+Trigger hỏng như vậy phải gỡ ngay, nếu không, mọi câu `UPDATE` lên một sản phẩm có tồn kho 0 sau khi sửa (kể cả câu chỉ đổi giá của sản phẩm đang hết hàng) đều lỗi: `DROP TRIGGER tên;` xóa trigger (`DROP TRIGGER IF EXISTS tên;` không báo lỗi khi trigger không có). MySQL không sửa trigger tại chỗ; muốn đổi thân trigger thì xóa rồi tạo lại.
+
+SQLite thì cho trigger sửa chính bảng của nó:
+
+<Playground>
+```sql
+CREATE TRIGGER tu_dong_het_hang
+AFTER UPDATE OF stock ON products
+FOR EACH ROW
+WHEN NEW.stock = 0
+BEGIN
+  UPDATE products
+  SET name = name || ' (hết)'
+  WHERE id = NEW.id;
+END;
+UPDATE products
+SET stock = 0
+WHERE id = 7;
+SELECT id,
+       name,
+       stock
+FROM products
+WHERE id = 7;
+```
+</Playground>
+
+Ô thực hành cho tên `Trà sen Tây Hồ 100g (hết)`, tồn kho 0: SQLite cho trigger sửa chính bảng của nó.
+
+Giới hạn thứ hai dễ gây lỗi âm thầm hơn: **hành động của khóa ngoại** (foreign key, ví dụ `ON DELETE CASCADE`) **không kích hoạt trigger** trên MySQL. Thử với một giỏ hàng có bảng món con xóa theo giỏ, và một trigger ghi nhật ký mỗi món bị xóa:
+
+<MySQL>
+```sql
+CREATE TABLE gio (
+  id INT PRIMARY KEY,
+  customer_id INT NOT NULL
+);
+CREATE TABLE gio_mon (
+  gio_id INT NOT NULL,
+  product_id INT NOT NULL,
+  so_luong INT NOT NULL,
+  PRIMARY KEY (gio_id, product_id),
+  FOREIGN KEY (gio_id) REFERENCES gio (id) ON DELETE CASCADE
+);
+CREATE TABLE nhat_ky_xoa (gio_id INT, product_id INT);
+CREATE TRIGGER ghi_xoa_mon
+AFTER DELETE ON gio_mon
+FOR EACH ROW
+INSERT INTO nhat_ky_xoa (gio_id, product_id) VALUES (OLD.gio_id, OLD.product_id);
+INSERT INTO gio (id, customer_id) VALUES (1, 8), (2, 12);
+INSERT INTO gio_mon (gio_id, product_id, so_luong) VALUES (1, 3, 1), (1, 9, 4), (2, 6, 2);
+DELETE FROM gio_mon
+WHERE gio_id = 2;
+DELETE FROM gio
+WHERE id = 1;
+SELECT COUNT(*) AS mon_con_lai
+FROM gio_mon;
+SELECT gio_id, product_id
+FROM nhat_ky_xoa;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 2 rows affected
+Records: 2  Duplicates: 0  Warnings: 0
+
+Query OK, 3 rows affected
+Records: 3  Duplicates: 0  Warnings: 0
+
+Query OK, 1 row affected
+
+Query OK, 1 row affected
+
++-------------+
+| mon_con_lai |
++-------------+
+|           0 |
++-------------+
+1 row in set
+
++--------+------------+
+| gio_id | product_id |
++--------+------------+
+|      2 |          6 |
++--------+------------+
+1 row in set
+```
+</MySQL>
+
+(Trigger chỉ có một câu thì không cần `BEGIN … END`, cũng không cần `DELIMITER`.) Cả 3 món đều đã bị xóa, nhưng nhật ký chỉ có một hàng: món của giỏ 2, bị xóa trực tiếp bằng `DELETE FROM gio_mon`. Hai món của giỏ 1 bị xóa theo `ON DELETE CASCADE` khi xóa giỏ, và trigger **không chạy** cho chúng. Nếu một bảng có cả khóa ngoại `CASCADE` và trigger quan trọng (ghi nhật ký, cập nhật bảng tổng), hãy biết rằng trên MySQL hai thứ này không phối hợp với nhau.
+
+Cùng kịch bản trong SQLite:
+
+<Playground>
+```sql
+CREATE TABLE gio (
+  id INTEGER PRIMARY KEY,
+  customer_id INTEGER NOT NULL
+);
+CREATE TABLE gio_mon (
+  gio_id INTEGER NOT NULL REFERENCES gio (id) ON DELETE CASCADE,
+  product_id INTEGER NOT NULL,
+  so_luong INTEGER NOT NULL,
+  PRIMARY KEY (gio_id, product_id)
+);
+CREATE TABLE nhat_ky_xoa (gio_id INTEGER, product_id INTEGER);
+CREATE TRIGGER ghi_xoa_mon
+AFTER DELETE ON gio_mon
+FOR EACH ROW
+BEGIN
+  INSERT INTO nhat_ky_xoa (gio_id, product_id) VALUES (OLD.gio_id, OLD.product_id);
+END;
+INSERT INTO gio (id, customer_id) VALUES (1, 8), (2, 12);
+INSERT INTO gio_mon (gio_id, product_id, so_luong) VALUES (1, 3, 1), (1, 9, 4), (2, 6, 2);
+DELETE FROM gio_mon
+WHERE gio_id = 2;
+DELETE FROM gio
+WHERE id = 1;
+SELECT gio_id, product_id
+FROM nhat_ky_xoa;
+```
+</Playground>
+
+Nhật ký có đủ 3 hàng: (2, 6) xóa trực tiếp, rồi (1, 3) và (1, 9) xóa theo `CASCADE`. Ô thực hành bật kiểm tra khóa ngoại; SQLite mặc định tắt nó, khi đó xóa giỏ 1 không xóa theo món nào.
+
+Ngoài hai giới hạn trên, trigger của MySQL có những quy tắc chung như mọi database. Trigger chạy trong transaction của câu gốc, nên không được dùng `COMMIT`/`ROLLBACK` bên trong, và lỗi trong trigger hủy cả câu gốc. Cũng như SQLite, MySQL không có trigger chạy một lần cho cả câu lệnh. Một bảng có thể có nhiều trigger cùng loại (lúc tạo `tu_dong_het_hang` ở trên, `products` có hai trigger `AFTER UPDATE` cùng lúc, cùng với `ghi_lich_su_gia`); chúng chạy theo thứ tự tạo, muốn đổi thì ghi `FOLLOWS tên_khác` hoặc `PRECEDES tên_khác` khi tạo.
+
+## Event Scheduler: tác vụ theo lịch
+
+**Event** là một câu (hoặc một khối `BEGIN … END`) mà MySQL tự chạy theo lịch, do một luồng nền gọi là Event Scheduler đảm nhận. Từ MySQL 8.0 nó được bật sẵn (`SELECT @@event_scheduler;` cho `ON`). Ví dụ: hủy các đơn chờ xác nhận đặt trước ngày 2025-11-15, chạy **một lần** sau 1 giây:
+
+<MySQL>
+```sql
+CREATE EVENT huy_don_qua_han
+ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL 1 SECOND
+DO UPDATE orders
+   SET status = 'đã hủy'
+   WHERE status = 'chờ xác nhận'
+     AND ordered_on < '2025-11-15';
+SELECT EVENT_NAME,
+       EVENT_TYPE,
+       STATUS
+FROM information_schema.EVENTS
+WHERE EVENT_SCHEMA = 'shop';
+DO SLEEP(2);
+SELECT id, status
+FROM orders
+WHERE id IN (17, 18, 20)
+ORDER BY id;
+```
+
+```text
+Query OK, 0 rows affected
+
++-----------------+------------+---------+
+| EVENT_NAME      | EVENT_TYPE | STATUS  |
++-----------------+------------+---------+
+| huy_don_qua_han | ONE TIME   | ENABLED |
++-----------------+------------+---------+
+1 row in set
+
+Query OK, 0 rows affected
+
++----+--------------+
+| id | status       |
++----+--------------+
+| 17 | đã hủy       |
+| 18 | đã hủy       |
+| 20 | chờ xác nhận |
++----+--------------+
+3 rows in set
+```
+</MySQL>
+
+Từng phần của `CREATE EVENT`:
+
+- `ON SCHEDULE AT thời_điểm`: chạy một lần vào thời điểm đó; `ON SCHEDULE EVERY n đơn_vị STARTS …`: chạy lặp lại.
+- `CURRENT_TIMESTAMP` là ngày giờ hiện tại (`CURRENT_DATE` là ngày hiện tại); `CURRENT_TIMESTAMP + INTERVAL 1 SECOND` là "1 giây sau bây giờ": MySQL cộng trừ thời gian bằng `INTERVAL n đơn_vị` (`SECOND`, `MINUTE`, `HOUR`, `DAY`…).
+- `DO câu_lệnh`: việc event làm, ở đây là câu `UPDATE`.
+
+Câu `DO SLEEP(2)` phía sau là chuyện khác: `DO` đứng đầu câu là một câu lệnh riêng của MySQL, chạy một biểu thức rồi bỏ giá trị của nó, ở đây chỉ để chờ.
+
+Ngay sau khi tạo, event có trong `information_schema.EVENTS`, loại `ONE TIME`, trạng thái `ENABLED`. Câu `DO SLEEP(2)` chờ 2 giây; khi đó event đã chạy: đơn 17 (đặt 2025-11-08) và 18 (2025-11-12) thành `đã hủy`, đơn 20 (2025-11-16) giữ nguyên. Event chạy một lần mặc định tự xóa sau khi chạy (`ON COMPLETION NOT PRESERVE`), nên sau đó `information_schema.EVENTS` không còn nó.
+
+Tác vụ định kỳ dùng `EVERY`, ví dụ mỗi ngày lúc 2 giờ sáng:
+
+<MySQL>
+```sql
+CREATE EVENT huy_don_hang_ngay
+ON SCHEDULE EVERY 1 DAY STARTS '2025-11-21 02:00:00'
+DO UPDATE orders
+   SET status = 'đã hủy'
+   WHERE status = 'chờ xác nhận'
+     AND ordered_on < CURRENT_DATE - INTERVAL 7 DAY;
+```
+
+```text
+Query OK, 0 rows affected
+```
+</MySQL>
+
+`CURRENT_DATE - INTERVAL 7 DAY` là ngày cách hôm nay 7 ngày, nên mỗi đêm event hủy những đơn chờ quá một tuần. Thời điểm trong lịch tính theo múi giờ của **phiên lúc tạo event** (`time_zone`, bài 3); MySQL lưu nó cùng event, xem ở cột `TIME_ZONE` của `information_schema.EVENTS`. Mặc định cột này ghi `SYSTEM`, tức múi giờ của server: container Docker của bài 2 dùng UTC, nên 2 giờ sáng UTC là 9 giờ sáng giờ Việt Nam. `STARTS` ở quá khứ vẫn được nhận; event chạy ở lần tới theo lịch. Xem danh sách bằng `SHOW EVENTS;`, tạm dừng bằng `ALTER EVENT huy_don_hang_ngay DISABLE;`, xóa bằng `DROP EVENT huy_don_hang_ngay;`.
+
+Phần việc của event là SQL thường, chạy được trong ô thực hành (với ngày cố định thay cho `CURRENT_DATE`, để kết quả (result set) không đổi theo ngày):
+
+<Playground>
+```sql
+UPDATE orders
+SET status = 'đã hủy'
+WHERE status = 'chờ xác nhận'
+  AND ordered_on < '2025-11-15';
+SELECT id,
+       ordered_on,
+       status
+FROM orders
+WHERE id IN (17, 18, 20)
+ORDER BY id;
+```
+</Playground>
+
+Cùng kết quả: đơn 17 và 18 thành `đã hủy`, đơn 20 (đặt ngày 16) vẫn `chờ xác nhận`. Event chỉ thêm phần "khi nào chạy".
+
+Nếu bạn chạy theo các ví dụ trên MySQL của mình, event này thật sự sẽ hủy đơn mỗi ngày, và các trigger vẫn ghi lịch sử, chặn giảm giá, gán giá trên `shop`. Dọn chúng đi để các bài sau không bị ảnh hưởng:
+
+<MySQL>
+```sql
+DROP EVENT huy_don_hang_ngay;
+DROP TRIGGER ghi_lich_su_gia;
+DROP TRIGGER chan_giam_gia_sau;
+DROP TRIGGER gan_gia_ban;
+DROP TABLE nhat_ky_xoa, gio_mon, gio, lich_su_gia;
+SHOW TRIGGERS;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Empty set
+```
+</MySQL>
+
+`SHOW TRIGGERS` không còn trigger nào (trigger `ghi_xoa_mon` mất theo bảng `gio_mon`). Dữ liệu đã đổi (giá trà, tồn kho trà ô long, đơn 17 và 18 bị hủy, món thêm vào đơn 20) thì nạp lại `shop.mysql.sql` như bài 2 để trở về như cũ.
+
+## Bên trong database: trigger chạy ở đâu
+
+Trigger chạy **bên trong** câu lệnh gây ra nó, trong cùng transaction: với `UPDATE` sửa 3 hàng, thứ tự là `BEFORE` trigger của hàng 1, ghi hàng 1, `AFTER` trigger của hàng 1, rồi tới hàng 2… Lỗi ở bất kỳ bước nào làm cả câu lệnh bị hủy (InnoDB hủy cả những hàng đã ghi trước đó của câu). Vì vậy trigger chậm làm **mọi** câu ghi trên bảng chậm theo, và một trigger hỏng chặn mọi câu ghi.
+
+Trigger và event được lưu trong từ điển dữ liệu (data dictionary) của database, gắn với database (`SHOW TRIGGERS`, `information_schema.TRIGGERS`, `information_schema.EVENTS`). Event chạy bằng quyền của người tạo nó (definer), trong một kết nối riêng do Event Scheduler mở, không có người dùng nào ngồi xem kết quả: lỗi của event chỉ nằm trong nhật ký lỗi (error log) của server. Hãy ghi kết quả của event quan trọng vào một bảng để kiểm tra.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Trigger sửa chính bảng của nó">
+Trên MySQL, `AFTER UPDATE ON products` mà bên trong `UPDATE products …` báo `ERROR 1442` và hủy câu gốc. Muốn đổi giá trị của chính hàng đang ghi, dùng `BEFORE` trigger với `SET NEW.cột = …`.
+</Callout>
+
+<Callout type="warn" title="Trông chờ trigger chạy khi xóa theo khóa ngoại">
+Hàng bị xóa hay sửa do `ON DELETE CASCADE`, `ON DELETE SET NULL` (và các hành động `ON UPDATE` tương tự) của khóa ngoại không kích hoạt trigger trên MySQL. Nhật ký hay bảng tổng dựa vào trigger sẽ thiếu mà không báo gì. Xóa con trước bằng câu `DELETE` thật, hoặc ghi nhật ký ở bảng cha.
+</Callout>
+
+<Callout type="warn" title="Logic quan trọng giấu trong trigger">
+Người đọc câu `UPDATE products …` không thấy rằng nó còn ghi vào `lich_su_gia`, chặn giảm giá, hay cập nhật bảng khác. Trigger hợp với việc nhỏ, ổn định, phải xảy ra mọi lúc (lịch sử, kiểm tra chéo cột). Liệt kê trigger đang có bằng `SHOW TRIGGERS;` (gỡ bằng `DROP TRIGGER tên;`) trước khi gỡ lỗi một câu ghi "tự nhiên chậm" hay "tự nhiên lỗi".
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Trigger theo hàng / theo câu | chỉ theo hàng | cả hai | chỉ theo hàng |
+| Chỉ chạy khi câu `UPDATE` ghi vào cột cụ thể | `UPDATE OF cột` | `UPDATE OF cột` | không có (trigger chạy với mọi `UPDATE`) |
+| Chỉ làm khi giá trị thật sự đổi | `WHEN NEW.cột <> OLD.cột` | `WHEN (NEW.cột <> OLD.cột)` | `IF NEW.cột <> OLD.cột` trong thân |
+| `BEFORE` sửa giá trị mới | không | `NEW.cột := …` trong function trigger | `SET NEW.cột = …` |
+| Sửa chính bảng của trigger | được | được | `ERROR 1442` |
+| Trigger chạy khi khóa ngoại `CASCADE` | có | có | không |
+| Tác vụ theo lịch | không có | không có sẵn (dùng extension `pg_cron` hoặc công cụ ngoài) | `CREATE EVENT` |
+
+## Tóm tắt
+
+- Trigger là SQL tự chạy khi có `INSERT`/`UPDATE`/`DELETE` trên một bảng: `CREATE TRIGGER tên BEFORE|AFTER sự_kiện ON bảng FOR EACH ROW …`. MySQL chỉ có trigger theo hàng; `OLD.cột` là giá trị cũ, `NEW.cột` là giá trị mới.
+- `AFTER` trigger hợp với ghi nhật ký, lịch sử; `BEFORE` trigger chặn bằng `SIGNAL` (thấy được cả giá trị cũ, điều `CHECK` không làm được) hoặc sửa hàng sắp ghi bằng `SET NEW.cột = …`. SQLite dùng `RAISE(ABORT, …)` và không sửa được `NEW`.
+- Hai giới hạn riêng của MySQL: trigger không được sửa chính bảng của nó (`ERROR 1442`); hành động `CASCADE` của khóa ngoại không kích hoạt trigger. Như mọi database, trigger không có `COMMIT`/`ROLLBACK` bên trong, và lỗi trong trigger hủy cả câu gốc.
+- `DROP TRIGGER tên` xóa trigger; MySQL không sửa trigger tại chỗ, muốn đổi thì xóa rồi tạo lại.
+- Event Scheduler (bật sẵn từ 8.0) chạy event theo lịch: `CREATE EVENT … ON SCHEDULE AT …` (một lần, mặc định tự xóa sau khi chạy) hoặc `EVERY n DAY STARTS …` (định kỳ); quản lý bằng `SHOW EVENTS`, `ALTER EVENT … DISABLE`, `DROP EVENT`.
+- Trigger chạy trong transaction của câu gốc nên làm mọi câu ghi chậm theo; event chạy ngầm, lỗi chỉ nằm trong nhật ký lỗi. Trigger hợp với việc nhỏ, ổn định, phải xảy ra mọi lúc; event quan trọng nên ghi kết quả vào một bảng để kiểm tra.
+
+## Bài tập
+
+<Exercise hint="Trigger nào chạy mỗi khi một món được thêm? Số lượng và mã sản phẩm của món vừa thêm nằm ở đâu?" starter={"-- Viết trigger tự trừ kho ở đây\n\nINSERT INTO orders (id, customer_id, ordered_on, status) VALUES (21, 10, '2025-11-20', 'chờ xác nhận');\nINSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES\n  (21, 2, 3, 120000),\n  (21, 4, 2, 89000);\n\nSELECT id, stock\nFROM products\nWHERE id IN (2, 4)\nORDER BY id;"}>
+Viết trigger để mỗi khi một món được thêm vào `order_items`, tồn kho của sản phẩm đó tự giảm đúng bằng số lượng của món. Giữ các câu `INSERT` có sẵn trong ô làm bài (đơn 21 của chị Kim Chi, 3 gói Robusta và 2 ly sứ) và câu `SELECT` cuối: mã sản phẩm và tồn kho của sản phẩm 2 và 4, sắp theo mã.
+
+```sql
+CREATE TRIGGER tru_kho_khi_dat
+AFTER INSERT ON order_items
+FOR EACH ROW
+BEGIN
+  UPDATE products
+  SET stock = stock - NEW.quantity
+  WHERE id = NEW.product_id;
+END;
+
+INSERT INTO orders (id, customer_id, ordered_on, status) VALUES (21, 10, '2025-11-20', 'chờ xác nhận');
+INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES
+  (21, 2, 3, 120000),
+  (21, 4, 2, 89000);
+
+SELECT id, stock
+FROM products
+WHERE id IN (2, 4)
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Trạng thái cũ và trạng thái mới nằm ở đâu trong trigger? Đơn 19 được đặt lại đúng trạng thái cũ." starter={"CREATE TABLE lich_su_don (\n  order_id INTEGER NOT NULL,\n  tu TEXT NOT NULL,\n  sang TEXT NOT NULL\n);\n\n-- Viết trigger ở đây\n\nUPDATE orders\nSET status = 'đã giao'\nWHERE id IN (15, 16);\nUPDATE orders\nSET status = 'đang giao'\nWHERE id = 19;\nUPDATE orders\nSET shipped_on = '2025-11-21'\nWHERE id = 20;\n\nSELECT order_id,\n       tu,\n       sang\nFROM lich_su_don\nORDER BY order_id;"}>
+Cửa hàng muốn biết mỗi đơn đã đổi trạng thái thế nào. Viết trigger để mỗi khi trạng thái của một đơn **thật sự** đổi (khác giá trị cũ), một hàng được ghi vào `lich_su_don` (có sẵn trong ô làm bài) với mã đơn, trạng thái cũ, trạng thái mới. Giữ các câu `UPDATE` và câu `SELECT` cuối: 3 cột mã đơn, trạng thái cũ, trạng thái mới, sắp theo mã đơn. (Đơn 19 vốn đang `đang giao`, và câu sửa đơn 20 không đụng tới trạng thái.)
+
+```sql
+CREATE TABLE lich_su_don (
+  order_id INTEGER NOT NULL,
+  tu TEXT NOT NULL,
+  sang TEXT NOT NULL
+);
+
+CREATE TRIGGER ghi_lich_su_don
+AFTER UPDATE OF status ON orders
+FOR EACH ROW
+WHEN NEW.status <> OLD.status
+BEGIN
+  INSERT INTO lich_su_don (order_id, tu, sang) VALUES (OLD.id, OLD.status, NEW.status);
+END;
+
+UPDATE orders
+SET status = 'đã giao'
+WHERE id IN (15, 16);
+UPDATE orders
+SET status = 'đang giao'
+WHERE id = 19;
+UPDATE orders
+SET shipped_on = '2025-11-21'
+WHERE id = 20;
+
+SELECT order_id,
+       tu,
+       sang
+FROM lich_su_don
+ORDER BY order_id;
+```
+</Exercise>
+
+<Exercise hint="Trong trigger BEFORE INSERT chỉ có hàng sắp thêm, không có hàng cũ." starter={"CREATE TRIGGER bo_qua_vuot_ton\nBEFORE INSERT ON order_items\nFOR EACH ROW\nWHEN OLD.quantity > (SELECT stock FROM products WHERE id = OLD.product_id)\nBEGIN\n  SELECT RAISE(IGNORE);\nEND;\n\nINSERT INTO orders (id, customer_id, ordered_on, status) VALUES (21, 10, '2025-11-20', 'chờ xác nhận');\nINSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES\n  (21, 2, 3, 120000),\n  (21, 5, 1, 215000),\n  (21, 4, 60, 89000),\n  (21, 6, 46, 140000);\n\nSELECT product_id,\n       quantity\nFROM order_items\nWHERE order_id = 21\nORDER BY product_id;"}>
+Trigger trong ô làm bài muốn **bỏ qua** (không thêm, không báo lỗi) những món đặt nhiều hơn tồn kho hiện có: trong thân trigger SQLite, `RAISE(IGNORE)` bỏ qua hàng đang được thêm và cho câu lệnh chạy tiếp với các hàng sau. Nhưng chạy thử thì câu `INSERT` báo lỗi. Sửa trigger cho đúng ý, giữ nguyên các câu `INSERT` và câu `SELECT` cuối: mã sản phẩm, số lượng các món của đơn 21, sắp theo mã sản phẩm. Món đặt **đúng bằng** tồn kho vẫn được thêm.
+
+```sql
+CREATE TRIGGER bo_qua_vuot_ton
+BEFORE INSERT ON order_items
+FOR EACH ROW
+WHEN NEW.quantity > (SELECT stock FROM products WHERE id = NEW.product_id)
+BEGIN
+  SELECT RAISE(IGNORE);
+END;
+
+INSERT INTO orders (id, customer_id, ordered_on, status) VALUES (21, 10, '2025-11-20', 'chờ xác nhận');
+INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES
+  (21, 2, 3, 120000),
+  (21, 5, 1, 215000),
+  (21, 4, 60, 89000),
+  (21, 6, 46, 140000);
+
+SELECT product_id,
+       quantity
+FROM order_items
+WHERE order_id = 21
+ORDER BY product_id;
+```
+</Exercise>
+
+<Exercise hint="Lần đổi giá sau cùng của mỗi sản phẩm là hàng lịch sử có mã lớn nhất." starter={"CREATE TABLE lich_su_gia (\n  id INTEGER PRIMARY KEY,\n  product_id INTEGER NOT NULL,\n  gia_cu INTEGER NOT NULL,\n  gia_moi INTEGER NOT NULL\n);\n\n-- Viết trigger ở đây\n\nUPDATE products\nSET price = 130000\nWHERE id = 2;\nUPDATE products\nSET price = 125000\nWHERE id = 2;\nUPDATE products\nSET price = 175000\nWHERE id = 3;\nUPDATE products\nSET price = 175000\nWHERE id = 3;\n\n-- Viết câu báo cáo ở đây"}>
+Với trigger ghi lịch sử giá như ví dụ đầu bài (chỉ ghi khi giá thật sự đổi), chạy các câu `UPDATE` có sẵn trong ô làm bài, rồi báo cáo cho mỗi sản phẩm có lịch sử: 3 cột theo thứ tự, mã sản phẩm, số lần đổi giá, giá mới nhất (giá mới của lần đổi sau cùng); sắp theo mã sản phẩm.
+
+```sql
+CREATE TABLE lich_su_gia (
+  id INTEGER PRIMARY KEY,
+  product_id INTEGER NOT NULL,
+  gia_cu INTEGER NOT NULL,
+  gia_moi INTEGER NOT NULL
+);
+
+CREATE TRIGGER ghi_lich_su_gia
+AFTER UPDATE OF price ON products
+FOR EACH ROW
+WHEN NEW.price <> OLD.price
+BEGIN
+  INSERT INTO lich_su_gia (product_id, gia_cu, gia_moi) VALUES (OLD.id, OLD.price, NEW.price);
+END;
+
+UPDATE products
+SET price = 130000
+WHERE id = 2;
+UPDATE products
+SET price = 125000
+WHERE id = 2;
+UPDATE products
+SET price = 175000
+WHERE id = 3;
+UPDATE products
+SET price = 175000
+WHERE id = 3;
+
+WITH tong AS (
+  SELECT product_id,
+         COUNT(*) AS so_lan,
+         MAX(id) AS id_cuoi
+  FROM lich_su_gia
+  GROUP BY product_id
+)
+SELECT t.product_id,
+       t.so_lan,
+       l.gia_moi
+FROM tong AS t
+JOIN lich_su_gia AS l
+  ON l.id = t.id_cuoi
+ORDER BY t.product_id;
+```
+</Exercise>
+
+Event không chạy được trong ô thực hành, nên câu cuối tự viết rồi so với đáp án.
+
+<details>
+<summary>Viết event hủy mọi đơn "chờ xác nhận" đặt quá 14 ngày, chạy mỗi thứ Hai lúc 8 giờ sáng giờ Việt Nam (container dùng UTC), bắt đầu từ thứ Hai 2026-12-14.</summary>
+
+Đặt múi giờ của phiên trước khi tạo, để lịch tính theo giờ Việt Nam; `WEEK` là đơn vị tuần, dùng như `DAY`:
+
+```sql
+SET time_zone = '+07:00';
+CREATE EVENT huy_don_cu
+ON SCHEDULE EVERY 1 WEEK STARTS '2026-12-14 08:00:00'
+DO UPDATE orders
+   SET status = 'đã hủy'
+   WHERE status = 'chờ xác nhận'
+     AND ordered_on < CURRENT_DATE - INTERVAL 14 DAY;
+```
+
+Trong `information_schema.EVENTS`, event này có `TIME_ZONE` là `+07:00`. Nếu quên `SET time_zone`, event chạy lúc 8 giờ sáng UTC, tức 15 giờ giờ Việt Nam. Còn nếu viết `ON SCHEDULE AT` với một thời điểm đã qua, MySQL báo `Note 1588` và xóa event ngay sau khi tạo, vì event chạy một lần mặc định tự xóa.
+
+Cách khác cũng đúng: giữ UTC và ghi `STARTS '2026-12-14 01:00:00'` (8 giờ sáng giờ Việt Nam là 1 giờ sáng UTC), nhưng đọc lại lịch sẽ khó hiểu hơn.
+
+Nếu đã chạy thử trên MySQL của bạn, xóa event bằng `DROP EVENT huy_don_cu;` để nó không lặng lẽ hủy đơn trong các bài sau, và mở kết nối mới để múi giờ của phiên trở về mặc định.
+</details>
+
+Trigger, event và procedure đều chạy với quyền của một tài khoản nào đó. Bài tiếp theo đi vào tài khoản và phân quyền trên MySQL: tạo người dùng, `GRANT` quyền theo database và bảng, role của MySQL 8, và nguyên tắc quyền tối thiểu cho tài khoản của ứng dụng.

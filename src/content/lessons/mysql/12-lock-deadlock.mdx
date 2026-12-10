@@ -1,0 +1,425 @@
+---
+title: Khóa và deadlock trong InnoDB
+description: "Hiểu khóa hàng S và X, SELECT … FOR UPDATE, SKIP LOCKED và NOWAIT, khóa bảng và metadata lock; thấy một deadlock thật, đọc nó trong SHOW ENGINE INNODB STATUS, và biết các cách giảm deadlock trong ứng dụng."
+order: 12
+---
+
+Ở bài 11, một phiên (session) phải chờ khóa của phiên khác rồi nhận `Lock wait timeout exceeded`. Cửa hàng giờ có hai nhân viên xử lý đơn và một tác vụ tự động trừ kho chạy cùng lúc. Họ hay gặp ba chuyện: một người phải chờ người kia, hai người lấy trùng một đơn để xử lý, và thỉnh thoảng một câu lệnh (statement) báo `Deadlock found`.
+
+Bài này đi qua các loại khóa (lock) của InnoDB mà ứng dụng hay chạm tới, rồi tới deadlock (khóa chết): nó xảy ra thế nào, MySQL xử lý ra sao, và viết ứng dụng thế nào để ít gặp nó. Các tình huống hai phiên lấy từ hai phiên MySQL 8.4 chạy song song thật; ô thực hành SQLite dùng cho các cách viết câu lệnh giúp giảm khóa.
+
+## Khóa hàng: chia sẻ và độc quyền
+
+Bài 11 đã giới thiệu hai kiểu khóa hàng (row):
+
+- **Khóa chia sẻ** (shared, S): do `SELECT … FOR SHARE` lấy. Nhiều phiên cùng giữ khóa S trên một hàng được.
+- **Khóa độc quyền** (exclusive, X): do `UPDATE`, `DELETE` và `SELECT … FOR UPDATE` lấy. Chỉ một phiên giữ được; phiên khác muốn lấy S hay X trên hàng đó phải chờ.
+
+| Phiên A đang giữ | Phiên B xin S | Phiên B xin X |
+|---|---|---|
+| S | được ngay | chờ |
+| X | chờ | chờ |
+
+Khóa giữ tới khi transaction (giao dịch) kết thúc, không phải tới khi câu lệnh xong. Một tình huống chạy thật:
+
+| Thời điểm | Phiên A | Phiên B | Kết quả |
+|---|---|---|---|
+| 1 | `START TRANSACTION;` | | |
+| 2 | `UPDATE products SET stock = stock - 10 WHERE id = 1;` | | A giữ X trên phin nhôm |
+| 3 | `SELECT id, stock FROM products WHERE id = 2 FOR SHARE;` | | A giữ S trên Robusta |
+| 4 | | `SELECT id, stock FROM products WHERE id = 2 FOR SHARE;` | được ngay, thấy 80 |
+| 5 | | `UPDATE products SET stock = stock - 5 WHERE id = 1;` | **chờ** |
+| 6 | `COMMIT;` (khoảng 2 giây sau) | | |
+| 7 | | | câu `UPDATE` của B chạy xong, tồn kho phin nhôm là 105 |
+
+Ở thời điểm 4, B lấy được khóa S trên Robusta ngay dù A đang giữ khóa S trên cùng hàng: hai khóa S không chặn nhau. (B không mở transaction nên chạy autocommit, khóa của B nhả ngay khi câu xong.) Ở thời điểm 5, B xin X trên phin nhôm trong khi A đang giữ X, nên B chờ; đồng hồ của B (đo bằng `NOW()` trước và sau câu `UPDATE`) cho thấy câu đó mất khoảng 2 giây, đúng bằng lúc A còn giữ khóa. Sau khi A chốt, B trừ tiếp trên số mới: 120 − 10 − 5 = 105.
+
+Khóa nằm trên **mục của index** (chỉ mục) mà câu lệnh đi qua (bài 11). Câu có điều kiện (condition) trên cột không có index phải quét cả bảng (table), và câu `UPDATE` hay `FOR UPDATE` khi đó khóa **mọi hàng** nó quét, kể cả những hàng không thỏa điều kiện. Bảng `orders` không có index trên `ordered_on`:
+
+<Playground>
+```sql
+EXPLAIN QUERY PLAN
+SELECT id
+FROM orders
+WHERE ordered_on >= '2025-11-01';
+CREATE INDEX idx_orders_ngay ON orders (ordered_on);
+EXPLAIN QUERY PLAN
+SELECT id
+FROM orders
+WHERE ordered_on >= '2025-11-01';
+```
+</Playground>
+
+Kế hoạch thực thi (execution plan) thứ nhất là `SCAN orders`: đọc cả 20 đơn để tìm những đơn từ tháng 11. Trên MySQL, `SELECT … FOR UPDATE` với kế hoạch như vậy khóa cả 20 hàng và mọi khoảng trống (gap) giữa chúng. Sau khi tạo index, kế hoạch thành `SEARCH orders USING COVERING INDEX idx_orders_ngay (ordered_on>?)`: chỉ đi qua các đơn từ tháng 11, nên chỉ khóa chúng. (Chạy lại ô sẽ báo index đã tồn tại; bấm Khôi phục trước.) Index tốt không chỉ làm câu nhanh hơn mà còn làm nó khóa ít hơn.
+
+## Hàng đợi: SKIP LOCKED và NOWAIT
+
+Hai nhân viên cùng mở màn hình "đơn chờ xác nhận" và bấm "nhận đơn tiếp theo". Nếu cả hai chạy `SELECT … FOR UPDATE` lấy đơn nhỏ nhất, người thứ hai phải chờ tới khi người thứ nhất đổi trạng thái đơn 17 và chốt (chạy thử: khoảng 2 giây) rồi mới nhận được đơn 18; mọi người xếp hàng nối đuôi nhau. MySQL 8 có hai lựa chọn cho tình huống này:
+
+- `FOR UPDATE SKIP LOCKED`: **bỏ qua** những hàng đang bị khóa, lấy hàng kế tiếp chưa ai giữ.
+- `FOR UPDATE NOWAIT`: không chờ; nếu hàng đang bị khóa thì báo lỗi ngay.
+
+| Thời điểm | Phiên A | Phiên B | Kết quả |
+|---|---|---|---|
+| 1 | `START TRANSACTION;` | | |
+| 2 | `SELECT id FROM orders WHERE status = 'chờ xác nhận' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED;` | | A nhận đơn **17** |
+| 3 | | `START TRANSACTION;` | |
+| 4 | | cùng câu ở thời điểm 2 | B nhận đơn **18** ngay, không chờ |
+| 5 | | `SELECT id FROM orders WHERE id = 17 FOR UPDATE NOWAIT;` | `ERROR 3572 (HY000): Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.` |
+
+Mỗi nhân viên nhận một đơn khác nhau mà không ai phải chờ. Khi không ai đang giữ khóa, hai cách viết này chạy như `FOR UPDATE` bình thường; cú pháp trong một phiên, cùng `LOCK TABLES` của phần sau:
+
+<MySQL>
+```sql
+START TRANSACTION;
+SELECT id
+FROM orders
+WHERE status = 'chờ xác nhận'
+ORDER BY id
+LIMIT 1
+FOR UPDATE SKIP LOCKED;
+SELECT id
+FROM orders
+WHERE id = 18
+FOR UPDATE NOWAIT;
+COMMIT;
+LOCK TABLES products WRITE;
+UPDATE products SET stock = stock + 1 WHERE id = 1;
+UNLOCK TABLES;
+```
+
+```text
+Query OK, 0 rows affected
+
++----+
+| id |
++----+
+| 17 |
++----+
+1 row in set
+
++----+
+| id |
++----+
+| 18 |
++----+
+1 row in set
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+Rows matched: 1  Changed: 1  Warnings: 0
+
+Query OK, 0 rows affected
+```
+</MySQL>
+
+Không có phiên nào khác, nên `SKIP LOCKED` nhận đơn 17 và `NOWAIT` khóa được đơn 18 ngay. `SKIP LOCKED` hợp với hàng đợi công việc (job queue), nơi lấy "một việc bất kỳ còn trống" là đủ; nó không hợp với báo cáo, vì báo cáo bỏ qua hàng bị khóa sẽ thiếu số liệu.
+
+Một ý tưởng khác, dùng được trên mọi database (cách viết mỗi nơi một khác), là **nhận việc bằng một câu ghi duy nhất**: đổi trạng thái của đúng một đơn, kèm điều kiện trạng thái cũ, rồi xem câu đó có sửa được hàng nào không. SQLite viết được bằng truy vấn con (subquery), và `RETURNING` đặt cuối câu ghi, liệt kê cột như `SELECT`, trả lại đúng những hàng vừa sửa (0 hàng nghĩa là không nhận được việc):
+
+<Playground>
+```sql
+UPDATE orders
+SET status = 'đang đóng gói'
+WHERE id = (SELECT MIN(id) FROM orders WHERE status = 'chờ xác nhận')
+  AND status = 'chờ xác nhận'
+RETURNING id, status;
+UPDATE orders
+SET status = 'đang đóng gói'
+WHERE id = (SELECT MIN(id) FROM orders WHERE status = 'chờ xác nhận')
+  AND status = 'chờ xác nhận'
+RETURNING id, status;
+```
+</Playground>
+
+Hai lần chạy, hai đơn khác nhau: lần đầu nhận đơn 17, lần sau nhận đơn 18, vì sau lần đầu đơn 17 không còn `chờ xác nhận`. (Chạy lại ô sẽ nhận đơn 20 rồi 0 hàng; bấm Khôi phục để về dữ liệu gốc.) Điều kiện trạng thái cũ bảo đảm hai người không nhận trùng. Khi hai người chạy đúng cùng lúc, mỗi database xử lý một kiểu: SQLite chỉ cho một người ghi một lúc, người sau chờ (nếu chương trình có đặt thời gian chờ) hoặc nhận lỗi `database is locked`, và khi chạy được thì chọn ngay đơn 18; PostgreSQL cho người sau chờ, rồi thấy đơn đã đổi trạng thái và sửa 0 hàng, ứng dụng phải thử lại. MySQL xem ngay dưới đây.
+
+MySQL không có `RETURNING`, và còn có một giới hạn: không cho truy vấn con đọc chính bảng đang bị `UPDATE`:
+
+<MySQL>
+```sql
+UPDATE orders
+SET status = 'đang đóng gói'
+WHERE id = (SELECT MIN(id) FROM orders WHERE status = 'chờ xác nhận')
+  AND status = 'chờ xác nhận';
+UPDATE orders
+SET status = 'đang đóng gói'
+WHERE status = 'chờ xác nhận'
+ORDER BY id
+LIMIT 1;
+```
+
+```text
+ERROR 1093 (HY000): You can't specify target table 'orders' for update in FROM clause
+
+Query OK, 1 row affected
+Rows matched: 1  Changed: 1  Warnings: 0
+```
+</MySQL>
+
+`ERROR 1093` là lỗi bạn dễ gặp khi chuyển sang MySQL một câu ghi có truy vấn con đọc chính bảng đó. Cách viết của MySQL là `UPDATE … ORDER BY … LIMIT 1`: sắp các hàng thỏa điều kiện rồi chỉ sửa hàng đầu tiên. Câu thứ hai đổi đơn 17 sang `đang đóng gói` (`1 row affected`). Khi hai phiên chạy câu này cùng lúc, phiên sau chờ khóa rồi nhận đơn kế tiếp (chạy thử hai phiên: một phiên nhận 17, phiên kia nhận 18). Con số đó cho biết **có** nhận được việc, nhưng không cho biết **đơn nào**, vì MySQL không có `RETURNING`. Có hai cách lấy mã đơn:
+
+- Dùng mẫu `SKIP LOCKED` ở trên: `START TRANSACTION;`, `SELECT id … FOR UPDATE SKIP LOCKED;` để biết mã, `UPDATE … WHERE id = …;`, rồi `COMMIT;`.
+- Mẹo với `LAST_INSERT_ID` (bài 6): gán `id = LAST_INSERT_ID(id)` trong chính câu `UPDATE`. Hàm này ghi nhớ giá trị đưa vào cho kết nối hiện tại mà không đổi `id`:
+
+<MySQL>
+```sql
+UPDATE orders
+SET status = 'đang đóng gói',
+    id = LAST_INSERT_ID(id)
+WHERE status = 'chờ xác nhận'
+ORDER BY id
+LIMIT 1;
+SELECT LAST_INSERT_ID() AS don_vua_nhan;
+```
+
+```text
+Query OK, 1 row affected
+Rows matched: 1  Changed: 1  Warnings: 0
+
++--------------+
+| don_vua_nhan |
++--------------+
+|           18 |
++--------------+
+1 row in set
+```
+</MySQL>
+
+Câu `SELECT` sau đó cho 18: đơn kế tiếp, vì đơn 17 đã được nhận ở khung trên. Mỗi lần chạy nhận một đơn mới và biết ngay mã của nó.
+
+## Khóa bảng và metadata lock
+
+Ngoài khóa hàng, MySQL có hai loại khóa trên cả bảng mà bạn có thể gặp:
+
+- `LOCK TABLES products WRITE;` khóa cả bảng cho riêng phiên đó tới `UNLOCK TABLES;`. Phiên khác, kể cả chỉ `SELECT`, phải chờ: trong thử nghiệm, một câu `SELECT stock FROM products WHERE id = 1;` của phiên B với `lock_wait_timeout = 1` báo `ERROR 1205 (HY000): Lock wait timeout exceeded`. Với InnoDB, gần như không bao giờ cần `LOCK TABLES`; transaction và khóa hàng làm tốt hơn.
+- **Metadata lock** (khóa cấu trúc): mọi câu dùng một bảng giữ một khóa nhẹ trên **định nghĩa** của bảng tới hết transaction, để không ai đổi cấu trúc dưới chân nó. Câu `ALTER TABLE` cần khóa độc quyền trên định nghĩa đó, nên phải chờ mọi transaction đang dùng bảng kết thúc.
+
+Tình huống metadata lock chạy thật:
+
+| Thời điểm | Phiên A | Phiên B | Kết quả |
+|---|---|---|---|
+| 1 | `START TRANSACTION;` | | |
+| 2 | `SELECT COUNT(*) AS n FROM products;` | | 12, A giữ metadata lock trên `products` |
+| 3 | | `SET SESSION lock_wait_timeout = 2;` | |
+| 4 | | `ALTER TABLE products ADD COLUMN ghi_chu VARCHAR(50);` | **chờ** |
+| 5 | xem danh sách tiến trình (processlist) của server | | câu `ALTER TABLE` của B ở trạng thái `Waiting for table metadata lock` |
+| 6 | | | sau 2 giây: `ERROR 1205 (HY000): Lock wait timeout exceeded; try restarting transaction` |
+
+Chỉ một câu `SELECT` trong một transaction chưa chốt đã đủ chặn `ALTER TABLE`. Nguy hiểm hơn: trong lúc `ALTER TABLE` chờ, mọi câu **mới** dùng bảng `products`, kể cả `SELECT`, xếp hàng sau nó. Một transaction bỏ quên cộng một câu `ALTER TABLE` lúc cao điểm có thể làm cả trang web đứng. Trước khi đổi cấu trúc bảng đang chạy, kiểm tra các transaction đang mở, và đặt `lock_wait_timeout` ngắn cho phiên chạy `ALTER TABLE`.
+
+## Deadlock
+
+**Deadlock** (khóa chết) là khi hai transaction chờ nhau vòng tròn: A giữ thứ B cần, B giữ thứ A cần, không ai nhường được. Hai nhân viên cùng trừ kho cho hai đơn có chung hai sản phẩm, nhưng trừ theo thứ tự ngược nhau:
+
+| Thời điểm | Phiên A | Phiên B | Kết quả |
+|---|---|---|---|
+| 1 | `START TRANSACTION;` | | |
+| 2 | `UPDATE products SET stock = stock - 1 WHERE id = 1;` | | A giữ X trên sản phẩm 1 |
+| 3 | | `START TRANSACTION;` | |
+| 4 | | `UPDATE products SET stock = stock - 2 WHERE id = 2;` | B giữ X trên sản phẩm 2 |
+| 5 | `UPDATE products SET stock = stock - 1 WHERE id = 2;` | | A **chờ** B |
+| 6 | | `UPDATE products SET stock = stock - 2 WHERE id = 1;` | B chờ A: vòng tròn. MySQL phát hiện ngay: `ERROR 1213 (40001): Deadlock found when trying to get lock; try restarting transaction` |
+| 7 | | | A chạy tiếp câu ở thời điểm 5 và `COMMIT` |
+| 8 | `SELECT id, stock FROM products WHERE id IN (1, 2);` | | sản phẩm 1: 119, sản phẩm 2: 79 |
+
+InnoDB không chờ hết thời gian khóa: khi có transaction phải chờ, nó kiểm tra đồ thị "ai chờ ai", thấy vòng tròn là chọn một transaction làm **nạn nhân** (thường là transaction đã sửa ít nhất), rồi **hủy toàn bộ** transaction đó. Ở đây B bị chọn. Chú ý kết quả cuối: sản phẩm 2 là 79 (80 − 1 của A), không phải 77: câu trừ 2 của B ở thời điểm 4 đã bị hủy cùng cả transaction, dù câu đó chạy thành công từ trước. Ứng dụng nhận lỗi 1213 phải **chạy lại cả transaction** từ đầu, không chỉ câu báo lỗi.
+
+Thông tin về deadlock gần nhất nằm trong `SHOW ENGINE INNODB STATUS`, phần `LATEST DETECTED DEADLOCK`. Rút gọn những dòng chính của lần deadlock trên:
+
+```text
+LATEST DETECTED DEADLOCK
+------------------------
+*** (1) TRANSACTION:
+TRANSACTION 27678, ACTIVE 1 sec starting index read
+UPDATE products SET stock = stock - 1 WHERE id = 2
+*** (1) HOLDS THE LOCK(S):
+RECORD LOCKS … index PRIMARY of table `shop`.`products` … lock_mode X locks rec but not gap
+ 0: len 4; hex 80000001; …
+*** (1) WAITING FOR THIS LOCK TO BE GRANTED:
+RECORD LOCKS … index PRIMARY of table `shop`.`products` … lock_mode X locks rec but not gap waiting
+ 0: len 4; hex 80000002; …
+*** (2) TRANSACTION:
+TRANSACTION 27679, ACTIVE 1 sec starting index read
+UPDATE products SET stock = stock - 2 WHERE id = 1
+*** (2) HOLDS THE LOCK(S):
+… lock_mode X locks rec but not gap
+ 0: len 4; hex 80000002; …
+*** (2) WAITING FOR THIS LOCK TO BE GRANTED:
+… lock_mode X locks rec but not gap waiting
+ 0: len 4; hex 80000001; …
+*** WE ROLL BACK TRANSACTION (2)
+```
+
+Cách đọc: mỗi transaction có câu lệnh nó **đang chạy** lúc bị kẹt, khóa nó **giữ**, và khóa nó **chờ**. Giá trị khóa chính (primary key) nằm ở dòng `0:` dạng hex: `80000001` là số 1, `80000002` là số 2 (InnoDB đảo bit dấu của số nguyên để so từng byte vẫn đúng thứ tự, nên số dương bắt đầu bằng 8). Transaction 1 giữ hàng 1 và chờ hàng 2; transaction 2 giữ hàng 2 và chờ hàng 1. Dòng cuối cho biết nạn nhân là transaction 2. Lưu ý phần này chỉ cho câu lệnh **cuối** của mỗi bên, không cho câu đã lấy khóa trước đó; muốn biết đủ, phải đọc code của ứng dụng. Bật biến `innodb_print_all_deadlocks` để MySQL ghi mọi deadlock vào nhật ký lỗi (error log), thay vì chỉ giữ lần gần nhất.
+
+## Viết ứng dụng ít deadlock
+
+Deadlock không thể loại hẳn trong hệ thống có nhiều người ghi, nhưng có thể làm nó hiếm và vô hại:
+
+1. **Khóa theo cùng một thứ tự.** Nếu mọi transaction trừ kho đều sửa sản phẩm theo mã tăng dần, tình huống ở trên không xảy ra: B sẽ phải chờ A ngay ở sản phẩm 1, không giữ được sản phẩm 2 trước.
+2. **Giữ transaction ngắn.** Đừng gọi dịch vụ bên ngoài, chờ người dùng bấm nút, hay xử lý lâu trong lúc đang giữ khóa.
+3. **Gộp nhiều câu thành một.** Một câu `UPDATE` sửa nhiều hàng khóa chúng theo thứ tự của index, nhất quán ở mọi phiên.
+4. **Có index cho điều kiện của câu ghi**, để câu chỉ khóa đúng các hàng cần sửa.
+5. **Luôn sẵn sàng chạy lại** khi nhận lỗi 1213 (deadlock) hay 1205 (chờ khóa quá lâu): bắt lỗi, `ROLLBACK`, chờ một chút, chạy lại cả transaction. Hai lỗi khác nhau ở một điểm: 1213 đã hủy cả transaction, còn 1205 mặc định chỉ hủy **câu** bị lỗi; transaction vẫn mở, vẫn giữ thay đổi và khóa của các câu trước (thử với hai phiên: phiên B trừ 2 gói Robusta rồi gặp 1205 ở câu sau, `SELECT` của B vẫn thấy 78). Vì vậy với 1205 càng phải `ROLLBACK` rõ ràng.
+
+Với cách 1, thứ tự khóa lấy từ dữ liệu: các món của đơn 5 sắp theo mã sản phẩm là thứ tự ứng dụng nên trừ kho:
+
+<Playground>
+```sql
+SELECT product_id, quantity
+FROM order_items
+WHERE order_id = 5
+ORDER BY product_id;
+```
+</Playground>
+
+Đơn 5 có ba món: sản phẩm 2 (1 gói), 5 (1 bình), 8 (2 hộp). Mọi đơn đều trừ kho theo thứ tự mã tăng dần thì hai đơn chung sản phẩm 2 và 8 sẽ cùng xin khóa sản phẩm 2 trước; người đến sau chờ ở đó, không bao giờ giữ 8 trong khi chờ 2. Cách 3 trong một câu: một khách đổi hàng, trả lại 10 ly sứ (sản phẩm 4) và lấy 10 phin nhôm (sản phẩm 1):
+
+<Playground>
+```sql
+UPDATE products
+SET stock = CASE id
+              WHEN 1 THEN stock - 10
+              WHEN 4 THEN stock + 10
+            END
+WHERE id IN (1, 4);
+SELECT id, stock
+FROM products
+WHERE id IN (1, 4);
+```
+</Playground>
+
+Phin nhôm còn 110, ly sứ thành 70 (chạy lại sẽ trừ, cộng tiếp; bấm Khôi phục để về số gốc). `CASE` không cần `ELSE` vì `WHERE id IN (1, 4)` chỉ giữ hai hàng; thiếu `WHERE` thì các hàng khác nhận NULL và vi phạm `NOT NULL`. Một câu, hai hàng, khóa theo thứ tự khóa chính (1 rồi 4) ở mọi phiên chạy câu này. `CASE` trong `SET` (bài cơ bản 11) tính giá trị mới cho từng hàng.
+
+## Bên trong database: đồ thị chờ
+
+InnoDB giữ thông tin "transaction nào đang chờ khóa nào, khóa đó thuộc transaction nào". Khi có transaction phải chờ, InnoDB đi theo các cạnh "chờ" đó; nếu quay về chính transaction đang xét thì đó là một vòng tròn, tức deadlock, và nó chọn nạn nhân ngay. Việc này rất nhanh với vài chục transaction, nhưng trên hệ thống có hàng nghìn kết nối cùng chờ một hàng "nóng" (ví dụ một hàng đếm tổng), bản thân việc kiểm tra cũng tốn; khi đó có thể tắt nó bằng `innodb_deadlock_detect = OFF` và dựa vào `innodb_lock_wait_timeout` (mặc định 50 giây). Đó là lựa chọn của người vận hành, không phải mặc định.
+
+Danh sách khóa hiện tại nằm trong `performance_schema.data_locks` (bài 11), còn ai đang chờ ai nằm trong `performance_schema.data_lock_waits` và view dễ đọc hơn `sys.innodb_lock_waits` (ghi rõ câu đang chờ và câu đang chặn).
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Chỉ chạy lại câu bị lỗi deadlock">
+Lỗi 1213 nghĩa là **cả transaction** đã bị hủy, kể cả những câu đã chạy thành công trước đó (câu trừ 2 của B ở trên). Chạy lại riêng câu báo lỗi rồi `COMMIT` sẽ chốt một transaction thiếu phần đầu. Bắt lỗi, `ROLLBACK`, chạy lại từ `START TRANSACTION`.
+</Callout>
+
+<Callout type="warn" title="UPDATE có truy vấn con trên chính bảng đó">
+`UPDATE orders … WHERE id = (SELECT … FROM orders …)` chạy trên SQLite và PostgreSQL nhưng MySQL báo `ERROR 1093: You can't specify target table 'orders' for update in FROM clause`. Dùng `UPDATE … ORDER BY … LIMIT n`, hoặc tính trước giá trị cần dùng rồi đưa vào câu ghi.
+</Callout>
+
+<Callout type="warn" title="ALTER TABLE lúc có transaction bỏ quên">
+`ALTER TABLE` chờ metadata lock của mọi transaction đang dùng bảng, và mọi câu mới xếp hàng sau nó, kể cả `SELECT`. Trước khi đổi cấu trúc, kiểm tra transaction đang mở (`information_schema.INNODB_TRX`), đặt `SET SESSION lock_wait_timeout = …` ngắn cho phiên chạy `ALTER TABLE`, và chạy lúc ít người dùng.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 (InnoDB) |
+|---|---|---|---|
+| Đơn vị khóa khi ghi | cả database (một người ghi một lúc) | hàng | hàng (mục index), kèm khoảng trống ở `REPEATABLE READ` |
+| `FOR UPDATE` / `FOR SHARE` | không có | có | có |
+| `SKIP LOCKED`, `NOWAIT` | không có | có | có (từ 8.0) |
+| Deadlock | không xảy ra giữa hàng | phát hiện sau `deadlock_timeout` (mặc định 1 giây), lỗi `deadlock detected` | phát hiện ngay, `ERROR 1213`, hủy cả transaction nạn nhân |
+| `UPDATE` có truy vấn con trên chính bảng | được | được | `ERROR 1093`; dùng `ORDER BY … LIMIT` |
+| `RETURNING` | có | có | không có |
+
+## Tóm tắt
+
+- Khóa S (`FOR SHARE`) cho nhau cùng giữ; khóa X (`UPDATE`, `DELETE`, `FOR UPDATE`) loại trừ mọi khóa khác. Khóa giữ tới hết transaction và nằm trên các mục index câu lệnh đi qua, nên câu không có index phù hợp khóa nhiều hàng hơn cần.
+- Hàng đợi công việc: `FOR UPDATE SKIP LOCKED` bỏ qua hàng đang bị khóa, `NOWAIT` báo lỗi 3572 ngay; hoặc nhận việc bằng một câu ghi có điều kiện trạng thái cũ (MySQL: `UPDATE … ORDER BY … LIMIT 1`, vì truy vấn con trên chính bảng gây `ERROR 1093`).
+- `LOCK TABLES … WRITE` chặn cả `SELECT` của phiên khác; metadata lock khiến `ALTER TABLE` chờ mọi transaction đang dùng bảng và chặn các câu mới phía sau.
+- Deadlock là hai transaction chờ nhau vòng tròn; InnoDB phát hiện ngay, hủy toàn bộ transaction nạn nhân (`ERROR 1213`). Đọc chi tiết ở `SHOW ENGINE INNODB STATUS` phần `LATEST DETECTED DEADLOCK`.
+- Giảm deadlock: khóa theo cùng thứ tự (mã tăng dần), transaction ngắn, gộp thành một câu, có index cho câu ghi, và luôn chạy lại cả transaction khi gặp 1213 hay 1205.
+
+## Bài tập
+
+<Exercise hint="Nối order_items với products để có tên; lọc đơn 13; sắp theo mã sản phẩm.">
+Ứng dụng sắp trừ kho cho đơn 13 và muốn khóa các sản phẩm theo cùng một thứ tự ở mọi transaction. Lấy 3 cột theo thứ tự trừ kho: mã sản phẩm, tên sản phẩm, số lượng trong đơn; sắp theo mã sản phẩm tăng dần.
+
+```sql
+SELECT oi.product_id,
+       p.name,
+       oi.quantity
+FROM order_items AS oi
+JOIN products AS p
+  ON p.id = oi.product_id
+WHERE oi.order_id = 13
+ORDER BY oi.product_id;
+```
+</Exercise>
+
+<Exercise hint="Một câu UPDATE: truy vấn con chọn mã của đơn chờ xác nhận có tổng tiền lớn nhất (JOIN order_items, GROUP BY, ORDER BY tổng giảm dần, LIMIT 1); giữ điều kiện trạng thái cũ.">
+Nhân viên kho muốn đóng gói trước đơn **chờ xác nhận** có tổng tiền lớn nhất (tính từ giá lúc bán). Viết **một** câu `UPDATE` đổi trạng thái đúng đơn đó thành `đang đóng gói`, kèm điều kiện trạng thái hiện tại là `chờ xác nhận` để hai người không nhận trùng. Rồi lấy 2 cột cho các đơn 17, 18, 20: mã đơn, trạng thái; sắp theo mã đơn.
+
+```sql
+UPDATE orders
+SET status = 'đang đóng gói'
+WHERE id = (
+  SELECT oi.order_id
+  FROM order_items AS oi
+  JOIN orders AS o
+    ON o.id = oi.order_id
+  WHERE o.status = 'chờ xác nhận'
+  GROUP BY oi.order_id
+  ORDER BY SUM(oi.quantity * oi.unit_price) DESC
+  LIMIT 1
+)
+  AND status = 'chờ xác nhận';
+SELECT id, status
+FROM orders
+WHERE id IN (17, 18, 20)
+ORDER BY id;
+```
+</Exercise>
+
+<details>
+<summary>Trên MySQL, câu UPDATE của bài trên viết thế nào?</summary>
+
+Câu trên báo `ERROR 1093` trên MySQL vì truy vấn con đọc chính bảng `orders`. Viết thành `UPDATE orders SET status = 'đang đóng gói' WHERE status = 'chờ xác nhận' ORDER BY (SELECT SUM(quantity * unit_price) FROM order_items WHERE order_id = orders.id) DESC LIMIT 1;`: truy vấn con trong `ORDER BY` chỉ đọc `order_items`, nên MySQL chấp nhận. Chạy thử, câu này đổi đơn 20 (tổng 335000) sang `đang đóng gói`.
+</details>
+
+<Exercise hint="Một câu UPDATE với truy vấn con tương quan trong SET (bài cơ bản 25): tổng số lượng của các món thuộc đơn đã hủy, theo từng sản phẩm. WHERE giới hạn ở các sản phẩm có trong đơn đã hủy.">
+Các đơn **đã hủy** chưa được hoàn kho. Viết **một** câu `UPDATE` cộng trả lại tồn kho cho mọi sản phẩm nằm trong các đơn đã hủy, mỗi sản phẩm cộng đúng tổng số lượng của nó trong các đơn đó (một câu nên mọi phiên khóa các hàng theo cùng thứ tự). Rồi lấy 3 cột cho những sản phẩm vừa được cộng: mã, tên, tồn kho mới; sắp theo mã.
+
+```sql
+UPDATE products
+SET stock = stock + (
+  SELECT SUM(oi.quantity)
+  FROM order_items AS oi
+  JOIN orders AS o
+    ON o.id = oi.order_id
+  WHERE o.status = 'đã hủy'
+    AND oi.product_id = products.id
+)
+WHERE id IN (
+  SELECT oi.product_id
+  FROM order_items AS oi
+  JOIN orders AS o
+    ON o.id = oi.order_id
+  WHERE o.status = 'đã hủy'
+);
+SELECT id,
+       name,
+       stock
+FROM products
+WHERE id IN (
+  SELECT oi.product_id
+  FROM order_items AS oi
+  JOIN orders AS o
+    ON o.id = oi.order_id
+  WHERE o.status = 'đã hủy'
+)
+ORDER BY id;
+```
+</Exercise>
+
+<details>
+<summary>Câu hỏi: ở dòng thời gian deadlock, nếu B cũng trừ kho theo mã tăng dần thì chuyện gì xảy ra?</summary>
+
+B sẽ trừ sản phẩm 1 trước. Ở thời điểm 4, câu `UPDATE … WHERE id = 1` của B phải chờ vì A đang giữ X trên sản phẩm 1, nên B không giữ được sản phẩm 2. A trừ tiếp sản phẩm 2 mà không vướng ai, rồi `COMMIT`; khi đó B mới chạy tiếp. Không có vòng tròn nào, chỉ có một lần chờ ngắn, và cả hai lần trừ đều được giữ.
+</details>
+
+Bạn đã thấy SQL chạy trong ứng dụng giữ khóa ra sao. Bài tiếp theo đưa một phần logic vào ngay trong database: viết stored procedure và function trên MySQL, với tham số, biến, điều kiện, vòng lặp, và xử lý lỗi.

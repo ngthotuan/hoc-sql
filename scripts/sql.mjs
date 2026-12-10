@@ -89,7 +89,8 @@ function realign(lines) {
     const block = [];
     while (i < lines.length && /^[+|]/.test(lines[i])) block.push(lines[i++]);
     i--;
-    const rows = block.filter((l) => l.startsWith('|')).map((l) => l.slice(1, -1).split(' | ').map((c) => c.replace(/^ /, '').replace(/ $/, '')));
+    // Bỏ "| " đầu và " |" cuối rồi tách theo " | ": giữ nguyên khoảng trắng đệm của từng ô để biết ô căn phải.
+    const rows = block.filter((l) => l.startsWith('|')).map((l) => l.slice(2, -2).split(' | '));
     // Bảng có ô nhiều dòng (SHOW CREATE TABLE) hoặc không đủ khung: giữ nguyên như mysql client in.
     const wellFormed = rows.length > 0 && block.length === rows.length + 3 && /^\+[-+]+\+$/.test(block.at(-1)) && rows.every((r) => r.length === rows[0].length);
     if (!wellFormed) { out.push(...block); continue; }

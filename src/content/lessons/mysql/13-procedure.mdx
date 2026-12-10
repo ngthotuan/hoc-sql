@@ -1,0 +1,490 @@
+---
+title: Stored procedure và function
+description: "Viết stored procedure với tham số IN/OUT và function trên MySQL, dùng DELIMITER, biến, IF, vòng lặp WHILE, xử lý lỗi bằng SIGNAL và HANDLER; và biết khi nào nên để logic trong database, khi nào trong ứng dụng."
+order: 13
+---
+
+Việc "đặt hàng" của cửa hàng gồm nhiều bước: kiểm tồn kho, thêm đơn, thêm món, trừ kho, tất cả trong một transaction (giao dịch), như bài 11 và 12 đã thấy. Hiện mỗi ứng dụng (trang web, phần mềm bán tại quầy) tự viết lại chuỗi câu lệnh (statement) đó, và mỗi nơi viết hơi khác nhau. Một cách khác là đặt chuỗi đó **trong database**, đặt tên, rồi mọi ứng dụng chỉ gọi một lệnh.
+
+MySQL cho làm điều đó bằng **stored procedure** (thủ tục lưu sẵn) và **function** (hàm do bạn định nghĩa). SQLite không có hai thứ này, nên phần cú pháp riêng được trình bày bằng ví dụ MySQL; ô thực hành dùng cho phần SQL bên trong chúng, và cho một câu hỏi thực tế: logic nào nên viết thành SQL theo tập hợp, không cần procedure.
+
+## Procedure đầu tiên và DELIMITER
+
+Một procedure tính tổng tồn kho của một danh mục, trả kết quả qua tham số ra:
+
+<MySQL>
+```sql
+DELIMITER //
+CREATE PROCEDURE ton_kho_danh_muc(IN p_danh_muc VARCHAR(50), OUT p_tong INT)
+BEGIN
+  SELECT SUM(stock) INTO p_tong
+  FROM products
+  WHERE category = p_danh_muc;
+END //
+DELIMITER ;
+CALL ton_kho_danh_muc('Trà', @tong);
+SELECT @tong AS tong_tra;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
++----------+
+| tong_tra |
++----------+
+|       73 |
++----------+
+1 row in set
+```
+</MySQL>
+
+Từng phần:
+
+- `DELIMITER //` là lệnh của **client** `mysql`, không phải SQL. Thân procedure chứa nhiều câu kết thúc bằng `;`; nếu client vẫn coi `;` là hết câu, nó sẽ gửi `CREATE PROCEDURE` đi khi mới tới `;` đầu tiên. `DELIMITER //` tạm đổi dấu kết thúc thành `//`, viết xong thì `DELIMITER ;` đổi lại. Công cụ có giao diện thường tự lo việc này.
+- `CREATE PROCEDURE tên(…)` khai báo tham số (parameter): `IN` là đưa vào, `OUT` là trả ra, `INOUT` là cả hai. Đặt tên tham số khác tên cột (tiền tố `p_`) để tránh nhầm với cột (column) cùng tên.
+- `BEGIN … END` bao thân procedure. `SELECT … INTO p_tong` ghi kết quả của câu truy vấn (query) vào tham số thay vì in ra.
+- `CALL tên(…)` chạy procedure. Tham số `OUT` nhận vào một **biến người dùng** (user variable) `@tong` (bài 10); câu `SELECT @tong` đọc nó ra: 73, bằng 45 + 8 + 20 gói trà.
+
+Phần SQL bên trong là câu bạn đã biết, chạy được ngay trong ô thực hành:
+
+<Playground>
+```sql
+SELECT SUM(stock) AS tong
+FROM products
+WHERE category = 'Trà';
+```
+</Playground>
+
+Ô thực hành cho 73. Procedure chỉ là cái vỏ đặt tên và nhận tham số cho câu này. Xem lại định nghĩa bằng `SHOW CREATE PROCEDURE ton_kho_danh_muc;`, xóa bằng `DROP PROCEDURE ton_kho_danh_muc;`; MySQL không cho sửa thân procedure tại chỗ, muốn đổi thì xóa rồi tạo lại.
+
+## Function: dùng được trong câu SELECT
+
+Procedure được gọi bằng `CALL`; **function** trả về đúng một giá trị và dùng được ngay trong biểu thức (expression), như hàm có sẵn `UPPER` hay `ROUND`:
+
+<MySQL>
+```sql
+DELIMITER //
+CREATE FUNCTION gia_sau_giam(p_gia INT, p_phan_tram INT)
+RETURNS INT
+DETERMINISTIC
+BEGIN
+  RETURN p_gia * (100 - p_phan_tram) DIV 100;
+END //
+DELIMITER ;
+SELECT name,
+       price,
+       gia_sau_giam(price, 15) AS gia_giam
+FROM products
+WHERE category = 'Trà';
+```
+
+```text
+Query OK, 0 rows affected
+
++---------------------+--------+----------+
+| name                | price  | gia_giam |
++---------------------+--------+----------+
+| Trà ô long 200g     | 140000 |   119000 |
+| Trà sen Tây Hồ 100g | 390000 |   331500 |
+| Trà shan tuyết 100g | 260000 |   221000 |
++---------------------+--------+----------+
+3 rows in set
+```
+</MySQL>
+
+`RETURNS INT` khai báo kiểu trả về, `RETURN` trả giá trị. `DIV` là phép chia lấy phần nguyên của MySQL: bài 1 đã thấy `/` của MySQL luôn giữ phần thập phân, còn giá tiền cần số nguyên. `DETERMINISTIC` hứa với MySQL rằng cùng đầu vào luôn cho cùng kết quả; khi máy chủ bật ghi binary log (bài 16, mặc định ở MySQL 8), tạo function mà không khai báo `DETERMINISTIC`, `NO SQL` hoặc `READS SQL DATA` sẽ bị từ chối.
+
+Trong ô thực hành, biểu thức tương ứng viết thẳng vào `SELECT`; SQLite chia hai số nguyên ra số nguyên nên không cần `DIV`:
+
+<Playground>
+```sql
+SELECT name,
+       price,
+       price * (100 - 15) / 100 AS gia_giam
+FROM products
+WHERE category = 'Trà';
+```
+</Playground>
+
+Cùng ba giá trị: Trà ô long 119000, Trà sen 331500, Trà shan tuyết 221000. Function có lợi khi cùng một công thức xuất hiện ở nhiều câu truy vấn: sửa một chỗ, mọi nơi theo. Cái giá: bọc **cột** trong function ở `WHERE` (ví dụ `WHERE gia_sau_giam(price, 15) > 300000`) làm MySQL không dùng được index (chỉ mục) trên cột đó, như mọi hàm (bài 8), và khác hàm có sẵn, bạn không tạo được functional index trên function tự viết (`ERROR 3758`). Gọi function trên từng hàng (row) của bảng (table) lớn cũng chậm hơn biểu thức viết thẳng.
+
+## Biến, IF và xử lý lỗi: procedure đặt hàng
+
+Giờ đến việc thật: đặt hàng. Procedure dưới đây khóa hàng sản phẩm, kiểm tồn kho, thêm đơn và món, trừ kho; gặp lỗi thì hủy hết. Bảng `orders` trong `shop.mysql.sql` cấp mã đơn bằng `AUTO_INCREMENT` (bài 6).
+
+<MySQL>
+```sql
+DELIMITER //
+CREATE PROCEDURE dat_hang(
+  IN p_khach INT,
+  IN p_san_pham INT,
+  IN p_so_luong INT,
+  OUT p_ma_don INT
+)
+BEGIN
+  DECLARE v_ton INT;
+  DECLARE v_gia INT;
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+
+  START TRANSACTION;
+  SELECT stock, price
+  INTO v_ton, v_gia
+  FROM products
+  WHERE id = p_san_pham
+  FOR UPDATE;
+
+  IF v_ton IS NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Không có sản phẩm này';
+  ELSEIF v_ton < p_so_luong THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Không đủ hàng';
+  END IF;
+
+  INSERT INTO orders (customer_id, ordered_on, status) VALUES (p_khach, '2025-11-20', 'chờ xác nhận');
+  SET p_ma_don = LAST_INSERT_ID();
+  INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (p_ma_don, p_san_pham, p_so_luong, v_gia);
+  UPDATE products SET stock = stock - p_so_luong WHERE id = p_san_pham;
+  COMMIT;
+END //
+DELIMITER ;
+```
+
+```text
+Query OK, 0 rows affected
+```
+</MySQL>
+
+Những phần mới:
+
+- `DECLARE v_ton INT;` khai báo **biến cục bộ** (local variable, chỉ sống trong procedure, không có `@`). `SET biến = giá_trị` gán giá trị; `SELECT … INTO` gán từ một câu truy vấn. Biến khai báo không có `DEFAULT` bắt đầu là NULL, và `SELECT … INTO` không tìm thấy hàng thì để nguyên biến, nên `v_ton IS NULL` nghĩa là không có sản phẩm đó. Mọi `DECLARE` phải đứng đầu khối `BEGIN`: biến trước, handler sau.
+- `IF … THEN … ELSEIF … ELSE … END IF;` rẽ nhánh như `CASE`, nhưng chạy câu lệnh thay vì trả giá trị. Nó khác hàm `IF(đk, a, b)` của bài 5 (trả một giá trị trong biểu thức): câu lệnh `IF` chỉ dùng trong thân procedure, function, trigger.
+- `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '…'` **tự báo lỗi**: câu lệnh dừng lại như gặp lỗi thật. `45000` là mã dành cho lỗi do người dùng định nghĩa.
+- `DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN … END;` là **bộ xử lý lỗi**: khi bất kỳ câu nào trong procedure gây lỗi (kể cả `SIGNAL` của chính nó), thay vì dừng ngay, MySQL chạy khối này rồi thoát procedure. Ở đây khối đó `ROLLBACK` để hủy phần đã làm, rồi `RESIGNAL` để báo tiếp lỗi gốc cho người gọi.
+
+Gọi thử ba lần: một lần thành công, một lần thiếu hàng (bình giữ nhiệt, sản phẩm 5, đang hết), và một lần đặt số lượng 0, sẽ hỏng ở **giữa** procedure, sau khi đơn đã được thêm:
+
+<MySQL>
+```sql
+CALL dat_hang(12, 3, 2, @ma);
+SELECT o.id,
+       o.customer_id,
+       oi.product_id,
+       oi.quantity,
+       oi.unit_price,
+       p.stock
+FROM orders AS o
+JOIN order_items AS oi
+  ON oi.order_id = o.id
+JOIN products AS p
+  ON p.id = oi.product_id
+WHERE o.id = @ma;
+CALL dat_hang(12, 5, 1, @ma2);
+CALL dat_hang(12, 3, 0, @ma3);
+SELECT (SELECT stock FROM products WHERE id = 3) AS ton_arabica,
+       (SELECT COUNT(*) FROM orders) AS so_don,
+       (SELECT COUNT(*) FROM order_items) AS so_mon;
+```
+
+```text
+Query OK, 0 rows affected
+
++----+-------------+------------+----------+------------+-------+
+| id | customer_id | product_id | quantity | unit_price | stock |
++----+-------------+------------+----------+------------+-------+
+| 21 |          12 |          3 |        2 |     165000 |    33 |
++----+-------------+------------+----------+------------+-------+
+1 row in set
+
+ERROR 1644 (45000): Không đủ hàng
+
+ERROR 3819 (HY000): Check constraint 'order_items_chk_1' is violated.
+
++-------------+--------+--------+
+| ton_arabica | so_don | so_mon |
++-------------+--------+--------+
+|          33 |     21 |     35 |
++-------------+--------+--------+
+1 row in set
+```
+</MySQL>
+
+Lần đầu, chị Yến (khách 12) đặt 2 gói Arabica (sản phẩm 3): đơn 21 có một món giá 165000, tồn kho Arabica từ 35 còn 33. Lần thứ hai, `SIGNAL` báo `ERROR 1644 (45000): Không đủ hàng`, đúng câu thông báo trong procedure. Lần thứ ba, tồn kho đủ (33 ≥ 0) nên procedure thêm được đơn mới, nhưng câu thêm món vi phạm `CHECK (quantity > 0)` (`ERROR 3819`); lúc đó handler chạy `ROLLBACK`, hủy luôn cái đơn vừa thêm, rồi chuyển tiếp lỗi. Câu đếm cuối xác nhận: tồn kho Arabica 33, 21 đơn (20 đơn gốc cộng đơn 21), 35 món (34 cộng một món của đơn 21). Hai lần lỗi không để lại hàng nào (chỉ mã đơn 22 đã phát cho lần gọi thứ ba bị bỏ phí, như bài 6 đã nói), và `ROLLBACK` của handler cũng nhả khóa `FOR UPDATE` trên hàng Arabica.
+
+SQLite không có procedure, nhưng cùng chuỗi việc viết được bằng các câu thường trong một transaction, với điều kiện tồn kho đặt **trong** từng câu ghi (bài 11):
+
+<Playground>
+```sql
+BEGIN;
+INSERT INTO orders (customer_id, ordered_on, status)
+SELECT 12,
+       '2025-11-20',
+       'chờ xác nhận'
+WHERE (SELECT stock FROM products WHERE id = 3) >= 2;
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+SELECT LAST_INSERT_ROWID(),
+       3,
+       2,
+       price
+FROM products
+WHERE id = 3
+  AND stock >= 2;
+UPDATE products
+SET stock = stock - 2
+WHERE id = 3
+  AND stock >= 2;
+COMMIT;
+SELECT o.id,
+       o.customer_id,
+       oi.product_id,
+       oi.quantity,
+       oi.unit_price
+FROM orders AS o
+JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.id = 21;
+```
+</Playground>
+
+Kết quả giống procedure: đơn 21 của khách 12, 2 gói sản phẩm 3, giá 165000. `INSERT … SELECT … WHERE` chỉ thêm hàng khi điều kiện (condition) đúng. Cách này chạy được, nhưng ba câu đều phải lặp lại điều kiện, và nếu thiếu hàng thì đơn không được thêm mà ứng dụng cũng không được báo lỗi rõ ràng: chính là điều `SIGNAL` giải quyết.
+
+## Vòng lặp, và khi nào không cần nó
+
+Procedure có vòng lặp `WHILE điều_kiện DO … END WHILE;` (ngoài ra còn `REPEAT … UNTIL` và `LOOP`). Ví dụ tạo một loạt mã giảm giá:
+
+<MySQL>
+```sql
+CREATE TABLE ma_giam_gia (ma VARCHAR(20) PRIMARY KEY, giam INT NOT NULL);
+DELIMITER //
+CREATE PROCEDURE tao_ma(IN p_tien_to VARCHAR(10), IN p_so_ma INT, IN p_giam INT)
+BEGIN
+  DECLARE i INT DEFAULT 1;
+  WHILE i <= p_so_ma DO
+    INSERT INTO ma_giam_gia (ma, giam) VALUES (CONCAT(p_tien_to, LPAD(i, 2, '0')), p_giam);
+    SET i = i + 1;
+  END WHILE;
+END //
+DELIMITER ;
+CALL tao_ma('TET', 3, 10);
+SELECT ma, giam
+FROM ma_giam_gia
+ORDER BY ma;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
++-------+------+
+| ma    | giam |
++-------+------+
+| TET01 |   10 |
+| TET02 |   10 |
+| TET03 |   10 |
++-------+------+
+3 rows in set
+```
+</MySQL>
+
+`LPAD(i, 2, '0')` thêm số 0 bên trái cho đủ 2 ký tự. Vòng lặp chạy 3 lần, mỗi lần một câu `INSERT`.
+
+`Query OK, 1 row affected` của `CALL` là số hàng của câu lệnh cuối cùng chạy trong procedure; phép gán biến cục bộ hay tham số (`SET i = …`) và các lệnh điều khiển như `WHILE`, `IF` không tính. Ở `tao_ma` đó là `INSERT` cuối (1 hàng); ở `ton_kho_danh_muc` là `SELECT … INTO` gán một hàng (1); ở `dat_hang` là `COMMIT` (0).
+
+Nhưng cùng việc này viết được bằng **một** câu theo tập hợp, với CTE đệ quy của bài 10 sinh dãy số 1, 2, 3:
+
+<Playground>
+```sql
+CREATE TABLE ma_giam_gia (ma TEXT PRIMARY KEY, giam INTEGER NOT NULL);
+INSERT INTO ma_giam_gia (ma, giam)
+WITH RECURSIVE so (i) AS (
+  SELECT 1
+  UNION ALL
+  SELECT i + 1
+  FROM so
+  WHERE i < 3
+)
+SELECT 'TET' || SUBSTR('0' || i, -2),
+       10
+FROM so;
+SELECT ma, giam
+FROM ma_giam_gia
+ORDER BY ma;
+```
+</Playground>
+
+Cùng 3 mã TET01, TET02, TET03 với mức giảm 10. `SUBSTR('0' || i, -2)` lấy 2 ký tự cuối của `'01'`, `'02'`…, việc mà `LPAD` làm trên MySQL. Database tối ưu cho xử lý **cả tập hợp** trong một câu; vòng lặp xử lý từng hàng một thường chậm hơn nhiều khi số hàng lớn. Trước khi viết vòng lặp trong procedure, hãy hỏi: việc này có viết được bằng một câu `INSERT … SELECT`, `UPDATE … WHERE` không?
+
+## Khi nào để logic trong database
+
+Procedure và function không phải lúc nào cũng là lựa chọn tốt. Cân nhắc:
+
+| Đặt logic trong database (procedure, function) | Đặt logic trong ứng dụng |
+|---|---|
+| Nhiều ứng dụng khác nhau cùng phải làm đúng một việc | Một ứng dụng duy nhất dùng database |
+| Việc gồm nhiều câu SQL liên tiếp, gửi đi một lần thay vì nhiều lượt qua mạng | Logic cần gọi dịch vụ ngoài, gửi email, đọc file |
+| Ràng buộc dữ liệu phải giữ dù ai ghi vào | Logic thay đổi thường xuyên, cần kiểm thử tự động, quản lý phiên bản như code |
+| | Cần chuyển sang database khác (cú pháp procedure mỗi nơi một kiểu) |
+
+Nhiều đội phát triển chọn giữ logic nghiệp vụ trong code ứng dụng và dùng database cho dữ liệu, ràng buộc (constraint), transaction. Procedure hợp với những việc thuần dữ liệu, lặp lại, cần chạy giống hệt nhau ở mọi nơi gọi. Dù chọn bên nào, phần SQL bên trong vẫn là SQL bạn đã học: hãy viết nó theo tập hợp trước.
+
+## Bên trong database: procedure được lưu và chạy ra sao
+
+`CREATE PROCEDURE` lưu **văn bản** định nghĩa vào bảng hệ thống của database (xem bằng `SHOW PROCEDURE STATUS WHERE Db = 'shop';` hoặc `information_schema.ROUTINES`). Lần đầu một kết nối gọi procedure, MySQL phân tích văn bản đó và giữ bản đã phân tích trong bộ nhớ của **kết nối đó**; các câu SQL bên trong được lập kế hoạch thực thi (execution plan) như câu bình thường. Không có bước "biên dịch" làm nhanh phần SQL lên; lợi ích về tốc độ chủ yếu đến từ việc gửi một lệnh `CALL` thay vì nhiều câu qua mạng.
+
+Procedure chạy với quyền của người **tạo** ra nó (`SQL SECURITY DEFINER`, mặc định; cột `Definer` của `SHOW PROCEDURE STATUS` ghi `root@localhost`), không phải người gọi. Đây là một cách phân quyền: cho một tài khoản ứng dụng quyền `EXECUTE` trên procedure `dat_hang` mà không cho quyền ghi trực tiếp vào `orders`. Bài 15 sẽ nói về tài khoản và quyền.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Quên DELIMITER">
+Gõ `CREATE PROCEDURE x() BEGIN SELECT 1; END;` thẳng trong client `mysql` báo `ERROR 1064 (42000): … near '' at line 1` (câu bị cắt ngay trước `;` đầu tiên, vì client gửi câu đi khi gặp `;`), rồi thêm một lỗi 1064 nữa cho phần `END` còn sót. Đổi dấu kết thúc bằng `DELIMITER //` trước, kết thúc định nghĩa bằng `//`, rồi `DELIMITER ;`.
+</Callout>
+
+<Callout type="warn" title="Tên tham số trùng tên cột">
+Procedure có tham số tên `id` và câu `UPDATE products SET stock = stock + 1 WHERE id = id;` bên trong: MySQL hiểu cả hai vế `id` là tham số, so với chính nó (luôn đúng). Chạy thử `CALL` với một mã sản phẩm, `CALL` báo `Query OK, 12 rows affected`: sửa **mọi** sản phẩm. Đặt tiền tố cho tham số (`p_`) và biến (`v_`).
+</Callout>
+
+<Callout type="warn" title="Báo lỗi mà không hủy phần đã làm">
+`SIGNAL` dừng procedure nhưng không tự `ROLLBACK`. Nếu procedure đã `START TRANSACTION`, transaction vẫn mở sau lỗi, kèm mọi thay đổi và mọi khóa đã lấy (kể cả khóa của `SELECT … FOR UPDATE`, dù chưa ghi câu nào), cho tới khi kết nối tự `COMMIT` hay `ROLLBACK`. Vì vậy procedure nào có `START TRANSACTION` cũng cần `EXIT HANDLER FOR SQLEXCEPTION` có `ROLLBACK` như `dat_hang`.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Procedure | không có | `CREATE PROCEDURE`, gọi bằng `CALL` | `CREATE PROCEDURE`, gọi bằng `CALL` |
+| Function do người dùng viết | không có trong SQL (chỉ qua ngôn ngữ của ứng dụng) | `CREATE FUNCTION` (SQL, PL/pgSQL…) | `CREATE FUNCTION`, thân viết bằng SQL |
+| Đổi dấu kết thúc khi viết thân | không cần | không cần (thân nằm trong `$$ … $$`) | `DELIMITER //` (lệnh của client) |
+| Tự báo lỗi | `RAISE()` chỉ trong trigger | `RAISE EXCEPTION` | `SIGNAL SQLSTATE '45000'` |
+| Bắt lỗi | không có | `EXCEPTION WHEN …` | `DECLARE … HANDLER FOR …` |
+| Phép chia lấy phần nguyên | `/` với hai số nguyên | `/` với hai số nguyên, `DIV()` | `DIV` |
+
+## Tóm tắt
+
+- Stored procedure là chuỗi câu SQL đặt tên, lưu trong database, gọi bằng `CALL tên(…)`; tham số `IN`, `OUT`, `INOUT`, giá trị `OUT` nhận vào biến `@`. Function trả về một giá trị (`RETURNS`, `RETURN`), dùng được trong biểu thức; nên khai báo `DETERMINISTIC` khi đúng là vậy.
+- `DELIMITER //` là lệnh của client `mysql`, tạm đổi dấu kết thúc để thân `BEGIN … END` chứa được nhiều `;`.
+- Trong thân: `DECLARE` biến cục bộ, `SET`, `SELECT … INTO`, `IF … ELSEIF … END IF`, `WHILE … DO … END WHILE`. `SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = …` tự báo lỗi (ERROR 1644); `DECLARE EXIT HANDLER FOR SQLEXCEPTION` bắt lỗi, thường để `ROLLBACK` rồi `RESIGNAL`.
+- Đặt tiền tố cho tham số, biến để không trùng tên cột; `SHOW CREATE PROCEDURE`, `DROP PROCEDURE` để xem, xóa; muốn sửa thì xóa rồi tạo lại.
+- Ưu tiên SQL theo tập hợp (`INSERT … SELECT`, `UPDATE … WHERE`, CTE) thay cho vòng lặp từng hàng. Đặt logic trong database khi nhiều ứng dụng cần làm đúng một việc thuần dữ liệu; logic nghiệp vụ hay đổi, cần gọi dịch vụ ngoài thì để trong ứng dụng.
+
+## Bài tập
+
+<Exercise hint="Đây là thân của một function phi_giao(city): CASE trên cột city.">
+Cửa hàng định viết function `phi_giao(thanh_pho)`: giao trong Hà Nội hoặc TP.HCM tốn 20000 đồng, nơi khác 35000 đồng. Trước khi tạo function trên MySQL, thử công thức trong ô thực hành: với các khách có mã từ 1 tới 6, lấy 4 cột theo thứ tự: mã khách, tên, thành phố, phí giao; sắp theo mã khách.
+
+```sql
+SELECT id,
+       name,
+       city,
+       CASE
+         WHEN city IN ('Hà Nội', 'TP.HCM') THEN 20000
+         ELSE 35000
+       END AS phi_giao
+FROM customers
+WHERE id <= 6
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Thay vòng lặp duyệt từng sản phẩm bằng một câu INSERT … SELECT lấy thẳng từ products với điều kiện hết hàng; mã ghép chữ với id bằng ||." starter={"CREATE TABLE ma_giam_gia (\n  ma TEXT PRIMARY KEY,\n  giam INTEGER NOT NULL\n);\n\n-- Viết một câu INSERT thay cho vòng lặp ở đây\n\nSELECT ma, giam\nFROM ma_giam_gia\nORDER BY ma;"}>
+Một procedure cũ dùng vòng lặp duyệt từng sản phẩm, gặp sản phẩm **hết hàng** (tồn kho 0) thì tạo một mã giảm giá `BU` ghép với mã sản phẩm (ví dụ `BU5`), mức giảm 20, để bù cho khách đã đặt trước. Viết **một** câu `INSERT` theo tập hợp làm đúng việc đó vào bảng `ma_giam_gia` có sẵn trong ô làm bài. Giữ câu `SELECT` cuối: mã và mức giảm, sắp theo mã.
+
+```sql
+CREATE TABLE ma_giam_gia (
+  ma TEXT PRIMARY KEY,
+  giam INTEGER NOT NULL
+);
+
+INSERT INTO ma_giam_gia (ma, giam)
+SELECT 'BU' || id,
+       20
+FROM products
+WHERE stock = 0;
+
+SELECT ma, giam
+FROM ma_giam_gia
+ORDER BY ma;
+```
+</Exercise>
+
+<Exercise hint="Mỗi lần hủy là hai câu trong một transaction. Câu cộng kho cũng phải có điều kiện trạng thái của đơn (truy vấn con lấy status của đơn), không chỉ câu đổi trạng thái.">
+Thân của procedure `huy_don(p_ma_don)` sẽ làm hai việc trong một transaction: cộng trả tồn kho cho mọi món của đơn, rồi đổi trạng thái đơn thành `đã hủy`. Cả hai việc chỉ được xảy ra khi đơn đang `chờ xác nhận`: gọi nhầm cho đơn đã giao, hay gọi hai lần, thì không được cộng kho. Viết thân đó bằng các câu SQL thường và chạy cho **hai** lần gọi: đơn 20 (đang chờ xác nhận, 2 món), rồi đơn 1 (đã giao). Cuối cùng, lấy 3 cột cho các sản phẩm 1, 2, 8, 9 (các món của hai đơn đó): mã sản phẩm, tồn kho, và tổng số đơn `đã hủy` của cửa hàng; sắp theo mã sản phẩm.
+
+```sql
+BEGIN;
+UPDATE products
+SET stock = stock + (
+  SELECT quantity
+  FROM order_items
+  WHERE order_id = 20
+    AND product_id = products.id
+)
+WHERE id IN (SELECT product_id FROM order_items WHERE order_id = 20)
+  AND (SELECT status FROM orders WHERE id = 20) = 'chờ xác nhận';
+UPDATE orders
+SET status = 'đã hủy'
+WHERE id = 20
+  AND status = 'chờ xác nhận';
+COMMIT;
+
+BEGIN;
+UPDATE products
+SET stock = stock + (
+  SELECT quantity
+  FROM order_items
+  WHERE order_id = 1
+    AND product_id = products.id
+)
+WHERE id IN (SELECT product_id FROM order_items WHERE order_id = 1)
+  AND (SELECT status FROM orders WHERE id = 1) = 'chờ xác nhận';
+UPDATE orders
+SET status = 'đã hủy'
+WHERE id = 1
+  AND status = 'chờ xác nhận';
+COMMIT;
+
+SELECT id,
+       stock,
+       (SELECT COUNT(*) FROM orders WHERE status = 'đã hủy') AS so_don_huy
+FROM products
+WHERE id IN (1, 2, 8, 9)
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Tính tổng tiền đơn đã giao của mỗi khách trong một CTE, LEFT JOIN vào customers để giữ khách chưa mua, COALESCE thành 0, rồi CASE theo ngưỡng (nhánh cao trước).">
+Function `hang_khach(tong_chi)` sẽ xếp hạng khách: tổng chi từ 900000 đồng trở lên là `vàng`, từ 500000 là `bạc`, còn lại là `đồng`. Thử công thức trên dữ liệu thật: với các khách ở Hà Nội hoặc TP.HCM, tính tổng tiền các đơn **đã giao** (từ giá lúc bán; khách chưa có đơn đã giao thì 0) và hạng tương ứng. Lấy 4 cột theo thứ tự: mã khách, tên, tổng chi, hạng; sắp theo mã khách.
+
+```sql
+WITH tien AS (
+  SELECT o.customer_id,
+         SUM(oi.quantity * oi.unit_price) AS tien
+  FROM orders AS o
+  JOIN order_items AS oi
+    ON oi.order_id = o.id
+  WHERE o.status = 'đã giao'
+  GROUP BY o.customer_id
+)
+SELECT c.id,
+       c.name,
+       COALESCE(t.tien, 0) AS tong,
+       CASE
+         WHEN COALESCE(t.tien, 0) >= 900000 THEN 'vàng'
+         WHEN COALESCE(t.tien, 0) >= 500000 THEN 'bạc'
+         ELSE 'đồng'
+       END AS hang
+FROM customers AS c
+LEFT JOIN tien AS t
+  ON t.customer_id = c.id
+WHERE c.city IN ('Hà Nội', 'TP.HCM')
+ORDER BY c.id;
+```
+</Exercise>
+
+Procedure chạy khi có người gọi. Bài tiếp theo xem hai cách để database **tự** chạy logic: trigger chạy khi dữ liệu thay đổi, và Event Scheduler chạy tác vụ định kỳ theo lịch.

@@ -1,0 +1,660 @@
+---
+title: Sao lưu và replication
+description: "Sao lưu database bằng mysqldump và khôi phục, dùng binary log để khôi phục tới đúng thời điểm trước một câu lệnh nhầm, và hiểu replication nguồn–bản sao của MySQL: nó làm gì, và vì sao bản sao không thay được bản sao lưu."
+order: 16
+---
+
+Phân quyền ở bài 15 chặn người không được phép. Nó không cứu được khi ổ đĩa hỏng, khi volume dữ liệu bị xóa nhầm (`docker volume rm`), hay khi chính người có quyền gõ `DELETE FROM order_items;` mà quên `WHERE`. Lúc đó chỉ còn hai thứ cứu được dữ liệu: **bản sao lưu** (backup) làm từ trước, và **binary log**, nhật ký mọi thay đổi kể từ lúc sao lưu.
+
+Bài này đi qua đúng tình huống đó trên MySQL 8.4: sao lưu `shop`, làm việc bình thường, xóa nhầm, rồi khôi phục về thời điểm ngay trước câu xóa nhầm. Cuối bài là **replication** (sao chép liên tục sang server khác). Phần lớn bài là lệnh chạy ở cửa sổ dòng lệnh, với container `hoc-mysql` của bài 2 (mật khẩu `matkhau123`). Ô thực hành dùng cho các kỹ thuật SQL khi khôi phục một phần dữ liệu.
+
+Các bài trước đã thêm đơn, tạo trigger, procedure trên `shop`. Để số liệu khớp với bài, bắt đầu từ một `shop` sạch, nạp lại dataset như bài 2 (nếu file `/tmp/shop.mysql.sql` trong container không còn, chép lại bằng `docker cp` như bài 2):
+
+```bash
+docker exec hoc-mysql mysql -u root -pmatkhau123 -e "DROP DATABASE shop; CREATE DATABASE shop;"
+docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop.mysql.sql"
+```
+
+## Sao lưu logic với mysqldump
+
+`mysqldump` là chương trình đi kèm MySQL, đọc database và viết ra một file **SQL**: các câu `CREATE TABLE` và `INSERT` đủ để dựng lại database. Mỗi bảng (table) có một câu tạo bảng và các câu thêm hàng (row). Kiểu sao lưu này gọi là **sao lưu logic** (logical backup), khác với chép nguyên các file dữ liệu. Chạy trong container:
+
+```bash
+docker exec hoc-mysql sh -c "mysqldump -u root -pmatkhau123 --single-transaction --routines --triggers --events --source-data=2 --flush-logs shop > /tmp/shop-backup.sql"
+docker cp hoc-mysql:/tmp/shop-backup.sql .
+```
+
+Từng tùy chọn:
+
+- `--single-transaction`: đọc mọi bảng trong **một** transaction (giao dịch) với ảnh chụp (snapshot) của REPEATABLE READ (bài 11). Bản sao lưu nhất quán tại một thời điểm, trong khi trang web vẫn ghi bình thường. Chỉ đúng với bảng InnoDB. (Với hai tùy chọn cuối dưới đây, lúc bắt đầu `mysqldump` khóa (lock) toàn server trong chốc lát để lấy vị trí binlog và mở file mới, sau đó đọc theo ảnh chụp mà không khóa.)
+- `--routines --triggers --events`: lấy cả stored procedure (thủ tục lưu trữ), function (bài 13), trigger, event (bài 14). Thiếu `--routines` và `--events` là file sao lưu không có chúng.
+- `--source-data=2`: ghi vào file **vị trí binary log** tại lúc sao lưu (giải thích ở phần sau).
+- `--flush-logs`: bắt đầu một file binary log mới ngay lúc sao lưu, để phần thay đổi sau bản sao lưu nằm gọn từ đầu một file.
+
+Lệnh thứ hai chép file ra máy bạn. Bản sao lưu nằm cùng chỗ với database không phải là bản sao lưu: hỏng ổ đĩa, mất máy là mất cả hai; file nằm trong `/tmp` của container còn mất ngay khi xóa container. Thực tế, file được chép sang máy khác hoặc dịch vụ lưu trữ khác. Mở file, phần đầu trông như sau (trích):
+
+```text
+-- MySQL dump 10.13  Distrib 8.4.13, for Linux (aarch64)
+--
+-- Host: localhost    Database: shop
+-- ------------------------------------------------------
+-- Server version	8.4.13
+...
+-- CHANGE REPLICATION SOURCE TO SOURCE_LOG_FILE='binlog.000003', SOURCE_LOG_POS=158;
+...
+DROP TABLE IF EXISTS `customers`;
+CREATE TABLE `customers` (
+  `id` int NOT NULL,
+  `name` varchar(100) NOT NULL,
+...
+INSERT INTO `customers` VALUES (1,'Nguyễn Thu Hà','Hà Nội','ha.nguyen@example.com','0912345678',NULL,'2024-02-11'),...
+```
+
+Toàn bộ `shop` chỉ khoảng 8 KB. Dòng `CHANGE REPLICATION SOURCE TO … SOURCE_LOG_FILE='binlog.000003', SOURCE_LOG_POS=158` là chú thích do `--source-data=2` ghi: bản sao lưu ứng với vị trí 158 của file `binlog.000003`. Tên file và con số trên máy bạn sẽ khác; hãy đọc chúng từ file của bạn.
+
+## Sự cố: xóa nhầm sau lúc sao lưu
+
+Sau lúc sao lưu, cửa hàng vẫn hoạt động: chị Kim Chi đặt đơn mới (đơn 21, 3 gói Robusta), đơn 19 được giao xong. Rồi ai đó xóa nhầm:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · sau lúc sao lưu">
+```sql
+INSERT INTO orders (customer_id, ordered_on, status)
+VALUES (10, '2025-11-20', 'chờ xác nhận');
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+VALUES (21, 2, 3, 120000);
+UPDATE orders
+SET status = 'đã giao'
+WHERE id = 19;
+DELETE FROM order_items;
+```
+
+```text
+Query OK, 1 row affected
+
+Query OK, 1 row affected
+
+Query OK, 1 row affected
+Rows matched: 1  Changed: 1  Warnings: 0
+
+Query OK, 35 rows affected
+```
+</MySQL>
+
+Cả 35 món (34 món cũ và 1 món của đơn 21) biến mất. Đừng vội nạp lại bản sao lưu: trước hết xem MySQL đã ghi lại những gì kể từ lúc sao lưu.
+
+## Binary log: nhật ký mọi thay đổi
+
+**Binary log** (binlog) là nhật ký MySQL ghi lại **mọi thay đổi** dữ liệu đã commit, theo đúng thứ tự. MySQL 8 bật nó sẵn. Mỗi file có giới hạn kích thước; khi đầy, hoặc khi có `--flush-logs`, MySQL mở file mới với số tăng dần:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+```sql
+SHOW BINARY LOGS;
+```
+
+```text
++---------------+-----------+-----------+
+| Log_name      | File_size | Encrypted |
++---------------+-----------+-----------+
+| binlog.000001 |   2981297 | No        |
+| binlog.000002 |      6625 | No        |
+| binlog.000003 |      1991 | No        |
++---------------+-----------+-----------+
+3 rows in set
+```
+</MySQL>
+
+`binlog.000003` là file mở lúc sao lưu, chứa đúng những gì xảy ra sau đó. Xem bên trong bằng `SHOW BINLOG EVENTS`:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+```sql
+SHOW BINLOG EVENTS IN 'binlog.000003';
+```
+
+```text
++---------------+------+----------------+-----------+-------------+--------------------------------------+
+| Log_name      | Pos  | Event_type     | Server_id | End_log_pos | Info                                 |
++---------------+------+----------------+-----------+-------------+--------------------------------------+
+| binlog.000003 |    4 | Format_desc    |         1 |         127 | Server ver: 8.4.13, Binlog ver: 4    |
+| binlog.000003 |  127 | Previous_gtids |         1 |         158 |                                      |
+| binlog.000003 |  158 | Anonymous_Gtid |         1 |         237 | SET @@SESSION.GTID_NEXT= 'ANONYMOUS' |
+| binlog.000003 |  237 | Query          |         1 |         314 | BEGIN                                |
+| binlog.000003 |  314 | Table_map      |         1 |         377 | table_id: 123 (shop.orders)          |
+| binlog.000003 |  377 | Write_rows     |         1 |         442 | table_id: 123 flags: STMT_END_F      |
+| binlog.000003 |  442 | Xid            |         1 |         473 | COMMIT /* xid=126 */                 |
+| binlog.000003 |  473 | Anonymous_Gtid |         1 |         552 | SET @@SESSION.GTID_NEXT= 'ANONYMOUS' |
+| binlog.000003 |  552 | Query          |         1 |         627 | BEGIN                                |
+| binlog.000003 |  627 | Table_map      |         1 |         687 | table_id: 122 (shop.order_items)     |
+| binlog.000003 |  687 | Write_rows     |         1 |         739 | table_id: 122 flags: STMT_END_F      |
+| binlog.000003 |  739 | Xid            |         1 |         770 | COMMIT /* xid=127 */                 |
+| binlog.000003 |  770 | Anonymous_Gtid |         1 |         849 | SET @@SESSION.GTID_NEXT= 'ANONYMOUS' |
+| binlog.000003 |  849 | Query          |         1 |         935 | BEGIN                                |
+| binlog.000003 |  935 | Table_map      |         1 |         998 | table_id: 123 (shop.orders)          |
+| binlog.000003 |  998 | Update_rows    |         1 |        1085 | table_id: 123 flags: STMT_END_F      |
+| binlog.000003 | 1085 | Xid            |         1 |        1116 | COMMIT /* xid=128 */                 |
+| binlog.000003 | 1116 | Anonymous_Gtid |         1 |        1195 | SET @@SESSION.GTID_NEXT= 'ANONYMOUS' |
+| binlog.000003 | 1195 | Query          |         1 |        1270 | BEGIN                                |
+| binlog.000003 | 1270 | Table_map      |         1 |        1330 | table_id: 122 (shop.order_items)     |
+| binlog.000003 | 1330 | Delete_rows    |         1 |        1960 | table_id: 122 flags: STMT_END_F      |
+| binlog.000003 | 1960 | Xid            |         1 |        1991 | COMMIT /* xid=129 */                 |
++---------------+------+----------------+-----------+-------------+--------------------------------------+
+22 rows in set
+```
+</MySQL>
+
+Mỗi hàng là một **sự kiện** (event), `Pos` là vị trí bắt đầu của nó trong file (tính bằng byte). Hai hàng đầu là phần đầu file. Từ vị trí 158, cứ mỗi transaction là một nhóm: `Anonymous_Gtid` (mốc mở đầu transaction; "vô danh" vì GTID chưa bật, phần replication sẽ nói tới), `BEGIN`, `Table_map` (bảng nào), sự kiện dữ liệu, rồi `Xid` (`COMMIT`).
+
+Kết quả của câu lệnh (statement) `SHOW BINLOG EVENTS` cũng là một bảng, nên gom nhóm được bằng SQL. Ô dưới chép các sự kiện từ vị trí 158 vào bảng `su_kien`, đánh số transaction bằng tổng lũy kế (window function, hàm cửa sổ, bài 10) của các mốc `Anonymous_Gtid`, rồi tóm tắt mỗi transaction:
+
+<Playground>
+```sql
+CREATE TABLE su_kien (pos INTEGER PRIMARY KEY, event_type TEXT, info TEXT);
+INSERT INTO su_kien VALUES
+  (158, 'Anonymous_Gtid', ''), (237, 'Query', 'BEGIN'), (314, 'Table_map', 'shop.orders'),
+  (377, 'Write_rows', ''), (442, 'Xid', 'COMMIT'),
+  (473, 'Anonymous_Gtid', ''), (552, 'Query', 'BEGIN'), (627, 'Table_map', 'shop.order_items'),
+  (687, 'Write_rows', ''), (739, 'Xid', 'COMMIT'),
+  (770, 'Anonymous_Gtid', ''), (849, 'Query', 'BEGIN'), (935, 'Table_map', 'shop.orders'),
+  (998, 'Update_rows', ''), (1085, 'Xid', 'COMMIT'),
+  (1116, 'Anonymous_Gtid', ''), (1195, 'Query', 'BEGIN'), (1270, 'Table_map', 'shop.order_items'),
+  (1330, 'Delete_rows', ''), (1960, 'Xid', 'COMMIT');
+WITH e AS (
+  SELECT pos,
+         event_type,
+         info,
+         SUM(CASE WHEN event_type = 'Anonymous_Gtid' THEN 1 ELSE 0 END)
+           OVER (ORDER BY pos) AS giao_dich
+  FROM su_kien
+)
+SELECT giao_dich,
+       MIN(pos) AS bat_dau,
+       MAX(CASE WHEN event_type = 'Table_map' THEN info END) AS bang,
+       MAX(CASE WHEN event_type IN ('Write_rows', 'Update_rows', 'Delete_rows') THEN event_type END) AS thay_doi
+FROM e
+GROUP BY giao_dich
+ORDER BY giao_dich;
+```
+</Playground>
+
+Bốn transaction, khớp với bốn câu đã chạy: bắt đầu ở 158 là `Write_rows` trên `orders` (thêm đơn 21), 473 là `Write_rows` trên `order_items` (món của đơn 21), 770 là `Update_rows` trên `orders` (đơn 19 đã giao), 1116 là `Delete_rows` trên `order_items`: câu xóa nhầm.
+
+Binlog không lưu câu SQL mà lưu **hàng** bị đổi (định dạng ROW, mặc định): `Delete_rows` chứa đủ 35 hàng đã xóa, nên sự kiện của nó dài nhất (từ 1330 tới 1960).
+
+## Khôi phục từ bản sao lưu
+
+Khôi phục từ bản sao lưu chỉ là đưa file vào client `mysql`, như cách bài 2 nạp dataset:
+
+```bash
+docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop-backup.sql"
+```
+
+File bắt đầu mỗi bảng bằng `DROP TABLE IF EXISTS` rồi tạo lại, nên `shop` trở về đúng lúc sao lưu:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · sau khi nạp bản sao lưu">
+```sql
+SELECT COUNT(*) AS so_mon
+FROM order_items;
+SELECT MAX(id) AS don_moi_nhat
+FROM orders;
+```
+
+```text
++--------+
+| so_mon |
++--------+
+|     34 |
++--------+
+1 row in set
+
++--------------+
+| don_moi_nhat |
++--------------+
+|           20 |
++--------------+
+1 row in set
+```
+</MySQL>
+
+34 món đã về, nhưng đơn 21 của chị Kim Chi **không còn**, và đơn 19 quay lại `đang giao`: mọi việc giữa lúc sao lưu và lúc xóa nhầm đã mất. Sao lưu mỗi đêm thì có thể mất tới gần một ngày dữ liệu. Binary log lấp khoảng trống này.
+
+**Khôi phục tới một thời điểm** (point-in-time recovery) là: sau khi nạp bản sao lưu như trên, **chạy lại** binlog từ vị trí của bản sao lưu (158) tới **ngay trước** transaction xóa nhầm (1116). Việc đọc binlog và biến nó thành lệnh chạy được là của chương trình `mysqlbinlog`. Image Docker `mysql:8.4` không có sẵn chương trình này, nên chép file binlog ra máy bạn và dùng `mysqlbinlog` trong bộ công cụ client của MySQL (macOS: `brew install mysql-client`, rồi gọi bằng đường dẫn đầy đủ `"$(brew --prefix mysql-client)/bin/mysqlbinlog"` vì Homebrew không tự đưa gói này vào PATH; Linux: gói client của MySQL; Windows: thư mục `bin` của bản MySQL dạng zip):
+
+```bash
+docker cp hoc-mysql:/var/lib/mysql/binlog.000003 .
+mysqlbinlog --start-position=158 --stop-position=1116 binlog.000003 | docker exec -i hoc-mysql mysql -u root -pmatkhau123 shop
+```
+
+Tên file, vị trí 158 và 1116 ở đây là của máy viết bài: thay bằng số đọc từ file sao lưu và `SHOW BINLOG EVENTS` của bạn. Việc nạp bản sao lưu ở trên cũng là thay đổi, nên nó đã được ghi tiếp vào `binlog.000003` sau vị trí 1991; điểm dừng 1116 nằm trước đó nên không đụng tới. Lệnh đầu chép file binlog ra máy bạn. Lệnh thứ hai đọc các sự kiện từ vị trí 158 tới trước 1116 và đưa vào client `mysql` trong container để chạy lại. Kết quả:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · sau khi chạy lại binlog">
+```sql
+SELECT COUNT(*) AS so_mon
+FROM order_items;
+SELECT id, status
+FROM orders
+WHERE id IN (19, 21)
+ORDER BY id;
+```
+
+```text
++--------+
+| so_mon |
++--------+
+|     35 |
++--------+
+1 row in set
+
++----+--------------+
+| id | status       |
++----+--------------+
+| 19 | đã giao      |
+| 21 | chờ xác nhận |
++----+--------------+
+2 rows in set
+```
+</MySQL>
+
+35 món: 34 món từ bản sao lưu cộng món của đơn 21 từ binlog. Đơn 19 đã giao, đơn 21 có mặt. Chỉ câu xóa nhầm là không được chạy lại. Ngoài vị trí, `mysqlbinlog` còn nhận mốc thời gian (`--stop-datetime`), tiện khi chỉ biết "khoảng 10 giờ sáng".
+
+### Khôi phục một phần
+
+Không phải lúc nào cũng cần khôi phục cả database. Khi chỉ một bảng bị hỏng một phần, cách nhẹ nhàng hơn là nạp bản sao lưu vào chỗ khác rồi chép lại **đúng những hàng bị mất**. Ô dưới mô phỏng việc đó trong một database: `order_items_sao_luu` là bản chụp trước khi xóa nhầm các món của đơn đã hủy. `CREATE TABLE tên AS SELECT …` tạo một bảng mới chứa đúng kết quả (result set) của câu `SELECT`:
+
+<Playground>
+```sql
+CREATE TABLE order_items_sao_luu AS
+SELECT *
+FROM order_items;
+DELETE FROM order_items
+WHERE order_id IN (
+  SELECT id
+  FROM orders
+  WHERE status = 'đã hủy'
+);
+SELECT s.order_id,
+       s.product_id,
+       s.quantity,
+       s.unit_price
+FROM order_items_sao_luu AS s
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM order_items AS oi
+  WHERE oi.order_id = s.order_id
+    AND oi.product_id = s.product_id
+)
+ORDER BY s.order_id;
+```
+</Playground>
+
+`NOT EXISTS` so từng hàng của bản sao lưu với bảng hiện tại theo khóa chính (primary key) gồm `order_id`, `product_id`: 2 hàng có trong bản sao lưu mà không còn trong bảng là món 10 của đơn 4 (450000) và món 5 của đơn 12 (2 cái, 215000). Đưa đúng hai hàng đó về:
+
+<Playground>
+```sql
+CREATE TABLE order_items_sao_luu AS
+SELECT *
+FROM order_items;
+DELETE FROM order_items
+WHERE order_id IN (
+  SELECT id
+  FROM orders
+  WHERE status = 'đã hủy'
+);
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+SELECT s.order_id,
+       s.product_id,
+       s.quantity,
+       s.unit_price
+FROM order_items_sao_luu AS s
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM order_items AS oi
+  WHERE oi.order_id = s.order_id
+    AND oi.product_id = s.product_id
+);
+SELECT COUNT(*) AS so_mon
+FROM order_items;
+```
+</Playground>
+
+Câu `INSERT … SELECT` thêm đúng 2 hàng của đơn 4 và đơn 12, không đụng tới các món còn nguyên; bảng lại đủ 34 món.
+
+Sau khi khôi phục (hay khi thử nạp bản sao lưu định kỳ), cần **kiểm tra** dữ liệu khớp. Đếm hàng là bước đầu, nhưng chưa đủ: một hàng bị sửa không làm đổi số hàng. Ô dưới chụp bảng, rồi sửa số lượng của một món, và so cả số hàng lẫn tổng tiền:
+
+<Playground>
+```sql
+CREATE TABLE order_items_sao_luu AS
+SELECT *
+FROM order_items;
+UPDATE order_items
+SET quantity = 3
+WHERE order_id = 1
+  AND product_id = 2;
+SELECT 'hiện tại' AS ban,
+       COUNT(*) AS so_mon,
+       SUM(quantity * unit_price) AS tong_tien
+FROM order_items
+UNION ALL
+SELECT 'sao lưu',
+       COUNT(*),
+       SUM(quantity * unit_price)
+FROM order_items_sao_luu;
+```
+</Playground>
+
+Cả hai bản đều 34 món, nhưng tổng tiền lệch 110000 (7452000 so với 7342000): đúng một gói Robusta 110000 thêm vào đơn 1. MySQL có sẵn lệnh `CHECKSUM TABLE` cho việc so sánh kiểu này giữa hai server.
+
+Trên MySQL, bản sao lưu được nạp vào một database riêng (ví dụ `CREATE DATABASE shop_khoi_phuc;` rồi nạp file vào đó), và câu `INSERT … SELECT` đọc `shop_khoi_phuc.order_items`, ghi vào `shop.order_items`: một câu lệnh đọc được bảng của database khác bằng cách viết `database.bảng`.
+
+## Replication: bản sao chạy liên tục
+
+**Replication** (sao chép) cho một server thứ hai, gọi là **bản sao** (replica), tự nhận và chạy lại binary log của server **nguồn** (source) liên tục. Bản sao dùng để chia việc đọc (báo cáo nặng chạy trên bản sao), và để có server thay thế khi nguồn hỏng. Cách hoạt động:
+
+1. Nguồn ghi mọi thay đổi vào binlog, như phần trên.
+2. Trên bản sao, một luồng nhận (I/O thread) kết nối tới nguồn, đọc binlog và ghi vào **relay log** của bản sao.
+3. Một luồng áp dụng (SQL thread) đọc relay log và chạy lại các thay đổi.
+
+Thử với hai container MySQL 8.4 mới, trong một mạng Docker riêng để chúng gọi nhau bằng tên:
+
+```bash
+docker network create hoc-net
+docker run --name hoc-nguon --network hoc-net -e MYSQL_ROOT_PASSWORD=matkhau123 -d mysql:8.4 --server-id=1 --gtid-mode=ON --enforce-gtid-consistency=ON
+docker run --name hoc-bansao --network hoc-net -e MYSQL_ROOT_PASSWORD=matkhau123 -d mysql:8.4 --server-id=2 --gtid-mode=ON --enforce-gtid-consistency=ON
+```
+
+Phần sau tên image (`--server-id=1 …`) là tùy chọn truyền cho chính server MySQL. Mỗi server cần một `server-id` khác nhau. Ví dụ bật GTID (mã định danh toàn cục cho mỗi transaction, để bản sao tự biết cần nhận từ đâu; lúc này `Anonymous_Gtid` trong binlog thành `Gtid`). Không cần mở cổng ra máy: kết nối vào từng server bằng `docker exec -it -e LANG=C.UTF-8 hoc-nguon mysql -u root -p` (hay `hoc-bansao`) như bài 2. Trên nguồn, tạo tài khoản cho bản sao kết nối:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · nguồn hoc-nguon">
+```sql
+CREATE USER 'repl'@'%' IDENTIFIED BY 'repl-test-123';
+GRANT REPLICATION SLAVE ON *.* TO 'repl'@'%';
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+```
+</MySQL>
+
+Quyền vẫn mang tên cũ `REPLICATION SLAVE` dù các lệnh đã đổi sang chữ "replica". Trên bản sao, chỉ cho nó biết nguồn ở đâu rồi bật:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · bản sao hoc-bansao">
+```sql
+CHANGE REPLICATION SOURCE TO
+  SOURCE_HOST = 'hoc-nguon',
+  SOURCE_USER = 'repl',
+  SOURCE_PASSWORD = 'repl-test-123',
+  SOURCE_AUTO_POSITION = 1,
+  GET_SOURCE_PUBLIC_KEY = 1;
+START REPLICA;
+SET GLOBAL super_read_only = ON;
+```
+
+```text
+Query OK, 0 rows affected, 2 warnings
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+```
+</MySQL>
+
+`SOURCE_AUTO_POSITION = 1` bảo bản sao dựa vào GTID để tự tìm chỗ bắt đầu; `GET_SOURCE_PUBLIC_KEY = 1` cần cho kiểu mật khẩu mặc định của MySQL 8 khi kết nối không mã hóa. Hai cảnh báo nhắc rằng mật khẩu đi qua mạng không mã hóa và được lưu trong cấu hình của bản sao: chấp nhận được khi học, còn thực tế cần bật TLS. `super_read_only` chặn mọi câu ghi trên bản sao, trừ những gì đến từ replication.
+
+Sau đó tạo database `shop` và nạp dataset trên **nguồn** (chép file vào `hoc-nguon` như bài 2), rồi thêm một đơn, cũng trên nguồn:
+
+```bash
+docker exec hoc-nguon mysql -u root -pmatkhau123 -e "CREATE DATABASE shop;"
+docker cp shop.mysql.sql hoc-nguon:/tmp/
+docker exec hoc-nguon sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop.mysql.sql"
+docker exec -e LANG=C.UTF-8 hoc-nguon mysql -u root -pmatkhau123 shop -e "INSERT INTO orders (customer_id, ordered_on, status) VALUES (10, '2025-11-20', 'chờ xác nhận');"
+```
+
+Lệnh cuối có `-e LANG=C.UTF-8` vì câu lệnh chứa chữ tiếng Việt: thiếu nó, client dùng bảng mã `latin1` (bài 2) và trạng thái được lưu thành chữ rác.
+
+Xem trạng thái ở bản sao bằng `SHOW REPLICA STATUS\G` (`\G` in mỗi cột một dòng; trích các dòng chính):
+
+```text
+                  Source_Host: hoc-nguon
+           Replica_IO_Running: Yes
+          Replica_SQL_Running: Yes
+        Seconds_Behind_Source: 0
+                Last_IO_Error:
+               Last_SQL_Error:
+```
+
+Hai luồng đều chạy (`Yes`), bản sao chậm 0 giây so với nguồn, không có lỗi. Dữ liệu đã sang:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · bản sao hoc-bansao">
+```sql
+SELECT COUNT(*) AS so_don,
+       MAX(id) AS don_moi_nhat
+FROM orders;
+INSERT INTO orders (customer_id, ordered_on, status)
+VALUES (11, '2025-11-21', 'chờ xác nhận');
+```
+
+```text
++--------+--------------+
+| so_don | don_moi_nhat |
++--------+--------------+
+|     21 |           21 |
++--------+--------------+
+1 row in set
+
+ERROR 1290 (HY000): The MySQL server is running with the --super-read-only option so it cannot execute this statement
+```
+</MySQL>
+
+Bản sao có đủ 21 đơn, kể cả đơn vừa thêm trên nguồn; ghi thẳng vào bản sao bị chặn. Bây giờ trên nguồn, ai đó xóa nhầm 2 món của đơn 20 (`DELETE FROM order_items WHERE order_id = 20;`). Hai giây sau, trên bản sao:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · bản sao hoc-bansao">
+```sql
+SELECT COUNT(*) AS so_mon
+FROM order_items;
+```
+
+```text
++--------+
+| so_mon |
++--------+
+|     32 |
++--------+
+1 row in set
+```
+</MySQL>
+
+32 món: bản sao cũng đã xóa. Replication chép **mọi** thay đổi, kể cả thay đổi sai, gần như ngay lập tức. Vì vậy **bản sao** (replica) **không phải** **bản sao lưu** (backup), dù tên gần giống: nó cứu được khi máy nguồn hỏng, không cứu được khi dữ liệu bị xóa nhầm. Cần cả hai. Học xong, dọn hai container bằng `docker rm -f hoc-nguon hoc-bansao` và `docker network rm hoc-net`.
+
+## Bên trong database: binlog, redo log và bản sao
+
+InnoDB có nhật ký riêng của nó là **redo log**: ghi lại thay đổi trước khi ghi vào file dữ liệu, để sau khi sập máy InnoDB tự phục hồi (bài 7) mà không mất transaction đã commit. Binlog là nhật ký riêng của server MySQL (không thuộc InnoDB), dùng cho khôi phục và replication. Khi commit, MySQL ghi cả hai theo một quy trình hai bước, để hai nhật ký luôn khớp nhau: transaction có trong binlog thì cũng đã có trong dữ liệu, và ngược lại.
+
+Vài thiết lập mặc định đáng biết của MySQL 8.4:
+
+- `binlog_format = ROW`: ghi hàng bị đổi, không ghi câu SQL. Chạy lại luôn cho cùng kết quả, kể cả với câu có `UUID()` hay `LIMIT` không `ORDER BY` (những câu mà ghi theo câu lệnh thì có thể ra khác). Vì `binlog_format` có thể được đổi sang ghi theo câu lệnh (STATEMENT), khi bật binlog MySQL vẫn đòi function tự viết khai báo `DETERMINISTIC`, `NO SQL` hoặc `READS SQL DATA` khi bật binlog (`ERROR 1418`, bài 13).
+- `sync_binlog = 1`: ghi binlog xuống đĩa ở mỗi lần commit, an toàn nhất.
+- `binlog_expire_logs_seconds = 2592000` (30 ngày): file binlog cũ hơn bị tự xóa. Muốn khôi phục được tới một thời điểm, bạn cần bản sao lưu **mới hơn** hạn này, cộng đủ các file binlog từ đó.
+
+Replication mặc định là **bất đồng bộ** (asynchronous): nguồn commit xong là trả lời ứng dụng, không chờ bản sao. Nếu nguồn hỏng đúng lúc bản sao còn chậm vài giây (`Seconds_Behind_Source` lớn hơn 0), những giây đó chưa sang bản sao. Đọc từ bản sao cũng có thể thấy dữ liệu cũ hơn nguồn một chút.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Chưa bao giờ thử khôi phục">
+Bản sao lưu chưa từng được nạp thử có thể thiếu procedure (quên `--routines`), thiếu event, hay hỏng mà không ai biết. Định kỳ nạp bản sao lưu vào một server hoặc database khác, rồi đếm số hàng và so tổng tiền (hoặc `CHECKSUM TABLE`) của vài bảng chính. Và luôn chép bản sao lưu ra khỏi máy chạy database.
+</Callout>
+
+<Callout type="warn" title="Sao lưu mà không có --single-transaction">
+Không có tùy chọn này, `mysqldump` khóa mọi bảng của database bằng một câu `LOCK TABLES … READ` suốt thời gian sao lưu: dữ liệu vẫn nhất quán, nhưng mọi câu ghi vào các bảng đó phải chờ tới khi sao lưu xong (với database lớn là nhiều phút). Sao lưu nhiều database thì mỗi database còn được chụp ở một thời điểm khác. Kèm `--source-data` như lệnh của bài thì còn tệ hơn: `mysqldump` khóa toàn server (mọi database) suốt thời gian sao lưu. Với bảng InnoDB, luôn dùng `--single-transaction`.
+</Callout>
+
+<Callout type="warn" title="Chạy lại binlog quá điểm dừng">
+Chạy lại cả file binlog (không có `--stop-position`) là chạy lại luôn câu xóa nhầm. Đọc `SHOW BINLOG EVENTS` để tìm vị trí **bắt đầu** của transaction xóa nhầm (hàng `Anonymous_Gtid` ngay trước nó), đó là ranh giới rõ ràng. Nếu điểm dừng rơi vào giữa transaction, `mysqlbinlog` cảnh báo và tự thêm `ROLLBACK` cho phần dở; còn dừng **sau** `Xid` của câu xóa là đã chạy lại nó.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Sao lưu logic | `.dump` của công cụ `sqlite3` | `pg_dump` | `mysqldump` |
+| Sao lưu vật lý | chép file (khi không ai ghi), `VACUUM INTO` | `pg_basebackup` | MySQL Enterprise Backup, Percona XtraBackup |
+| Nhật ký để khôi phục tới thời điểm | không có | WAL | binary log |
+| Replication có sẵn | không | streaming replication (dựa trên WAL), logical replication | replication dựa trên binlog |
+
+## Tóm tắt
+
+- `mysqldump --single-transaction --routines --triggers --events shop > file.sql` tạo bản sao lưu logic (file SQL) nhất quán mà không khóa bảng InnoDB; khôi phục bằng `mysql shop < file.sql`. Chép bản sao lưu ra khỏi máy chạy database, và thử khôi phục định kỳ.
+- Bản sao lưu chỉ đưa database về **lúc sao lưu**; mọi thay đổi sau đó nằm trong **binary log**. `--source-data=2` ghi vị trí binlog vào file sao lưu, `--flush-logs` mở file binlog mới lúc sao lưu.
+- `SHOW BINARY LOGS` liệt kê file, `SHOW BINLOG EVENTS IN 'file'` liệt kê sự kiện theo vị trí; mỗi transaction từ `Anonymous_Gtid` tới `Xid`. Khôi phục tới thời điểm: nạp bản sao lưu, rồi `mysqlbinlog --start-position=… --stop-position=… file | mysql` dừng ngay trước transaction gây hại.
+- Khôi phục một phần: nạp bản sao lưu vào chỗ khác, chép lại đúng các hàng bị mất bằng `INSERT … SELECT … WHERE NOT EXISTS`.
+- Replication: bản sao nhận binlog của nguồn (I/O thread, relay log) và chạy lại (SQL thread); cấu hình bằng `CHANGE REPLICATION SOURCE TO …`, `START REPLICA`, xem bằng `SHOW REPLICA STATUS`. Mặc định bất đồng bộ. Bản sao chép cả thay đổi sai, nên **không thay** được bản sao lưu.
+
+## Bài tập
+
+<Exercise hint="UPDATE products với truy vấn con lấy giá từ bản sao lưu theo cùng id, chỉ cho các sản phẩm không thuộc danh mục Trà." starter={"CREATE TABLE products_sao_luu AS\nSELECT *\nFROM products;\n\n-- Câu đặt giá nhầm: đáng lẽ chỉ đặt 99000 cho danh mục Trà\nUPDATE products\nSET price = 99000;\n\n-- Viết câu khôi phục ở đây\n\nSELECT id,\n       category,\n       price\nFROM products\nORDER BY id;"}>
+Cửa hàng chụp bảng `products` vào `products_sao_luu` trước khi đổi giá, rồi chạy nhầm câu đặt giá 99000 cho **mọi** sản phẩm, trong khi chỉ định đồng giá danh mục Trà. Viết câu khôi phục giá từ bản sao lưu cho mọi sản phẩm **không** thuộc danh mục Trà (giá 99000 của Trà là đúng ý, giữ nguyên). Giữ câu `SELECT` cuối: mã, danh mục, giá của mọi sản phẩm, sắp theo mã.
+
+```sql
+CREATE TABLE products_sao_luu AS
+SELECT *
+FROM products;
+
+UPDATE products
+SET price = 99000;
+
+UPDATE products
+SET price = (
+  SELECT s.price
+  FROM products_sao_luu AS s
+  WHERE s.id = products.id
+)
+WHERE category <> 'Trà';
+
+SELECT id,
+       category,
+       price
+FROM products
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="EXCEPT so sánh cả hàng, nên một hàng đã bị sửa sau lúc sao lưu vẫn bị coi là thiếu. Hãy so theo khóa chính của order_items." starter={"CREATE TABLE order_items_sao_luu AS\nSELECT *\nFROM order_items;\n\n-- Sau lúc sao lưu: khách của đơn 5 lấy thêm 1 gói bánh\nUPDATE order_items\nSET quantity = 3\nWHERE order_id = 5\n  AND product_id = 8;\n\n-- Xóa nhầm mọi món của khách 1\nDELETE FROM order_items\nWHERE order_id IN (\n  SELECT id\n  FROM orders\n  WHERE customer_id = 1\n);\n\n-- Câu khôi phục (đang lỗi)\nINSERT INTO order_items\nSELECT *\nFROM order_items_sao_luu\nEXCEPT\nSELECT *\nFROM order_items;\n\nSELECT COUNT(*) AS so_mon,\n       SUM(quantity * unit_price) AS tong_tien\nFROM order_items;"}>
+Sau lúc sao lưu, món bánh của đơn 5 được sửa số lượng từ 2 thành 3; rồi ai đó xóa nhầm mọi món thuộc các đơn của khách 1 (đơn ở mọi trạng thái). Câu khôi phục trong ô làm bài dùng `EXCEPT` (bài cơ bản 21) để chép các hàng của bản sao lưu chưa có trong bảng, nhưng chạy thì báo lỗi. Sửa câu khôi phục để bảng có lại các món bị xóa nhầm mà **giữ** số lượng mới của đơn 5. Giữ các câu phía trước và câu `SELECT` cuối (số món và tổng tiền của bảng).
+
+```sql
+CREATE TABLE order_items_sao_luu AS
+SELECT *
+FROM order_items;
+
+UPDATE order_items
+SET quantity = 3
+WHERE order_id = 5
+  AND product_id = 8;
+
+DELETE FROM order_items
+WHERE order_id IN (
+  SELECT id
+  FROM orders
+  WHERE customer_id = 1
+);
+
+INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+SELECT s.order_id,
+       s.product_id,
+       s.quantity,
+       s.unit_price
+FROM order_items_sao_luu AS s
+WHERE NOT EXISTS (
+  SELECT 1
+  FROM order_items AS oi
+  WHERE oi.order_id = s.order_id
+    AND oi.product_id = s.product_id
+);
+
+SELECT COUNT(*) AS so_mon,
+       SUM(quantity * unit_price) AS tong_tien
+FROM order_items;
+```
+</Exercise>
+
+<Exercise hint="Tìm vị trí của sự kiện Delete_rows đầu tiên; điểm dừng là sự kiện Anonymous_Gtid gần nhất đứng trước nó. Số transaction đã commit trước điểm dừng là số sự kiện Xid đứng trước nó." starter={"CREATE TABLE su_kien (pos INTEGER PRIMARY KEY, event_type TEXT, info TEXT);\nINSERT INTO su_kien VALUES\n  (158, 'Anonymous_Gtid', ''), (237, 'Query', 'BEGIN'), (314, 'Table_map', 'shop.orders'),\n  (377, 'Write_rows', ''), (442, 'Xid', 'COMMIT'),\n  (473, 'Anonymous_Gtid', ''), (552, 'Query', 'BEGIN'), (627, 'Table_map', 'shop.order_items'),\n  (687, 'Write_rows', ''), (739, 'Xid', 'COMMIT'),\n  (770, 'Anonymous_Gtid', ''), (849, 'Query', 'BEGIN'), (935, 'Table_map', 'shop.orders'),\n  (998, 'Update_rows', ''), (1085, 'Xid', 'COMMIT'),\n  (1116, 'Anonymous_Gtid', ''), (1195, 'Query', 'BEGIN'), (1270, 'Table_map', 'shop.order_items'),\n  (1330, 'Delete_rows', ''), (1960, 'Xid', 'COMMIT'),\n  (1991, 'Anonymous_Gtid', ''), (2070, 'Query', 'BEGIN'), (2147, 'Table_map', 'shop.orders'),\n  (2210, 'Write_rows', ''), (2275, 'Xid', 'COMMIT');\n\n-- Viết câu tìm điểm dừng ở đây"}>
+Bảng `su_kien` trong ô làm bài chép các sự kiện của `binlog.000003` ở phần binary log, cộng thêm transaction của một câu `INSERT` chạy **sau** câu xóa nhầm (cần giữ khi khôi phục, nhưng bài này chỉ tìm điểm dừng). Viết **một** câu truy vấn tìm điểm dừng cho `--stop-position`: vị trí của sự kiện `Anonymous_Gtid` gần nhất đứng **trước** sự kiện `Delete_rows` đầu tiên. Lấy 2 cột: vị trí dừng, số transaction sẽ được chạy lại (số sự kiện `Xid` có vị trí nhỏ hơn vị trí dừng). Câu phải tự tìm ra các con số từ bảng, không viết sẵn 1116.
+
+```sql
+CREATE TABLE su_kien (pos INTEGER PRIMARY KEY, event_type TEXT, info TEXT);
+INSERT INTO su_kien VALUES
+  (158, 'Anonymous_Gtid', ''), (237, 'Query', 'BEGIN'), (314, 'Table_map', 'shop.orders'),
+  (377, 'Write_rows', ''), (442, 'Xid', 'COMMIT'),
+  (473, 'Anonymous_Gtid', ''), (552, 'Query', 'BEGIN'), (627, 'Table_map', 'shop.order_items'),
+  (687, 'Write_rows', ''), (739, 'Xid', 'COMMIT'),
+  (770, 'Anonymous_Gtid', ''), (849, 'Query', 'BEGIN'), (935, 'Table_map', 'shop.orders'),
+  (998, 'Update_rows', ''), (1085, 'Xid', 'COMMIT'),
+  (1116, 'Anonymous_Gtid', ''), (1195, 'Query', 'BEGIN'), (1270, 'Table_map', 'shop.order_items'),
+  (1330, 'Delete_rows', ''), (1960, 'Xid', 'COMMIT'),
+  (1991, 'Anonymous_Gtid', ''), (2070, 'Query', 'BEGIN'), (2147, 'Table_map', 'shop.orders'),
+  (2210, 'Write_rows', ''), (2275, 'Xid', 'COMMIT');
+
+WITH diem_dung AS (
+  SELECT MAX(pos) AS vi_tri
+  FROM su_kien
+  WHERE event_type = 'Anonymous_Gtid'
+    AND pos < (
+      SELECT MIN(pos)
+      FROM su_kien
+      WHERE event_type = 'Delete_rows'
+    )
+)
+SELECT d.vi_tri AS vi_tri_dung,
+       (
+         SELECT COUNT(*)
+         FROM su_kien AS s
+         WHERE s.event_type = 'Xid'
+           AND s.pos < d.vi_tri
+       ) AS so_giao_dich
+FROM diem_dung AS d;
+```
+</Exercise>
+
+<Exercise hint="Đếm số món theo đơn ở bản sao lưu và ở bảng hiện tại (hai CTE), nối với orders và customers để lấy tên khách. Đơn mất hết món không còn hàng nào trong bảng hiện tại." starter={"CREATE TABLE order_items_sao_luu AS\nSELECT *\nFROM order_items;\n\n-- Xóa nhầm mọi món thuộc danh mục Trà\nDELETE FROM order_items\nWHERE product_id IN (\n  SELECT id\n  FROM products\n  WHERE category = 'Trà'\n);\n\n-- Viết câu so sánh ở đây"}>
+Sau một câu xóa nhầm mọi món thuộc danh mục Trà, cửa hàng cần báo cho từng khách có đơn bị ảnh hưởng. So sánh `order_items_sao_luu` với `order_items` hiện tại, và liệt kê các đơn (mọi trạng thái) có số món (số hàng trong `order_items`) **khác** nhau: 4 cột theo thứ tự, mã đơn, tên khách, số món trong bản sao lưu, số món hiện tại (0 nếu đơn mất hết món); sắp theo mã đơn.
+
+```sql
+CREATE TABLE order_items_sao_luu AS
+SELECT *
+FROM order_items;
+
+DELETE FROM order_items
+WHERE product_id IN (
+  SELECT id
+  FROM products
+  WHERE category = 'Trà'
+);
+
+WITH sao_luu AS (
+  SELECT order_id,
+         COUNT(*) AS so_mon
+  FROM order_items_sao_luu
+  GROUP BY order_id
+),
+hien_tai AS (
+  SELECT order_id,
+         COUNT(*) AS so_mon
+  FROM order_items
+  GROUP BY order_id
+)
+SELECT s.order_id,
+       c.name,
+       s.so_mon AS so_mon_sao_luu,
+       COALESCE(h.so_mon, 0) AS so_mon_hien_tai
+FROM sao_luu AS s
+JOIN orders AS o
+  ON o.id = s.order_id
+JOIN customers AS c
+  ON c.id = o.customer_id
+LEFT JOIN hien_tai AS h
+  ON h.order_id = s.order_id
+WHERE s.so_mon <> COALESCE(h.so_mon, 0)
+ORDER BY s.order_id;
+```
+</Exercise>
+
+Bài cuối của lộ trình gom mọi thứ lại thành một dự án: chuyển `shop` sang MySQL với đúng kiểu dữ liệu và collation, viết báo cáo, rồi tối ưu bằng index và `EXPLAIN`.

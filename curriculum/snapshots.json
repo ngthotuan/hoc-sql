@@ -2940,6 +2940,356 @@
       "hash": "f9e7ca9500ff"
     }
   ],
+  "mysql/11-transaction-isolation#5eaf912ecef0": [
+    {
+      "columns": [
+        "id",
+        "stock"
+      ],
+      "rows": 1,
+      "hash": "2f00a0ebeeb0"
+    },
+    {
+      "columns": [
+        "id",
+        "stock"
+      ],
+      "rows": 1,
+      "hash": "a6936c3be443"
+    }
+  ],
+  "mysql/11-transaction-isolation#7456aff8327b": [
+    {
+      "columns": [
+        "order_id",
+        "product_id",
+        "quantity"
+      ],
+      "rows": 1,
+      "hash": "5b70e00385db"
+    }
+  ],
+  "mysql/11-transaction-isolation#9fedbed35d55": [
+    {
+      "columns": [
+        "so_hang_doi"
+      ],
+      "rows": 1,
+      "hash": "e0cb2115120c"
+    },
+    {
+      "columns": [
+        "so_hang_doi"
+      ],
+      "rows": 1,
+      "hash": "668fcb3ee6f2"
+    },
+    {
+      "columns": [
+        "id",
+        "stock"
+      ],
+      "rows": 2,
+      "hash": "f379fe05a3f8"
+    }
+  ],
+  "mysql/11-transaction-isolation#a967da520005": [
+    {
+      "columns": [
+        "bang_moi"
+      ],
+      "rows": 1,
+      "hash": "668fcb3ee6f2"
+    },
+    {
+      "columns": [
+        "don_21"
+      ],
+      "rows": 1,
+      "hash": "668fcb3ee6f2"
+    }
+  ],
+  "mysql/12-lock-deadlock#b37c30fd2a33": [
+    {
+      "columns": [
+        "product_id",
+        "quantity"
+      ],
+      "rows": 3,
+      "hash": "568595b24e72"
+    }
+  ],
+  "mysql/12-lock-deadlock#b6efdcaa39af": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "661ab248830d"
+    },
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 1,
+      "hash": "b47b3a115507"
+    }
+  ],
+  "mysql/12-lock-deadlock#c59ec75f86b3": [
+    {
+      "columns": [
+        "id",
+        "stock"
+      ],
+      "rows": 2,
+      "hash": "a6051ac201d0"
+    }
+  ],
+  "mysql/12-lock-deadlock#fdad3e3d54d3": [
+    {
+      "columns": [
+        "id",
+        "status"
+      ],
+      "rows": 1,
+      "hash": "ad1b90e78d39"
+    },
+    {
+      "columns": [
+        "id",
+        "status"
+      ],
+      "rows": 1,
+      "hash": "d4b2ed3239e5"
+    }
+  ],
+  "mysql/13-procedure#1880ce947136": [
+    {
+      "columns": [
+        "ma",
+        "giam"
+      ],
+      "rows": 3,
+      "hash": "551ae1ce752a"
+    }
+  ],
+  "mysql/13-procedure#930d3f98e10c": [
+    {
+      "columns": [
+        "tong"
+      ],
+      "rows": 1,
+      "hash": "f7c1614004da"
+    }
+  ],
+  "mysql/13-procedure#ac74bc2eafff": [
+    {
+      "columns": [
+        "id",
+        "customer_id",
+        "product_id",
+        "quantity",
+        "unit_price"
+      ],
+      "rows": 1,
+      "hash": "f9be12693e8d"
+    }
+  ],
+  "mysql/13-procedure#ca759101cca2": [
+    {
+      "columns": [
+        "name",
+        "price",
+        "gia_giam"
+      ],
+      "rows": 3,
+      "hash": "f51cfa5e9b53"
+    }
+  ],
+  "mysql/14-trigger-event#459c24e8afdd": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "stock"
+      ],
+      "rows": 1,
+      "hash": "7121c0658fb2"
+    }
+  ],
+  "mysql/14-trigger-event#93d47e56c594": [
+    {
+      "columns": [
+        "gio_id",
+        "product_id"
+      ],
+      "rows": 3,
+      "hash": "ea4b57e823ab"
+    }
+  ],
+  "mysql/14-trigger-event#a735837eb49e": [
+    {
+      "columns": [
+        "id",
+        "ordered_on",
+        "status"
+      ],
+      "rows": 3,
+      "hash": "805e61714f2e"
+    }
+  ],
+  "mysql/14-trigger-event#aad8899c20f1": [
+    {
+      "columns": [
+        "product_id",
+        "gia_cu",
+        "gia_moi"
+      ],
+      "rows": 3,
+      "hash": "0aaa76d9a681"
+    }
+  ],
+  "mysql/15-user-quyen#1ccdf6cc29d3": [
+    {
+      "columns": [
+        "nguoi_nhan"
+      ],
+      "rows": 2,
+      "hash": "f96dabf6d350"
+    }
+  ],
+  "mysql/15-user-quyen#48a7727c094b": [
+    {
+      "columns": [
+        "thang",
+        "doanh_thu"
+      ],
+      "rows": 3,
+      "hash": "5b9e3237753b"
+    }
+  ],
+  "mysql/15-user-quyen#6c4ae255570a": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "city"
+      ],
+      "rows": 4,
+      "hash": "16fdf42ef44c"
+    }
+  ],
+  "mysql/15-user-quyen#b07cb15842fa": [
+    {
+      "columns": [
+        "id",
+        "ordered_on",
+        "status",
+        "name"
+      ],
+      "rows": 5,
+      "hash": "0ce7062c865f"
+    }
+  ],
+  "mysql/16-backup-replication#0d4cab155e20": [
+    {
+      "columns": [
+        "order_id",
+        "product_id",
+        "quantity",
+        "unit_price"
+      ],
+      "rows": 2,
+      "hash": "e5ef1b6913ce"
+    }
+  ],
+  "mysql/16-backup-replication#28157b56b2ee": [
+    {
+      "columns": [
+        "so_mon"
+      ],
+      "rows": 1,
+      "hash": "927b145d2601"
+    }
+  ],
+  "mysql/16-backup-replication#3ec7d1d190fb": [
+    {
+      "columns": [
+        "ban",
+        "so_mon",
+        "tong_tien"
+      ],
+      "rows": 2,
+      "hash": "a89d7539daac"
+    }
+  ],
+  "mysql/16-backup-replication#ff668d0dc8ab": [
+    {
+      "columns": [
+        "giao_dich",
+        "bat_dau",
+        "bang",
+        "thay_doi"
+      ],
+      "rows": 4,
+      "hash": "42ec7efa6803"
+    }
+  ],
+  "mysql/17-du-an#546fc8584906": [
+    {
+      "columns": [
+        "thang",
+        "so_don",
+        "doanh_thu"
+      ],
+      "rows": 8,
+      "hash": "daa0a60ea6c8"
+    }
+  ],
+  "mysql/17-du-an#864eb9d46dfa": [
+    {
+      "columns": [
+        "id",
+        "parent",
+        "notused",
+        "detail"
+      ],
+      "rows": 3,
+      "hash": "83f9f5413b8b"
+    }
+  ],
+  "mysql/17-du-an#d32081252b6b": [
+    {
+      "columns": [
+        "ten_dai_nhat",
+        "tp_dai_nhat",
+        "email_dai_nhat"
+      ],
+      "rows": 1,
+      "hash": "01af185a29fc"
+    },
+    {
+      "columns": [
+        "status",
+        "so_don"
+      ],
+      "rows": 4,
+      "hash": "367e00d2ac35"
+    },
+    {
+      "columns": [
+        "ngay_loi"
+      ],
+      "rows": 1,
+      "hash": "668fcb3ee6f2"
+    }
+  ],
   "postgres/01-gioi-thieu#488b80633d7c": [
     {
       "columns": [

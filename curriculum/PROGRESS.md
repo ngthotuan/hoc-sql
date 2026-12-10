@@ -2,7 +2,7 @@
 
 > File này do `npm run validate` tự sinh từ `syllabus.json`. Đừng sửa tay.
 
-**Bài cần làm tiếp theo:** `mysql/11-transaction-isolation` (Transaction và mức cô lập trong InnoDB), trạng thái: Chưa viết
+**Đã viết xong toàn bộ lộ trình.**
 
 ## SQL từ con số 0: 33/33 bài xong
 
@@ -72,7 +72,7 @@
 | 24 | Thiết kế nâng cao | Phân vùng bảng | Xong |
 | 25 | Tổng kết | Dự án: hệ thống đơn hàng trên PostgreSQL | Xong |
 
-## MySQL chuyên sâu: 10/17 bài xong
+## MySQL chuyên sâu: 17/17 bài xong
 
 | # | Module | Bài | Trạng thái |
 |---|---|---|---|
@@ -86,10 +86,10 @@
 | 8 | Bên trong InnoDB | Index và EXPLAIN trong MySQL | Xong |
 | 9 | Tính năng MySQL 8 | Kiểu JSON trong MySQL | Xong |
 | 10 | Tính năng MySQL 8 | CTE và window function trong MySQL 8 | Xong |
-| 11 | Đồng thời | Transaction và mức cô lập trong InnoDB | Chưa viết |
-| 12 | Đồng thời | Khóa và deadlock trong InnoDB | Chưa viết |
-| 13 | Đối tượng trong database | Stored procedure và function | Chưa viết |
-| 14 | Đối tượng trong database | Trigger và Event Scheduler | Chưa viết |
-| 15 | Vận hành | Người dùng và phân quyền | Chưa viết |
-| 16 | Vận hành | Sao lưu và replication | Chưa viết |
-| 17 | Tổng kết | Dự án: chuyển dataset sang MySQL và tối ưu | Chưa viết |
+| 11 | Đồng thời | Transaction và mức cô lập trong InnoDB | Xong |
+| 12 | Đồng thời | Khóa và deadlock trong InnoDB | Xong |
+| 13 | Đối tượng trong database | Stored procedure và function | Xong |
+| 14 | Đối tượng trong database | Trigger và Event Scheduler | Xong |
+| 15 | Vận hành | Người dùng và phân quyền | Xong |
+| 16 | Vận hành | Sao lưu và replication | Xong |
+| 17 | Tổng kết | Dự án: chuyển dataset sang MySQL và tối ưu | Xong |

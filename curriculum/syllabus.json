@@ -1405,8 +1405,13 @@
         "Gap lock, next-key lock chống phantom",
         "So sánh với PostgreSQL"
       ],
-      "introduces": [],
-      "status": "planned"
+      "introduces": [
+        "FOR UPDATE",
+        "FOR SHARE",
+        "SAVEPOINT"
+      ],
+      "status": "done",
+      "recap": "Người học dùng transaction trên MySQL: autocommit mặc định, START TRANSACTION hoặc BEGIN (không có BEGIN TRANSACTION), COMMIT/ROLLBACK, SAVEPOINT tên và ROLLBACK TO SAVEPOINT tên (hủy một phần, giữ transaction mở); lệnh đổi cấu trúc (CREATE/ALTER/DROP TABLE) tự chốt transaction trên MySQL (khác SQLite, PostgreSQL). Biết bốn mức cô lập và InnoDB mặc định REPEATABLE READ (@@transaction_isolation; PostgreSQL mặc định READ COMMITTED): SELECT thường đọc theo ảnh chụp (snapshot/consistent read, lấy ở lần đọc đầu, nhờ undo log, không khóa) nên đọc lại ra cùng giá trị; câu ghi và câu đọc có khóa (SELECT … FOR SHARE khóa S, FOR UPDATE khóa X, giữ tới hết transaction) đọc bản mới nhất đã chốt (120 − 10 − 5 = 105; PostgreSQL ở cùng mức báo could not serialize access), nên trong cùng transaction đọc thường và đọc có khóa có thể thấy khác nhau (hàng ma). Tránh mất cập nhật (đọc rồi tự tính rồi ghi đè) bằng câu ghi có điều kiện (stock = stock - n WHERE … AND stock >= n, kiểm số hàng bị ảnh hưởng; CHANGES() của SQLite). Hiểu gap lock và next-key lock trên mục index (performance_schema.data_locks: IX, X, X,GAP, X,GAP,INSERT_INTENTION, X,REC_NOT_GAP), chặn INSERT vào khoảng bị khóa tới hết transaction (ERROR 1205 Lock wait timeout exceeded, innodb_lock_wait_timeout mặc định 50); không có index thì khóa mọi khoảng. READ COMMITTED hầu như không dùng gap lock và lấy ảnh chụp mới mỗi câu; transaction mở lâu giữ undo log và khóa."
     },
     {
       "id": "mysql/12-lock-deadlock",
@@ -1418,8 +1423,14 @@
         "Đọc thông tin deadlock trong SHOW ENGINE INNODB STATUS",
         "Cách giảm deadlock trong ứng dụng"
       ],
-      "introduces": [],
-      "status": "planned"
+      "introduces": [
+        "RETURNING",
+        "SKIP LOCKED",
+        "NOWAIT",
+        "LOCK TABLES"
+      ],
+      "status": "done",
+      "recap": "Người học biết khóa hàng S (FOR SHARE, nhiều phiên cùng giữ) và X (UPDATE, DELETE, FOR UPDATE, loại trừ), giữ tới hết transaction, nằm trên mục index câu lệnh đi qua (không có index phù hợp thì khóa mọi hàng quét). Làm hàng đợi công việc bằng FOR UPDATE SKIP LOCKED (bỏ qua hàng đang khóa), NOWAIT (ERROR 3572 ngay), hoặc nhận việc bằng một câu ghi có điều kiện trạng thái cũ (SQLite/PostgreSQL: truy vấn con + RETURNING; MySQL: UPDATE … ORDER BY … LIMIT 1 vì truy vấn con đọc chính bảng đang ghi gây ERROR 1093; biết mã vừa nhận bằng id = LAST_INSERT_ID(id) hoặc mẫu SKIP LOCKED). Biết LOCK TABLES … WRITE chặn cả SELECT, metadata lock khiến ALTER TABLE chờ transaction đang dùng bảng và chặn các câu mới sau nó (lock_wait_timeout, INNODB_TRX). Hiểu deadlock: InnoDB phát hiện ngay, hủy toàn bộ transaction nạn nhân (ERROR 1213, kể cả câu đã chạy trước), khác 1205 chỉ hủy câu lỗi; đọc SHOW ENGINE INNODB STATUS phần LATEST DETECTED DEADLOCK (câu đang chạy, khóa giữ, khóa chờ, hex khóa chính, WE ROLL BACK TRANSACTION), innodb_print_all_deadlocks. Giảm deadlock: khóa theo cùng thứ tự (mã tăng dần), transaction ngắn, gộp thành một câu (UPDATE … SET … CASE), có index cho câu ghi, luôn ROLLBACK và chạy lại cả transaction."
     },
     {
       "id": "mysql/13-procedure",
@@ -1434,9 +1445,17 @@
       "introduces": [
         "CREATE PROCEDURE",
         "CALL",
-        "DELIMITER"
+        "DELIMITER",
+        "CREATE FUNCTION",
+        "RETURNS",
+        "DECLARE",
+        "SIGNAL",
+        "RESIGNAL",
+        "HANDLER",
+        "DETERMINISTIC"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học viết stored procedure trên MySQL: DELIMITER // để thân nhiều câu, CREATE PROCEDURE với tham số IN/OUT (tiền tố p_, biến v_ để tránh trùng tên cột: WHERE id = id sửa mọi hàng), CALL và biến @ nhận OUT; DECLARE biến cục bộ (NULL nếu không DEFAULT; SELECT … INTO không thấy hàng thì giữ nguyên), mọi DECLARE đứng đầu khối, biến trước handler; câu lệnh IF … THEN … END IF (khác hàm IF(), chỉ trong thân), WHILE … DO … END WHILE, LPAD. Tự báo lỗi bằng SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT (ERROR 1644), xử lý lỗi bằng DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END (SIGNAL không tự ROLLBACK, transaction và khóa còn mở nếu không có handler). Viết CREATE FUNCTION … RETURNS … DETERMINISTIC (thiếu khi bật binlog: ERROR 1418; không dùng được trong functional index: ERROR 3758); rows affected của CALL là của câu cuối chạy trong procedure. Biết procedure chạy với quyền definer (SQL SECURITY DEFINER), vòng lặp thường thay được bằng một câu theo tập hợp (CTE đệ quy), và cân nhắc khi nào để logic trong database hay trong ứng dụng; SQLite không có procedure."
     },
     {
       "id": "mysql/14-trigger-event",
@@ -1448,9 +1467,20 @@
         "Chạy tác vụ định kỳ với CREATE EVENT"
       ],
       "introduces": [
-        "CREATE EVENT"
+        "CREATE EVENT",
+        "CREATE TRIGGER",
+        "BEFORE",
+        "AFTER",
+        "FOR EACH ROW",
+        "NEW",
+        "OLD",
+        "INTERVAL",
+        "CURRENT_DATE",
+        "RAISE",
+        "CURRENT_TIMESTAMP"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học viết trigger trên MySQL: CREATE TRIGGER tên BEFORE/AFTER INSERT/UPDATE/DELETE ON bảng FOR EACH ROW, thân nhiều câu trong BEGIN … END với DELIMITER; NEW và OLD (BEFORE sửa được NEW, AFTER chỉ đọc); ghi lịch sử giá (AFTER UPDATE, so NEW.price <> OLD.price, dùng <=> khi có NULL), chặn giảm giá bằng SIGNAL (ERROR 1644, cả câu gốc bị hủy kể cả hàng đã ghi), gán giá bán bằng BEFORE INSERT (CHECK được kiểm sau BEFORE trigger). Giới hạn riêng của MySQL so với SQLite: trigger không sửa được chính bảng của nó (ERROR 1442), CASCADE của khóa ngoại không kích hoạt trigger (nhật ký 1 hàng so với 3 hàng ở SQLite); không COMMIT/ROLLBACK trong trigger (1422), không CREATE OR REPLACE (xóa rồi tạo lại), nhiều trigger cùng sự kiện chạy theo thứ tự tạo (FOLLOWS/PRECEDES). SQLite dùng WHEN và RAISE(ABORT/IGNORE). Event Scheduler (bật sẵn từ 8.0): CREATE EVENT … ON SCHEDULE AT CURRENT_TIMESTAMP + INTERVAL … (một lần, tự xóa sau khi chạy; thời điểm đã qua thì Note 1588 và xóa ngay) hoặc EVERY n DAY/WEEK STARTS …; lịch tính theo time_zone của phiên lúc tạo (cột TIME_ZONE của information_schema.EVENTS, mặc định SYSTEM = UTC trong container); SHOW EVENTS, ALTER EVENT … DISABLE, DROP EVENT. Cuối bài có khung dọn trigger/event và dặn nạp lại shop.mysql.sql. Bài tập: trigger trừ tồn kho, lịch sử trạng thái đơn, sửa trigger dùng OLD trong BEFORE INSERT (RAISE(IGNORE) khi vượt tồn), báo cáo lịch sử giá bằng CTE; câu hỏi viết tay tạo event theo giờ Việt Nam."
     },
     {
       "id": "mysql/15-user-quyen",
@@ -1463,9 +1493,14 @@
         "Nguyên tắc quyền tối thiểu cho ứng dụng"
       ],
       "introduces": [
-        "CREATE USER"
+        "CREATE USER",
+        "GRANT",
+        "REVOKE",
+        "CREATE ROLE",
+        "SET ROLE"
       ],
-      "status": "planned"
+      "status": "done",
+      "recap": "Người học tạo tài khoản MySQL 'tên'@'host' bằng CREATE USER … IDENTIFIED BY (% là mọi nơi; 'localhost' và '%' là hai tài khoản, MySQL chọn host cụ thể nhất; USER() là nơi kết nối thật, CURRENT_USER() là tài khoản được dùng; Docker qua 127.0.0.1 hiện IP gateway), cấp quyền bằng GRANT ở các mức *.*, shop.*, bảng, cột (cột, …), EXECUTE ON PROCEDURE; REVOKE … FROM thu hồi đúng phạm vi đã cấp (ERROR 1147 khi trừ một bảng khỏi quyền shop.*); xem bằng SHOW GRANTS FOR; bị từ chối: 1142 (bảng), 1143 (cột), 1044 (database). Gom quyền bằng CREATE ROLE, GRANT 'role' TO …, nhưng role phải bật: SET ROLE, SET DEFAULT ROLE (CURRENT_ROLE() NONE là chưa bật). Dùng view (SQL SECURITY DEFINER) để giới hạn cột, hàng, hoặc chỉ cho xem số tổng hợp. Biết quyền nằm trong bảng mysql.*, nạp vào bộ nhớ (không sửa thẳng); với kết nối đang mở, quyền bảng/cột có tác dụng ngay, quyền database ở lần USE sau, quyền toàn server ở kết nối mới; quyền mức rộng đè giới hạn mức hẹp. Nguyên tắc quyền tối thiểu: mỗi ứng dụng một tài khoản, không root, không quyền đổi cấu trúc, giới hạn host, rà soát qua information_schema.*_PRIVILEGES (rà soát bằng SQL: NOT EXISTS theo cùng người nhận và phạm vi)."
     },
     {
       "id": "mysql/16-backup-replication",
@@ -1477,8 +1512,9 @@
         "Binary log và point-in-time recovery",
         "Replication nguồn–bản sao ở mức khái niệm"
       ],
-      "introduces": [],
-      "status": "planned"
+      "introduces": ["SHOW BINARY LOGS", "SHOW BINLOG EVENTS", "CHANGE REPLICATION SOURCE", "START REPLICA"],
+      "status": "done",
+      "recap": "Người học sao lưu shop bằng mysqldump --single-transaction --routines --triggers --events --source-data=2 --flush-logs (ảnh chụp REPEATABLE READ, khóa toàn server chỉ chốc lát lúc đầu; không có --single-transaction thì khóa suốt lúc dump), chép file ra khỏi máy chạy database. Tình huống: sau sao lưu có đơn 21, đơn 19 đã giao, rồi DELETE FROM order_items nhầm (35 hàng). Binary log (binlog): SHOW BINARY LOGS, SHOW BINLOG EVENTS (Anonymous_Gtid/BEGIN/Table_map/Write_rows/Update_rows/Delete_rows/Xid, vị trí byte), tóm tắt transaction bằng tổng lũy kế trong ô SQLite. Nạp lại bản sao lưu thì mất đơn 21; khôi phục tới một thời điểm bằng mysqlbinlog --start-position (từ file sao lưu) --stop-position (Anonymous_Gtid của transaction xóa nhầm), dừng giữa transaction thì mysqlbinlog tự ROLLBACK. Khôi phục một phần bằng CREATE TABLE … AS SELECT + INSERT … SELECT … NOT EXISTS theo khóa chính, kiểm tra bằng đếm hàng và tổng tiền (CHECKSUM TABLE). Replication: hai container hoc-nguon/hoc-bansao trong mạng Docker, server-id, GTID, CHANGE REPLICATION SOURCE TO … SOURCE_AUTO_POSITION, START REPLICA, SHOW REPLICA STATUS, super_read_only (ERROR 1290); câu xóa nhầm cũng sang bản sao, nên bản sao (replica) không phải bản sao lưu (backup). Bên trong: redo log của InnoDB khác binlog, commit hai bước, binlog_format ROW, sync_binlog 1, hạn 30 ngày, replication bất đồng bộ. Bài tập: khôi phục giá trừ Trà, sửa câu khôi phục dùng EXCEPT thành NOT EXISTS theo khóa chính, tìm điểm dừng trong bảng sự kiện, so số món theo đơn giữa bản sao lưu và hiện tại."
     },
     {
       "id": "mysql/17-du-an",
@@ -1490,7 +1526,9 @@
         "Viết báo cáo và tối ưu bằng index, EXPLAIN"
       ],
       "introduces": [],
-      "status": "planned"
+      "status": "done",
+      "recap": "Bài dự án tổng kết lộ trình MySQL. Phần 1: đo dữ liệu trước khi chuyển (độ dài lớn nhất, giá trị trạng thái, ngày sai dạng bằng NOT LIKE '____-__-__'), tạo database shop2 với utf8mb4 và collation ghi rõ; shop2.customers với name utf8mb4_vi_0900_ai_ci (Dương trước Đặng; chỉ bỏ qua dấu thanh nên 'nguyen thu ha' không khớp), email UNIQUE theo 0900_ai_ci (chặn email khác hoa thường), khóa ngoại tự tham chiếu referred_by (chép ORDER BY id); shop2.orders với ENUM, CHECK, INDEX trong CREATE TABLE, khóa ngoại; chép bằng INSERT … SELECT theo thứ tự khóa ngoại; thử chặn (1062, 1265, 3819, 1452; 'da giao' được ENUM nhận do ai_ci); DROP DATABASE. Phần 2: báo cáo doanh thu theo tháng (STRFTIME → DATE_FORMAT, giá lúc bán, COUNT(DISTINCT)). Phần 3: EXPLAIN tìm type ALL trên orders_big, index phủ (status, ordered_on, customer_id, total) theo thứ tự bằng/khoảng/cột đọc, range + Using index, EXPLAIN ANALYZE 27 ms → 8 ms; LIMIT cần cột phá hòa (kết quả đổi theo index). 9 bài tập: email trùng sau TRIM/LOWER (NO PAD), đổi định dạng ngày, trạng thái lạ, sửa báo cáo dùng giá hiện tại, NOT EXISTS, tỷ trọng danh mục, sản phẩm đứng đầu mỗi danh mục, lũy kế + LAG theo tháng, orders_big tháng 10/2025 với khoảng nửa mở.",
+      "kind": "project"
     }
   ]
 }

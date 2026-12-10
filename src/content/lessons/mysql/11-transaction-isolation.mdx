@@ -1,0 +1,400 @@
+---
+title: Transaction và mức cô lập trong InnoDB
+description: "Dùng transaction trên MySQL (START TRANSACTION, SAVEPOINT, lệnh tự chốt), hiểu mức cô lập mặc định REPEATABLE READ của InnoDB: đọc theo ảnh chụp, câu ghi đọc bản mới nhất, và gap lock, next-key lock chặn hàng ma; so sánh với PostgreSQL."
+order: 11
+---
+
+Hai nhân viên kho cùng sửa tồn kho của Cà phê phin nhôm trong cùng một phút: một người trừ 10 cái vừa đóng gói, người kia trừ 5 cái bán tại quầy. Bài cơ bản 30 đã giới thiệu transaction (giao dịch) và ACID với một người dùng duy nhất. Khi có **nhiều kết nối** cùng đọc ghi, câu hỏi trở thành: mỗi người thấy dữ liệu nào, và hai người cùng sửa một hàng (row) thì ai thắng?
+
+Bài này trả lời cho InnoDB, storage engine (bộ máy lưu trữ) mặc định của MySQL (bài 7). Ô thực hành SQLite chỉ có một kết nối, nên các tình huống hai phiên (session) được trình bày bằng bảng dòng thời gian, với kết quả lấy từ hai phiên MySQL 8.4 chạy song song thật. Ô thực hành dùng cho phần cú pháp transaction và các cách viết câu ghi an toàn.
+
+## Transaction trong MySQL
+
+MySQL mặc định ở chế độ **autocommit**: mỗi câu lệnh (statement) tự là một transaction và được chốt ngay (biến `@@autocommit` bằng 1). Muốn gom nhiều câu, mở transaction bằng `START TRANSACTION` (hoặc `BEGIN`), rồi kết thúc bằng `COMMIT` hay `ROLLBACK`, như bài cơ bản 30. Khác SQLite một chút: MySQL **không** nhận `BEGIN TRANSACTION` (báo lỗi cú pháp); chỉ `BEGIN` hoặc `START TRANSACTION`.
+
+<Playground>
+```sql
+BEGIN;
+UPDATE products
+SET stock = stock - 10
+WHERE id = 1;
+SELECT id, stock
+FROM products
+WHERE id = 1;
+ROLLBACK;
+SELECT id, stock
+FROM products
+WHERE id = 1;
+```
+</Playground>
+
+Ô thực hành hiện hai bảng kết quả (result set). Bảng đầu, trong transaction, cho tồn kho phin nhôm là 110: một transaction luôn thấy thay đổi của chính nó. Bảng sau, chạy sau `ROLLBACK`, cho lại 120.
+
+## Lệnh đổi cấu trúc tự chốt transaction
+
+Bài cơ bản 30 đã nhắc một khác biệt lớn: trên MySQL, các lệnh đổi cấu trúc như `CREATE TABLE`, `ALTER TABLE`, `DROP TABLE` **tự chốt** (implicit commit) transaction đang mở trước khi chạy. Ví dụ:
+
+<MySQL>
+```sql
+START TRANSACTION;
+INSERT INTO orders (id, customer_id, ordered_on, status) VALUES (21, 12, '2025-11-20', 'chờ xác nhận');
+CREATE TABLE ghi_chu_don (order_id INT PRIMARY KEY, ghi_chu VARCHAR(100));
+ROLLBACK;
+SELECT id, customer_id
+FROM orders
+WHERE id = 21;
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 1 row affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
++----+-------------+
+| id | customer_id |
++----+-------------+
+| 21 |          12 |
++----+-------------+
+1 row in set
+```
+</MySQL>
+
+`ROLLBACK` chạy không báo lỗi, nhưng đơn 21 vẫn còn: `CREATE TABLE` đã chốt câu `INSERT` trước nó, và sau đó không còn transaction nào để hủy. Bảng `ghi_chu_don` cũng còn. SQLite (và PostgreSQL) thì hủy được cả hai:
+
+<Playground>
+```sql
+BEGIN;
+INSERT INTO orders (id, customer_id, ordered_on, status) VALUES (21, 12, '2025-11-20', 'chờ xác nhận');
+CREATE TABLE ghi_chu_don (order_id INTEGER PRIMARY KEY, ghi_chu TEXT);
+ROLLBACK;
+SELECT COUNT(*) AS bang_moi
+FROM sqlite_master
+WHERE name = 'ghi_chu_don';
+SELECT COUNT(*) AS don_21
+FROM orders
+WHERE id = 21;
+```
+</Playground>
+
+Cả hai số đều là 0: không có bảng `ghi_chu_don`, không có đơn 21. Trên MySQL, đừng trộn lệnh đổi cấu trúc với câu ghi dữ liệu trong cùng một transaction; chạy thay đổi cấu trúc riêng, trước hoặc sau.
+
+## SAVEPOINT: hủy một phần transaction
+
+Đôi khi chỉ muốn hủy **một phần** việc đã làm trong transaction. `SAVEPOINT tên` đánh dấu một điểm; `ROLLBACK TO SAVEPOINT tên` hủy mọi thay đổi sau điểm đó nhưng giữ transaction mở và giữ phần trước nó. SQLite và MySQL viết giống nhau:
+
+<Playground>
+```sql
+BEGIN;
+INSERT INTO orders (id, customer_id, ordered_on, status) VALUES (21, 12, '2025-11-20', 'chờ xác nhận');
+SAVEPOINT them_mon;
+INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (21, 7, 1, 390000);
+ROLLBACK TO SAVEPOINT them_mon;
+INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (21, 6, 2, 140000);
+COMMIT;
+SELECT order_id,
+       product_id,
+       quantity
+FROM order_items
+WHERE order_id = 21;
+```
+</Playground>
+
+Chị Yến (khách 12) đặt đơn 21, định lấy trà sen (sản phẩm 7) rồi đổi ý sang 2 gói trà ô long (sản phẩm 6). `ROLLBACK TO SAVEPOINT them_mon` chỉ hủy món trà sen; đơn 21 vẫn còn, và món trà ô long được thêm sau đó. Kết quả có một hàng: đơn 21, sản phẩm 6, số lượng 2.
+
+## Mức cô lập và đọc theo ảnh chụp
+
+Chuẩn SQL có bốn **mức cô lập** (isolation level), từ lỏng tới chặt: `READ UNCOMMITTED`, `READ COMMITTED`, `REPEATABLE READ`, `SERIALIZABLE`. `READ UNCOMMITTED` thấy cả thay đổi người khác chưa chốt; `READ COMMITTED` chỉ thấy cái đã chốt, nhưng mỗi câu thấy những gì vừa được chốt nên đọc lại một hàng có thể ra khác; `REPEATABLE READ` đọc lại ra như cũ; `SERIALIZABLE` cho kết quả như thể các transaction chạy lần lượt. InnoDB mặc định dùng **`REPEATABLE READ`** (`SELECT @@transaction_isolation;` cho `REPEATABLE-READ`); PostgreSQL mặc định `READ COMMITTED`. Đổi cho transaction kế tiếp bằng `SET TRANSACTION ISOLATION LEVEL READ COMMITTED;`.
+
+Với `REPEATABLE READ`, câu `SELECT` thường trong một transaction đọc theo **ảnh chụp** (snapshot; MySQL gọi kiểu đọc này là consistent read): InnoDB chụp danh sách các transaction đã chốt ở lần đọc đầu tiên, và mọi lần đọc sau trong cùng transaction đều thấy đúng ảnh chụp đó, bỏ qua những gì người khác chốt sau. Hai phiên chạy song song trên MySQL 8.4, phiên A là nhân viên quầy, phiên B là nhân viên kho:
+
+| Thời điểm | Phiên A | Phiên B | Kết quả |
+|---|---|---|---|
+| 1 | `START TRANSACTION;` | | |
+| 2 | `SELECT stock FROM products WHERE id = 1;` | | A thấy **120** |
+| 3 | | `UPDATE products SET stock = stock - 10 WHERE id = 1;` (tự chốt) | B thấy 110 |
+| 4 | `SELECT stock FROM products WHERE id = 1;` | | A vẫn thấy **120** |
+
+Ở thời điểm 4, B đã chốt 110, nhưng A vẫn đọc 120, cùng con số như lần đọc đầu. Đó là ý nghĩa của "repeatable read": trong một transaction, đọc lại cùng một hàng thì ra cùng giá trị. Báo cáo dài chạy trong một transaction sẽ thấy dữ liệu nhất quán tại một thời điểm, dù người khác đang ghi. InnoDB làm được điều này mà không khóa (lock) gì: nó giữ các phiên bản cũ của hàng trong **undo log** và dựng lại phiên bản phù hợp với ảnh chụp của A.
+
+## Câu ghi đọc bản mới nhất
+
+Tiếp tục tình huống trên: A bán 5 cái và trừ tồn kho.
+
+| Thời điểm | Phiên A | Kết quả |
+|---|---|---|
+| 5 | `UPDATE products SET stock = stock - 5 WHERE id = 1;` | `1 row affected` |
+| 6 | `SELECT stock FROM products WHERE id = 1;` | A thấy **105** |
+| 7 | `COMMIT;` | |
+
+A vừa thấy 120 ở thời điểm 4, nhưng sau câu `UPDATE` lại thấy 105, không phải 115. Lý do: câu ghi (`UPDATE`, `DELETE`) của InnoDB **không** dùng ảnh chụp; nó khóa hàng và đọc **bản mới nhất đã chốt** (110, của B), rồi trừ 5. Sau đó A thấy chính thay đổi của mình. Cả hai lần trừ đều có tác dụng: 120 − 10 − 5 = 105. Không ai mất phần của ai.
+
+PostgreSQL xử lý cùng tình huống khác hẳn: ở mức `REPEATABLE READ`, câu `UPDATE` của A gặp một hàng đã bị B sửa sau ảnh chụp của A, nên PostgreSQL báo lỗi `could not serialize access due to concurrent update` và ứng dụng phải chạy lại transaction. Nếu bạn đã học lộ trình PostgreSQL (bài 16), đây là chỗ khác đã được hẹn ở đó: cùng tên `REPEATABLE READ`, InnoDB chọn "ghi lên bản mới nhất", PostgreSQL chọn "báo lỗi để bạn làm lại".
+
+Cách InnoDB làm có một cái bẫy nếu ứng dụng **đọc rồi tự tính**. Giả sử ứng dụng của A đọc 120, tự tính 120 − 5 = 115, rồi ghi `UPDATE products SET stock = 115 WHERE id = 1;`. Câu này ghi đè số 110 của B: phần trừ 10 của kho biến mất (lost update, mất cập nhật). Cách tránh: để database tự tính trên bản mới nhất (`stock = stock - 5`), và gộp luôn điều kiện (condition) kiểm tra vào câu ghi:
+
+<Playground>
+```sql
+UPDATE products
+SET stock = stock - 5
+WHERE id = 1
+  AND stock >= 5;
+SELECT CHANGES() AS so_hang_doi;
+UPDATE products
+SET stock = stock - 5
+WHERE id = 5
+  AND stock >= 5;
+SELECT CHANGES() AS so_hang_doi;
+SELECT id, stock
+FROM products
+WHERE id IN (1, 5);
+```
+</Playground>
+
+`CHANGES()` của SQLite cho biết câu ghi vừa rồi sửa mấy hàng. Phin nhôm (sản phẩm 1) đủ hàng: câu đầu sửa 1 hàng, tồn kho còn 115. Bình giữ nhiệt (sản phẩm 5) đang hết hàng: điều kiện `stock >= 5` sai, câu thứ hai sửa 0 hàng, tồn kho vẫn 0, không bao giờ âm. Ứng dụng đọc số hàng bị ảnh hưởng (MySQL in `Rows matched: 0  Changed: 0`) để biết bán được hay không. Trên MySQL, cách khác là đọc bằng `SELECT … FOR UPDATE`: câu đọc này cũng đọc bản mới nhất và khóa hàng tới khi transaction kết thúc, nên người khác phải chờ.
+
+## Hàng ma, gap lock và next-key lock
+
+Trước khi đi tiếp, cần hai cách đọc mới của MySQL, gọi là **câu đọc có khóa** (locking read):
+
+- `SELECT … FOR SHARE` khóa **chia sẻ** (shared, S) các hàng đọc được: người khác vẫn đọc và vẫn `FOR SHARE` được, nhưng không sửa được.
+- `SELECT … FOR UPDATE` khóa **độc quyền** (exclusive, X): người khác muốn khóa hay sửa các hàng đó đều phải chờ.
+
+Cả hai đọc **bản mới nhất đã chốt** (giống câu ghi, không dùng ảnh chụp) và giữ khóa tới khi transaction kết thúc. Cách dùng hay gặp nhất là đọc rồi sửa cùng một hàng trong một transaction, với `FOR UPDATE` để không ai chen vào giữa:
+
+<MySQL>
+```sql
+START TRANSACTION;
+SELECT id, stock
+FROM products
+WHERE id = 1
+FOR UPDATE;
+UPDATE products
+SET stock = stock - 5
+WHERE id = 1;
+COMMIT;
+SELECT id, stock
+FROM products
+WHERE id IN (1, 2)
+FOR SHARE;
+```
+
+```text
+Query OK, 0 rows affected
+
++----+-------+
+| id | stock |
++----+-------+
+|  1 |   120 |
++----+-------+
+1 row in set
+
+Query OK, 1 row affected
+Rows matched: 1  Changed: 1  Warnings: 0
+
+Query OK, 0 rows affected
+
++----+-------+
+| id | stock |
++----+-------+
+|  1 |   115 |
+|  2 |    80 |
++----+-------+
+2 rows in set
+```
+</MySQL>
+
+Từ lúc câu `FOR UPDATE` đọc được 120 tới lúc `COMMIT`, phiên khác muốn sửa phin nhôm phải chờ, nên con số 120 mà ứng dụng vừa đọc vẫn đúng khi nó trừ 5. Câu `FOR SHARE` cuối (ngoài transaction, nên mỗi câu tự chốt và khóa nhả ngay) đọc tồn kho mới: 115 và 80. Bài 12 sẽ đi sâu vào các loại khóa.
+
+**Hàng ma** (phantom) là hàng mới xuất hiện giữa hai lần đọc cùng một điều kiện. Với `SELECT` thường, ảnh chụp đã chặn nó. Nhưng câu đọc có khóa và câu ghi đọc bản mới nhất, và ở đó hàng ma lộ ra:
+
+| Thời điểm | Phiên A | Phiên B | Kết quả |
+|---|---|---|---|
+| 1 | `START TRANSACTION;` | | |
+| 2 | `SELECT COUNT(*) FROM orders WHERE customer_id = 10;` | | A thấy **0** |
+| 3 | | `INSERT INTO orders (id, customer_id, …) VALUES (21, 10, …);` (tự chốt) | |
+| 4 | `SELECT COUNT(*) FROM orders WHERE customer_id = 10;` | | A vẫn thấy **0** |
+| 5 | `SELECT COUNT(*) FROM orders WHERE customer_id = 10 FOR SHARE;` | | A thấy **1** |
+| 6 | `UPDATE orders SET status = 'đã hủy' WHERE customer_id = 10;` | | `1 row affected`: A sửa đơn 21 của B |
+
+Cùng một transaction, cùng điều kiện, `SELECT` thường thấy 0 đơn còn `SELECT … FOR SHARE` thấy 1 đơn, và câu `UPDATE` sửa luôn đơn mà `SELECT` thường của A không thấy. Đây là đặc điểm của InnoDB cần nhớ khi trộn đọc thường với đọc có khóa.
+
+Để câu đọc có khóa không bị hàng ma ngay trong lúc transaction còn mở, InnoDB khóa cả **khoảng trống** giữa các giá trị trong index (chỉ mục), không chỉ các hàng tìm thấy. Khóa khoảng trống gọi là **gap lock**; khóa một hàng cộng khoảng trống ngay trước nó gọi là **next-key lock**, kiểu khóa mặc định của InnoDB ở `REPEATABLE READ`. Thử với chị Mai Anh (khách 8), người chưa có đơn nào:
+
+| Thời điểm | Phiên A | Phiên B | Kết quả |
+|---|---|---|---|
+| 1 | `START TRANSACTION;` | | |
+| 2 | `SELECT id, status FROM orders WHERE customer_id = 8 FOR UPDATE;` | | `Empty set` |
+| 3 | | `SET SESSION innodb_lock_wait_timeout = 2;` | |
+| 4 | | `INSERT INTO orders (id, customer_id, …) VALUES (21, 8, …);` | B **chờ**, sau 2 giây: `ERROR 1205 (HY000): Lock wait timeout exceeded; try restarting transaction` |
+| 5 | | `INSERT INTO orders (id, customer_id, …) VALUES (22, 10, …);` | `1 row affected` ngay |
+| 6 | `COMMIT;` | | |
+
+Câu `FOR UPDATE` của A không tìm thấy hàng nào, nhưng vẫn khóa "chỗ mà đơn của khách 8 sẽ nằm" trong index `customer_id` (index MySQL tự tạo cho khóa ngoại). B thêm đơn cho khách 8 thì phải chờ; thêm đơn cho khách 10 thì không vướng. Trong lúc B đang chờ ở thời điểm 4, A xem các khóa trên bảng `orders` qua `performance_schema.data_locks` (cột `LOCK_MODE`: `X` là độc quyền, `S` là chia sẻ, `GAP` là chỉ khóa khoảng trống):
+
+<MySQL>
+```sql
+SELECT INDEX_NAME,
+       LOCK_TYPE,
+       LOCK_MODE,
+       LOCK_DATA
+FROM performance_schema.data_locks
+WHERE OBJECT_NAME = 'orders'
+ORDER BY INDEX_NAME, LOCK_DATA;
+```
+
+```text
++-------------+-----------+------------------------+-----------+
+| INDEX_NAME  | LOCK_TYPE | LOCK_MODE              | LOCK_DATA |
++-------------+-----------+------------------------+-----------+
+| NULL        | TABLE     | IX                     | NULL      |
+| NULL        | TABLE     | IX                     | NULL      |
+| customer_id | RECORD    | X,GAP                  | 9, 13     |
+| customer_id | RECORD    | X,GAP,INSERT_INTENTION | 9, 13     |
++-------------+-----------+------------------------+-----------+
+4 rows in set
+```
+</MySQL>
+
+Đọc từng hàng:
+
+- Hai hàng `TABLE`, `IX`: mỗi phiên một hàng (A do câu `FOR UPDATE`, B do câu `INSERT`), báo trước "tôi sẽ khóa vài hàng trong bảng này" (intention lock). Các intention lock không chặn nhau.
+- `X,GAP` trên mục `9, 13` của index `customer_id`: khóa khoảng trống ngay **trước** mục (khách 9, đơn 13), tức khoảng giữa khách 7 và khách 9, nơi mọi đơn của khách 8 sẽ được chèn vào. Đây là khóa của A.
+- `X,GAP,INSERT_INTENTION` trên cùng mục: khóa B **đang xin** để chèn vào khoảng đó, và đang phải chờ.
+
+Đơn của khách 10 nằm ở khoảng khác (sau khách 9), nên câu `INSERT` thứ hai của B không vướng. Đó là lý do câu có khóa dùng index tốt thì khóa ít: nếu `customer_id` không có index, A phải quét cả bảng và khóa **mọi** khoảng, chặn mọi câu `INSERT` vào `orders`.
+
+Khi điều kiện **tìm thấy** hàng, kiểu khóa là next-key lock. Câu `SELECT id, status FROM orders WHERE customer_id = 9 FOR UPDATE;` (khách 9 có đơn 13 và 20) để lại trong `data_locks` các khóa `X` (không có chữ `GAP`) trên mục `9, 13` và `9, 20` của index `customer_id`: mỗi khóa là mục đó cộng khoảng trống trước nó. Thêm một khóa `X,GAP` trên mục `11, 15` (khoảng sau đơn cuối của khách 9), và hai khóa `X,REC_NOT_GAP` (chỉ khóa hàng, không khóa khoảng) trên mục 13 và 20 của khóa chính `PRIMARY`, vì câu cần cả hàng đầy đủ.
+
+## Bên trong database: undo log và các khóa
+
+Mỗi khi InnoDB sửa một hàng, nó ghi phiên bản cũ vào **undo log** và để hàng mới trỏ về đó. Một ảnh chụp (read view) ghi lại những transaction nào đã chốt lúc nó được tạo; khi đọc một hàng do transaction "chưa chốt theo ảnh chụp" sửa, InnoDB lần ngược chuỗi undo để lấy phiên bản phù hợp. Undo log chỉ được dọn (purge) khi không còn ảnh chụp nào cần tới nó, nên một transaction mở hàng giờ làm undo log phình ra, và các câu đọc phải lần qua chuỗi phiên bản dài hơn nên chậm dần.
+
+Khóa của InnoDB nằm trên **mục của index**, không phải trên "hàng" trừu tượng: câu `FOR UPDATE` hay `UPDATE` khóa các mục index nó đi qua (cùng khoảng trống trước chúng ở `REPEATABLE READ`), và khóa giữ tới khi transaction kết thúc. Ở `READ COMMITTED`, InnoDB hầu như không dùng gap lock, và mỗi câu `SELECT` thường lấy một ảnh chụp mới (thấy ngay những gì người khác vừa chốt). Thời gian chờ khóa tối đa là `innodb_lock_wait_timeout`, mặc định 50 giây; bài tiếp theo nói về các tình huống hai phiên chờ nhau mãi: deadlock (khóa chết).
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Trộn lệnh đổi cấu trúc vào transaction">
+`CREATE TABLE`, `ALTER TABLE`, `DROP TABLE` (và các lệnh đổi cấu trúc khác) tự chốt transaction đang mở trên MySQL, nên `ROLLBACK` sau đó không hủy được những câu `INSERT`/`UPDATE` trước chúng. Chạy thay đổi cấu trúc riêng, không nằm giữa các câu ghi dữ liệu cần hủy được.
+</Callout>
+
+<Callout type="warn" title="Đọc rồi tự tính, ghi đè giá trị">
+Đọc `stock` lên ứng dụng, tính số mới, rồi `SET stock = 115` làm mất thay đổi người khác vừa chốt (ở `REPEATABLE READ`, lần đọc đó còn có thể là ảnh chụp cũ). Viết `SET stock = stock - 5 WHERE … AND stock >= 5` để database tính trên bản mới nhất, hoặc đọc bằng `SELECT … FOR UPDATE` trong transaction.
+</Callout>
+
+<Callout type="warn" title="Transaction mở quá lâu">
+Một transaction quên `COMMIT` (ví dụ mở trong công cụ có giao diện rồi đi ăn trưa) giữ ảnh chụp và giữ khóa: undo log không dọn được, và các câu `INSERT` vào khoảng bị gap lock phải chờ tới `Lock wait timeout exceeded`. Giữ transaction ngắn, và tắt chế độ "tự mở transaction" của công cụ nếu không cần.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 (InnoDB) |
+|---|---|---|---|
+| Mở transaction | `BEGIN [TRANSACTION]` | `BEGIN`, `START TRANSACTION` | `BEGIN`, `START TRANSACTION` (không có `BEGIN TRANSACTION`) |
+| Lệnh đổi cấu trúc trong transaction | hủy được | hủy được | tự chốt transaction |
+| Mức cô lập mặc định | ghi tuần tự (một người ghi một lúc) | `READ COMMITTED` | `REPEATABLE READ` |
+| `REPEATABLE READ`: hai người cùng sửa một hàng | không áp dụng | người sau báo lỗi `could not serialize access` | người sau chờ, rồi ghi lên bản mới nhất |
+| Đọc có khóa | không có (`FOR UPDATE` không tồn tại) | `FOR UPDATE`, `FOR SHARE` | `FOR UPDATE`, `FOR SHARE`, kèm gap lock |
+| Hàng ma | không xảy ra (một người ghi) | ảnh chụp chặn ở `REPEATABLE READ` | ảnh chụp chặn khi đọc thường; với đọc có khóa, gap lock giữ cho các lần đọc có khóa sau đó không thấy hàng mới tới khi transaction kết thúc |
+
+## Tóm tắt
+
+- MySQL mặc định autocommit; gom câu bằng `START TRANSACTION`/`BEGIN` … `COMMIT`/`ROLLBACK`. `SAVEPOINT tên` và `ROLLBACK TO SAVEPOINT tên` hủy một phần, giữ transaction mở.
+- Lệnh đổi cấu trúc (`CREATE`/`ALTER`/`DROP TABLE`) tự chốt transaction trên MySQL, khác SQLite và PostgreSQL.
+- InnoDB mặc định `REPEATABLE READ`: `SELECT` thường đọc theo ảnh chụp lấy ở lần đọc đầu, nên đọc lại ra cùng giá trị dù người khác đã chốt (nhờ undo log, không khóa).
+- Câu ghi và câu đọc có khóa (`FOR UPDATE`, `FOR SHARE`) đọc bản mới nhất đã chốt: `stock = stock - 5` không làm mất phần trừ của người khác, nhưng trong cùng transaction, đọc thường và đọc có khóa có thể thấy khác nhau. PostgreSQL ở cùng mức thì báo lỗi `could not serialize access`.
+- Đọc rồi tự tính rồi ghi đè làm mất cập nhật; viết câu ghi có điều kiện (`… AND stock >= 5`) và kiểm số hàng bị ảnh hưởng.
+- Đọc có khóa khóa cả khoảng trống trong index (gap lock, next-key lock), chặn `INSERT` vào khoảng đó tới khi transaction kết thúc (`Lock wait timeout exceeded`); xem khóa trong `performance_schema.data_locks`.
+
+## Bài tập
+
+<Exercise hint="Mỗi sản phẩm một câu trừ tồn kho, có điều kiện kiểm số lượng ngay trong câu ghi.">
+Một khách đặt 2 gói Arabica (sản phẩm 3) và 10 hộp trà sen (sản phẩm 7). Trừ tồn kho cho từng sản phẩm, nhưng sản phẩm nào không đủ hàng thì bỏ qua sản phẩm đó (không trừ gì), sản phẩm còn lại vẫn trừ; tồn kho không bao giờ được âm. Không đọc tồn kho trước rồi tính bằng tay. Cuối cùng, lấy 3 cột cho hai sản phẩm đó: mã, tên, tồn kho; sắp theo mã.
+
+```sql
+UPDATE products
+SET stock = stock - 2
+WHERE id = 3
+  AND stock >= 2;
+UPDATE products
+SET stock = stock - 10
+WHERE id = 7
+  AND stock >= 10;
+SELECT id,
+       name,
+       stock
+FROM products
+WHERE id IN (3, 7)
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="BEGIN; thêm đơn và món chính, trừ tồn kho; SAVEPOINT; thêm món tặng và trừ tồn kho của nó; ROLLBACK TO SAVEPOINT; COMMIT. SELECT cuối đi từ products, LEFT JOIN sang món của đơn 21 (điều kiện order_id = 21 đặt trong ON, bài cơ bản 17) rồi sang orders.">
+Anh Tuấn (khách 7) đặt đơn mã 21, ngày 2025-11-20, trạng thái `chờ xác nhận`, mua 3 hộp bánh đậu xanh (sản phẩm 9) giá lúc bán 55000. Trong **một** transaction: thêm đơn, thêm món, trừ 3 vào tồn kho bánh đậu xanh; đặt một savepoint; thêm món tặng 1 gói trà ô long (sản phẩm 6) giá 140000 và trừ 1 vào tồn kho trà ô long; anh Tuấn từ chối quà, nên quay về savepoint; chốt. Cuối cùng, với hai sản phẩm 6 và 9, lấy 6 cột theo thứ tự: mã sản phẩm, tồn kho hiện tại, và (nếu sản phẩm có trong đơn 21) mã khách, ngày đặt, trạng thái của đơn, số lượng trong đơn; sản phẩm không có trong đơn thì bốn cột sau là NULL. Sắp theo mã sản phẩm.
+
+```sql
+BEGIN;
+INSERT INTO orders (id, customer_id, ordered_on, status) VALUES (21, 7, '2025-11-20', 'chờ xác nhận');
+INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (21, 9, 3, 55000);
+UPDATE products SET stock = stock - 3 WHERE id = 9;
+SAVEPOINT qua_tang;
+INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (21, 6, 1, 140000);
+UPDATE products SET stock = stock - 1 WHERE id = 6;
+ROLLBACK TO SAVEPOINT qua_tang;
+COMMIT;
+SELECT p.id,
+       p.stock,
+       o.customer_id,
+       o.ordered_on,
+       o.status,
+       oi.quantity
+FROM products AS p
+LEFT JOIN order_items AS oi
+  ON oi.product_id = p.id
+ AND oi.order_id = 21
+LEFT JOIN orders AS o
+  ON o.id = oi.order_id
+WHERE p.id IN (6, 9)
+ORDER BY p.id;
+```
+</Exercise>
+
+<Exercise hint="Một câu UPDATE với truy vấn con tương quan trong SET (bài cơ bản 25): số cần trừ lấy từ gio theo products.id; WHERE id IN (SELECT product_id FROM gio)." starter={"CREATE TABLE gio (\n  product_id INTEGER PRIMARY KEY,\n  so_luong INTEGER NOT NULL\n);\nINSERT INTO gio VALUES (2, 2), (6, 1), (9, 5);\n\n-- Viết câu trừ tồn kho trong một transaction ở đây\n\nSELECT id, stock\nFROM products\nWHERE id IN (2, 6, 9)\nORDER BY id;"}>
+Giỏ hàng của một đơn nằm trong bảng `gio` có sẵn trong ô làm bài (mã sản phẩm, số lượng). Trong **một** transaction (`BEGIN` … `COMMIT`), viết **một** câu `UPDATE` trừ tồn kho của mọi sản phẩm có trong giỏ đúng bằng số lượng trong giỏ. Giữ câu `SELECT` cuối: mã sản phẩm và tồn kho của các sản phẩm 2, 6, 9, sắp theo mã.
+
+```sql
+CREATE TABLE gio (
+  product_id INTEGER PRIMARY KEY,
+  so_luong INTEGER NOT NULL
+);
+INSERT INTO gio VALUES (2, 2), (6, 1), (9, 5);
+
+BEGIN;
+UPDATE products
+SET stock = stock - (SELECT so_luong FROM gio WHERE gio.product_id = products.id)
+WHERE id IN (SELECT product_id FROM gio);
+COMMIT;
+
+SELECT id, stock
+FROM products
+WHERE id IN (2, 6, 9)
+ORDER BY id;
+```
+</Exercise>
+
+<details>
+<summary>Câu hỏi 1: ở dòng thời gian đầu tiên, nếu A dùng READ COMMITTED thì ở thời điểm 4 A thấy bao nhiêu?</summary>
+
+110. Ở `READ COMMITTED`, mỗi câu `SELECT` lấy một ảnh chụp mới, nên câu đọc ở thời điểm 4 thấy ngay số 110 mà B vừa chốt ở thời điểm 3. Đó là "đọc lại ra khác" mà `REPEATABLE READ` chặn.
+</details>
+
+<details>
+<summary>Câu hỏi 2: trong lúc A giữ `SELECT … WHERE customer_id = 8 FOR UPDATE`, B thêm đơn mã 21 cho khách 9 có bị chặn không?</summary>
+
+Không. Mục mới (khách 9, đơn 21) nằm sau mục (9, 20), ngoài khoảng trống bị khóa (giữa khách 7 và mục (9, 13)). Chạy thật trên MySQL, câu `INSERT` của B được `1 row affected` ngay.
+</details>
+
+Bạn đã thấy một phiên phải chờ khóa của phiên khác. Bài tiếp theo đi sâu vào khóa của InnoDB: khóa hàng, khóa bảng, `SELECT … FOR UPDATE`, khi nào hai phiên chờ nhau vòng tròn (deadlock), cách đọc thông tin deadlock và cách giảm nó trong ứng dụng.

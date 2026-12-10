@@ -1,0 +1,462 @@
+---
+title: Người dùng và phân quyền
+description: "Tạo tài khoản MySQL, cấp và thu hồi quyền theo database, bảng, cột bằng GRANT và REVOKE, gom quyền vào role của MySQL 8, dùng view để giới hạn dữ liệu, và áp dụng nguyên tắc quyền tối thiểu cho tài khoản của ứng dụng."
+order: 15
+---
+
+Từ bài 2 tới giờ, bạn kết nối MySQL bằng tài khoản `root`: tài khoản quản trị, làm được mọi thứ, kể cả xóa sạch database. Trang web của cửa hàng mà cũng dùng `root` thì một lỗi trong code, hay một kẻ tấn công chiếm được trang web, có thể xóa mọi đơn hàng. Bạn kế toán chỉ cần xem số liệu cũng không nên đọc được email, số điện thoại của khách.
+
+Bài này tạo các tài khoản riêng với đúng những quyền (privilege) họ cần. SQLite không có tài khoản hay quyền (ai mở được file là đọc được hết), nên phần quyền được trình bày bằng ví dụ MySQL. Các ví dụ chạy thật trên MySQL 8.4, mỗi khung ghi rõ tài khoản đang kết nối. Ô thực hành dùng cho **view**, công cụ đi kèm quyền để giới hạn những cột (column) và hàng (row) một tài khoản được thấy.
+
+## Tài khoản: tên và nơi kết nối
+
+Trong MySQL, một tài khoản gồm **hai phần**: tên người dùng và **host**, nơi họ được phép kết nối từ đó, viết `'tên'@'host'`. `'web_shop'@'localhost'` và `'web_shop'@'%'` là **hai tài khoản khác nhau**: cái đầu chỉ nhận kết nối từ chính máy chạy server (với MySQL trong Docker của bài 2: chỉ từ bên trong container), cái sau (`%` là "mọi nơi") từ bất kỳ máy nào. Tạo tài khoản cho trang web, đăng nhập bằng `root`:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+```sql
+CREATE USER 'web_shop'@'%' IDENTIFIED BY 'web-test-123';
+GRANT SELECT, INSERT, UPDATE ON shop.* TO 'web_shop'@'%';
+SHOW GRANTS FOR 'web_shop'@'%';
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
++------------------------------------------------------------+
+| Grants for web_shop@%                                      |
++------------------------------------------------------------+
+| GRANT USAGE ON *.* TO `web_shop`@`%`                       |
+| GRANT SELECT, INSERT, UPDATE ON `shop`.* TO `web_shop`@`%` |
++------------------------------------------------------------+
+2 rows in set
+```
+</MySQL>
+
+`CREATE USER … IDENTIFIED BY '…'` tạo tài khoản với mật khẩu (mật khẩu ở đây chỉ dùng để thử trên máy học; tài khoản thật cần mật khẩu dài, ngẫu nhiên, lưu trong cấu hình của ứng dụng chứ không nằm trong code). Tài khoản mới **không có quyền gì**: `GRANT USAGE ON *.*` trong `SHOW GRANTS` nghĩa là "được đăng nhập, không làm được gì khác".
+
+`GRANT quyền ON phạm_vi TO tài_khoản` cấp quyền. Phạm vi `shop.*` là mọi bảng (table) của database `shop`; `*.*` là mọi thứ trên server; `shop.orders` là riêng một bảng. Trang web cần đọc sản phẩm, thêm đơn, sửa trạng thái đơn, nên nhận `SELECT`, `INSERT`, `UPDATE`, không nhận `DELETE` và không nhận quyền đổi cấu trúc.
+
+Kết nối lại bằng tài khoản mới, cùng cách như bài 2: `docker exec -it -e LANG=C.UTF-8 hoc-mysql mysql -u web_shop -p shop` (gõ mật khẩu `web-test-123`), rồi thử:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng web_shop">
+```sql
+SELECT COUNT(*) AS so_don
+FROM orders;
+UPDATE products
+SET stock = stock - 1
+WHERE id = 1;
+DELETE FROM order_items
+WHERE order_id = 20;
+DROP TABLE products;
+```
+
+```text
++--------+
+| so_don |
++--------+
+|     20 |
++--------+
+1 row in set
+
+Query OK, 1 row affected
+Rows matched: 1  Changed: 1  Warnings: 0
+
+ERROR 1142 (42000): DELETE command denied to user 'web_shop'@'localhost' for table 'order_items'
+
+ERROR 1142 (42000): DROP command denied to user 'web_shop'@'localhost' for table 'products'
+```
+</MySQL>
+
+Đọc và sửa chạy bình thường. Xóa món của đơn và xóa cả bảng `products` bị từ chối với `ERROR 1142`, kèm tên lệnh và tên bảng bị từ chối. Nếu trang web bị chiếm, kẻ tấn công cũng chỉ làm được những gì `web_shop` làm được. Thông báo ghi `'web_shop'@'localhost'`: phần host là nơi bạn **thật sự** kết nối từ đó (hàm `USER()`), ở đây là bên trong container; tài khoản MySQL dùng để kiểm quyền vẫn là `'web_shop'@'%'` (hàm `CURRENT_USER()`). Nếu kết nối từ máy của bạn qua `-h 127.0.0.1` tới container, thông báo sẽ ghi địa chỉ IP mà Docker dùng cho kết nối từ ngoài vào (ví dụ `192.168.65.1` trên Docker Desktop, `172.17.0.1` trên Linux), và một tài khoản `@'localhost'` không khớp kiểu kết nối đó.
+
+## Các mức quyền và REVOKE
+
+Quyền cấp được ở nhiều mức, từ rộng tới hẹp:
+
+| Phạm vi | Ví dụ | Dùng cho |
+|---|---|---|
+| Toàn server `*.*` | `GRANT ALL PRIVILEGES ON *.* TO …` | quản trị viên; tránh cho ứng dụng |
+| Database `shop.*` | `GRANT SELECT, INSERT, UPDATE ON shop.* TO …` | tài khoản của một ứng dụng |
+| Bảng `shop.orders` | `GRANT SELECT ON shop.orders TO …` | người chỉ cần vài bảng |
+| Cột | `GRANT SELECT (id, name, city) ON shop.customers TO …` | giấu cột nhạy cảm |
+| Procedure | `GRANT EXECUTE ON PROCEDURE shop.dat_hang TO …` | chỉ cho gọi procedure (bài 13) |
+
+Thu hồi bằng `REVOKE quyền ON phạm_vi FROM tài_khoản`, viết đối xứng với `GRANT`. Ví dụ trang web không còn cần sửa dữ liệu, vì việc cập nhật tồn kho và trạng thái đơn đã chuyển cho phần mềm kho:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+```sql
+REVOKE UPDATE ON shop.* FROM 'web_shop'@'%';
+SHOW GRANTS FOR 'web_shop'@'%';
+```
+
+```text
+Query OK, 0 rows affected
+
++----------------------------------------------------+
+| Grants for web_shop@%                              |
++----------------------------------------------------+
+| GRANT USAGE ON *.* TO `web_shop`@`%`               |
+| GRANT SELECT, INSERT ON `shop`.* TO `web_shop`@`%` |
++----------------------------------------------------+
+2 rows in set
+```
+</MySQL>
+
+`UPDATE` biến khỏi danh sách. Một điều cần biết: `REVOKE` phải đúng **phạm vi** đã cấp. Quyền cấp ở mức `shop.*` không thu hồi được bằng `REVOKE UPDATE ON shop.products …`: MySQL báo `ERROR 1147 (42000): There is no such grant defined …` vì không có quyền nào cấp riêng cho bảng đó, và không trừ một bảng ra khỏi quyền của cả database. Muốn "mọi bảng trừ một bảng" thì phải cấp từng bảng.
+
+## Role: gom quyền theo vai trò
+
+Cửa hàng có vài nhân viên làm báo cáo. Thay vì cấp quyền cho từng người, MySQL 8 cho tạo **role** (vai trò): một nhóm quyền có tên, rồi gán role cho người. Bộ phận báo cáo được đọc đơn hàng và chỉ ba cột không nhạy cảm của khách:
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+```sql
+CREATE USER 'bao_cao'@'%' IDENTIFIED BY 'bc-test-123';
+CREATE ROLE 'doc_bao_cao';
+GRANT SELECT ON shop.orders TO 'doc_bao_cao';
+GRANT SELECT (id, name, city) ON shop.customers TO 'doc_bao_cao';
+GRANT 'doc_bao_cao' TO 'bao_cao'@'%';
+SHOW GRANTS FOR 'bao_cao'@'%';
+```
+
+```text
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
+Query OK, 0 rows affected
+
++------------------------------------------+
+| Grants for bao_cao@%                     |
++------------------------------------------+
+| GRANT USAGE ON *.* TO `bao_cao`@`%`      |
+| GRANT `doc_bao_cao`@`%` TO `bao_cao`@`%` |
++------------------------------------------+
+2 rows in set
+```
+</MySQL>
+
+`CREATE ROLE` tạo role; quyền cấp cho role bằng `GRANT` như cho tài khoản; `GRANT 'tên_role' TO tài_khoản` gán role. `GRANT SELECT (id, name, city) ON shop.customers` là quyền **theo cột**: chỉ ba cột đó. Nhân viên mới chỉ cần một câu `GRANT 'doc_bao_cao' TO …`; đổi quyền của cả bộ phận chỉ cần sửa role.
+
+Nhưng có một cái bẫy: role được gán **chưa có tác dụng** cho tới khi được bật. Kết nối bằng `bao_cao` (`docker exec -it -e LANG=C.UTF-8 hoc-mysql mysql -u bao_cao -p`, không chọn database, vì `mysql … shop` báo ngay `ERROR 1044 (42000): Access denied for user 'bao_cao'@'%' to database 'shop'`):
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng bao_cao">
+```sql
+SELECT CURRENT_ROLE() AS role_dang_bat;
+SELECT COUNT(*) AS so_don
+FROM shop.orders;
+SET ROLE 'doc_bao_cao';
+SELECT COUNT(*) AS so_don
+FROM shop.orders;
+SELECT id,
+       name,
+       city
+FROM shop.customers
+WHERE id = 1;
+SELECT email
+FROM shop.customers
+WHERE id = 1;
+```
+
+```text
++---------------+
+| role_dang_bat |
++---------------+
+| NONE          |
++---------------+
+1 row in set
+
+ERROR 1142 (42000): SELECT command denied to user 'bao_cao'@'localhost' for table 'orders'
+
+Query OK, 0 rows affected
+
++--------+
+| so_don |
++--------+
+|     20 |
++--------+
+1 row in set
+
++----+---------------+--------+
+| id | name          | city   |
++----+---------------+--------+
+|  1 | Nguyễn Thu Hà | Hà Nội |
++----+---------------+--------+
+1 row in set
+
+ERROR 1143 (42000): SELECT command denied to user 'bao_cao'@'localhost' for column 'email' in table 'customers'
+```
+</MySQL>
+
+Lúc mới đăng nhập, `CURRENT_ROLE()` là `NONE` và đọc `orders` bị từ chối. Sau `SET ROLE 'doc_bao_cao'`, đọc được 20 đơn và ba cột được phép của khách; đọc `email` bị từ chối với `ERROR 1143`, lỗi riêng cho quyền theo cột. Để role tự bật mỗi lần đăng nhập, quản trị viên đặt **role mặc định**: `SET DEFAULT ROLE 'doc_bao_cao' TO 'bao_cao'@'%';`. Sau đó `bao_cao` kết nối thẳng vào `shop` được, và `CURRENT_ROLE()` là `` `doc_bao_cao`@`%` `` ngay từ đầu.
+
+## View: giới hạn cột và hàng
+
+Quyền theo cột giấu được cột, nhưng không giấu được **hàng**: không có cú pháp `GRANT` nào cho "chỉ các đơn của TP.HCM". Cách làm của MySQL là tạo **view** (bài cơ bản 32) chỉ chứa phần được phép, rồi cấp quyền trên view thay vì trên bảng. Phần định nghĩa view là SQL thường:
+
+<Playground>
+```sql
+CREATE VIEW khach_cong_khai AS
+SELECT id,
+       name,
+       city
+FROM customers;
+SELECT id,
+       name,
+       city
+FROM khach_cong_khai
+WHERE city = 'Hà Nội'
+ORDER BY id;
+```
+</Playground>
+
+View `khach_cong_khai` chỉ có ba cột; ai chỉ được đọc view thì không có cách nào thấy email hay số điện thoại. Kết quả (result set) là 4 khách Hà Nội: Nguyễn Thu Hà, Đặng Gia Linh, Ngô Đức Thịnh, Dương Hải Yến. Trên MySQL, cấp quyền cho view như cho bảng: `GRANT SELECT ON shop.khach_cong_khai TO …`. View cũng giới hạn hàng: chi nhánh TP.HCM chỉ thấy đơn của khách TP.HCM:
+
+<Playground>
+```sql
+CREATE VIEW don_tphcm AS
+SELECT o.id,
+       o.ordered_on,
+       o.status,
+       c.name
+FROM orders AS o
+JOIN customers AS c
+  ON c.id = o.customer_id
+WHERE c.city = 'TP.HCM';
+SELECT id,
+       ordered_on,
+       status,
+       name
+FROM don_tphcm
+ORDER BY id;
+```
+</Playground>
+
+View cho 5 đơn: 2, 6, 16 của anh Khoa và 5, 12 của anh Huy. Người chỉ có quyền trên `don_tphcm` không đọc được đơn nào khác. Điều làm được việc này nằm ở phía MySQL: view mặc định chạy với quyền của **người tạo** nó (`SQL SECURITY DEFINER`, như procedure ở bài 13), nên người đọc view không cần quyền trên bảng `orders` hay `customers`.
+
+View còn dùng để chỉ cho xem **số liệu tổng hợp**, không cho xem từng đơn:
+
+<Playground>
+```sql
+CREATE VIEW doanh_thu_thang AS
+SELECT STRFTIME('%Y-%m', o.ordered_on) AS thang,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM orders AS o
+JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao'
+GROUP BY thang;
+SELECT thang, doanh_thu
+FROM doanh_thu_thang
+WHERE thang >= '2025-08'
+ORDER BY thang;
+```
+</Playground>
+
+Ba tháng gần nhất có doanh thu: 2025-08 là 775000, 2025-09 là 390000, 2025-10 là 925000. Đối tác chỉ được cấp `SELECT` trên view này thấy doanh thu theo tháng mà không biết ai mua gì. (Trên MySQL, `STRFTIME` viết thành `DATE_FORMAT`, bài 10.)
+
+## Nguyên tắc quyền tối thiểu
+
+**Quyền tối thiểu** (least privilege): mỗi tài khoản chỉ có đúng những quyền cần cho việc của nó, không hơn. Áp dụng cho cửa hàng:
+
+- **Mỗi ứng dụng một tài khoản**, không dùng chung, không dùng `root`. Trang web, phần mềm kho, công cụ báo cáo mỗi cái một tài khoản; khi một cái bị lộ, chỉ cần đổi mật khẩu của cái đó, và nhật ký cho biết ai làm gì.
+- **Ứng dụng không cần quyền đổi cấu trúc** (`CREATE`, `ALTER`, `DROP`) khi chạy. Việc đổi cấu trúc chạy bằng một tài khoản khác, lúc triển khai phiên bản mới.
+- **Giới hạn host** khi được: `'web_shop'@'10.0.0.%'` chỉ cho máy chủ web trong mạng nội bộ kết nối.
+- **Rà soát định kỳ**: quyền thừa tích tụ dần (tài khoản của nhân viên đã nghỉ, quyền "tạm thời" quên thu hồi).
+
+Rà soát nghĩa là đọc danh sách quyền. MySQL ghi chúng trong các bảng của `information_schema`: `SCHEMA_PRIVILEGES` (mức database), `TABLE_PRIVILEGES` (mức bảng), `COLUMN_PRIVILEGES` (mức cột):
+
+<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+```sql
+SELECT GRANTEE,
+       TABLE_NAME,
+       COLUMN_NAME,
+       PRIVILEGE_TYPE
+FROM information_schema.COLUMN_PRIVILEGES
+WHERE TABLE_SCHEMA = 'shop'
+ORDER BY COLUMN_NAME;
+```
+
+```text
++-------------------+------------+-------------+----------------+
+| GRANTEE           | TABLE_NAME | COLUMN_NAME | PRIVILEGE_TYPE |
++-------------------+------------+-------------+----------------+
+| 'doc_bao_cao'@'%' | customers  | city        | SELECT         |
+| 'doc_bao_cao'@'%' | customers  | id          | SELECT         |
+| 'doc_bao_cao'@'%' | customers  | name        | SELECT         |
++-------------------+------------+-------------+----------------+
+3 rows in set
+```
+</MySQL>
+
+Ba hàng: role `doc_bao_cao` được đọc `id`, `name`, `city` của `customers`. Những bảng này truy vấn được như bảng thường, nên mọi kỹ năng truy vấn đều dùng được để rà soát. Ô dưới mô phỏng một danh sách quyền đã lấy ra như vậy (dữ liệu ví dụ, không phải quyền thật của server nào), và tìm các tài khoản có quyền nguy hiểm:
+
+<Playground>
+```sql
+CREATE TABLE quyen (nguoi_nhan TEXT, doi_tuong TEXT, quyen TEXT);
+INSERT INTO quyen VALUES
+  ('web_shop', 'shop.*', 'SELECT'), ('web_shop', 'shop.*', 'INSERT'), ('web_shop', 'shop.*', 'UPDATE'),
+  ('kho', 'shop.products', 'UPDATE'), ('kho', 'shop.products', 'SELECT'),
+  ('ke_toan', 'shop.orders', 'SELECT'), ('ke_toan', 'shop.order_items', 'SELECT'),
+  ('nv_cu', 'shop.*', 'DELETE'), ('nv_cu', 'shop.*', 'DROP'),
+  ('admin_tam', '*.*', 'ALL PRIVILEGES');
+SELECT DISTINCT nguoi_nhan
+FROM quyen
+WHERE quyen IN ('DELETE', 'DROP', 'ALL PRIVILEGES')
+   OR doi_tuong = '*.*'
+ORDER BY nguoi_nhan;
+```
+</Playground>
+
+Hai tài khoản cần xem lại: `admin_tam` có mọi quyền trên toàn server, `nv_cu` (tài khoản của một nhân viên cũ) còn quyền `DELETE` và `DROP` trên cả database. Ba tài khoản còn lại không có quyền xóa hay đổi cấu trúc, và không có quyền ngoài database `shop`.
+
+## Bên trong database: quyền được lưu và kiểm ở đâu
+
+Tài khoản, role và quyền nằm trong các bảng của database hệ thống `mysql` (`mysql.user`, `mysql.db`, `mysql.tables_priv`, `mysql.columns_priv`, `mysql.role_edges`). Khi server khởi động, MySQL nạp chúng vào bộ nhớ; `GRANT`, `REVOKE`, `CREATE USER` cập nhật cả bảng lẫn bản trong bộ nhớ. Đừng sửa thẳng các bảng `mysql.*` bằng `INSERT`/`UPDATE`: bản trong bộ nhớ không đổi cho tới khi server nạp lại (`FLUSH PRIVILEGES` hoặc khởi động lại), nên thay đổi "không ăn".
+
+Với một kết nối **đang mở**, thay đổi quyền có tác dụng theo mức:
+
+- quyền mức bảng và cột: ngay ở câu lệnh (statement) tiếp theo;
+- quyền mức database: ở lần `USE` database tiếp theo;
+- quyền toàn server và mật khẩu: chỉ ở kết nối mới.
+
+Hệ quả thực tế: `REVOKE UPDATE ON shop.*` không cắt được quyền của các kết nối `web_shop` đang mở sẵn trong ứng dụng; phải cho ứng dụng kết nối lại (hoặc đóng các kết nối đó) thì mới chắc chắn.
+
+Procedure, view, trigger và event đều có một **definer** (người tạo, như `root@localhost` ở bài 13) và mặc định chạy với quyền của người đó, không phải của người gọi; vì vậy cấp `EXECUTE` trên procedure hay `SELECT` trên view là đủ, người dùng không cần quyền trên các bảng bên dưới.
+
+Mỗi câu lệnh được kiểm quyền từ rộng tới hẹp: quyền toàn server, rồi database, rồi bảng, rồi cột; chỉ cần một mức cho phép là đủ. Vì vậy cấp thêm quyền ở mức rộng sẽ "đè" các giới hạn ở mức hẹp: tài khoản có `SELECT ON shop.*` đọc được mọi cột, dù đã có `GRANT SELECT (id, name) ON shop.customers`. Với role, MySQL chỉ tính những role đang **bật** trong phiên (session) hiện tại.
+
+## Lỗi hay gặp
+
+<Callout type="warn" title="Ứng dụng dùng tài khoản root">
+Tiện lúc phát triển, nguy hiểm khi chạy thật: một lỗ hổng SQL injection (kẻ tấn công chèn câu SQL của họ vào dữ liệu gửi lên trang web, và trang web chạy câu đó) khi đó có thể xóa cả database hay đọc mọi bảng. Tạo tài khoản riêng chỉ có `SELECT`, `INSERT`, `UPDATE` (thêm `DELETE` nếu thật sự cần) trên đúng database của ứng dụng.
+</Callout>
+
+<Callout type="warn" title="Gán role mà quên bật">
+`GRANT 'doc_bao_cao' TO 'bao_cao'@'%'` không đủ: tài khoản vẫn nhận `ERROR 1142` cho tới khi chạy `SET ROLE`, và không kết nối thẳng vào database được (`ERROR 1044`). Đặt `SET DEFAULT ROLE … TO …` cho tài khoản, hoặc bật biến server `activate_all_roles_on_login`.
+</Callout>
+
+<Callout type="warn" title="Nhầm host của tài khoản">
+`'web_shop'@'localhost'` và `'web_shop'@'%'` là hai tài khoản riêng, mỗi cái một mật khẩu, một bộ quyền. Khi nhiều tài khoản cùng tên khớp với nơi kết nối, MySQL tự chọn cái có host cụ thể nhất (`'localhost'` trước `'%'`), nên cấp quyền cho cái này mà MySQL lại chọn cái kia sẽ bị từ chối (sai mật khẩu `ERROR 1045`, không vào được database `ERROR 1044`, hay thiếu quyền `ERROR 1142`). Xem tài khoản MySQL đã chọn bằng `SELECT CURRENT_USER();`, danh sách bằng `SELECT user, host FROM mysql.user;`, và `SHOW GRANTS FOR` đúng cặp tên–host.
+</Callout>
+
+## Khác nhau giữa các database
+
+| | SQLite (ô thực hành) | PostgreSQL | MySQL 8.4 |
+|---|---|---|---|
+| Tài khoản | không có (quyền theo quyền đọc file) | role (`LOGIN`) | `'tên'@'host'` |
+| Nhóm quyền | không có | role lồng nhau, tự có tác dụng | role, phải bật (`SET ROLE`, role mặc định) |
+| Quyền theo cột | không có | có | có |
+| Giới hạn hàng | view | view, Row Level Security | view |
+| View chạy với quyền | không áp dụng | chủ sở hữu view (mặc định; `security_invoker` từ PG 15) | người tạo view (`SQL SECURITY DEFINER`, mặc định) |
+| Xem quyền | không có | `\dp`, `information_schema` | `SHOW GRANTS`, `information_schema.*_PRIVILEGES` |
+
+## Tóm tắt
+
+- Tài khoản MySQL là cặp `'tên'@'host'` (`%` là mọi nơi), tạo bằng `CREATE USER … IDENTIFIED BY …`; tài khoản mới chỉ có `USAGE` (đăng nhập được, không làm gì được).
+- `GRANT quyền ON phạm_vi TO tài_khoản` cấp quyền ở mức server `*.*`, database `shop.*`, bảng, cột `(cột, …)`, procedure (`EXECUTE`); `REVOKE … FROM …` thu hồi đúng phạm vi đã cấp; `SHOW GRANTS FOR` xem. Bị từ chối thì nhận `ERROR 1142` (bảng) hay `ERROR 1143` (cột).
+- Role (`CREATE ROLE`, `GRANT 'role' TO …`) gom quyền theo vai trò, nhưng chỉ có tác dụng khi được bật: `SET ROLE` trong phiên, hoặc `SET DEFAULT ROLE`.
+- View giới hạn cột, hàng, hoặc chỉ cho xem số tổng hợp; cấp quyền trên view thay vì trên bảng, vì view chạy với quyền của người tạo.
+- Quyền tối thiểu: mỗi ứng dụng một tài khoản, không dùng `root`, không cho ứng dụng quyền đổi cấu trúc, giới hạn host, rà soát định kỳ qua `information_schema`.
+
+## Bài tập
+
+<Exercise hint="CREATE VIEW với JOIN orders và customers, lọc đơn đang giao, chỉ lấy các cột đề cho phép.">
+Đơn vị giao hàng cần biết các đơn **đang giao**: mã đơn, ngày gửi, tên khách, thành phố, nhưng không được thấy email hay số điện thoại. Tạo view `don_dang_giao` chỉ có 4 cột đó (theo thứ tự: mã đơn, ngày gửi, tên khách, thành phố), rồi đọc mọi hàng của view, sắp theo mã đơn.
+
+```sql
+CREATE VIEW don_dang_giao AS
+SELECT o.id,
+       o.shipped_on,
+       c.name,
+       c.city
+FROM orders AS o
+JOIN customers AS c
+  ON c.id = o.customer_id
+WHERE o.status = 'đang giao';
+SELECT id,
+       shipped_on,
+       name,
+       city
+FROM don_dang_giao
+ORDER BY id;
+```
+</Exercise>
+
+<Exercise hint="Định nghĩa view đang lấy mọi cột của customers. Liệt kê đúng các cột được phép thay cho dấu *." starter={"CREATE VIEW khach_cho_marketing AS\nSELECT *\nFROM customers\nWHERE email IS NOT NULL;\n\nSELECT *\nFROM khach_cho_marketing\nWHERE city = 'TP.HCM';"}>
+Bộ phận marketing chỉ được biết **mã, tên, thành phố và email** của những khách có email (để gửi thư), không được thấy số điện thoại, người giới thiệu hay ngày tham gia. View trong ô làm bài làm lộ hết các cột. Sửa định nghĩa view để nó chỉ có 4 cột đó theo thứ tự trên. Giữ câu `SELECT` cuối (đọc mọi cột của view cho khách TP.HCM).
+
+```sql
+CREATE VIEW khach_cho_marketing AS
+SELECT id,
+       name,
+       city,
+       email
+FROM customers
+WHERE email IS NOT NULL;
+
+SELECT *
+FROM khach_cho_marketing
+WHERE city = 'TP.HCM';
+```
+</Exercise>
+
+<Exercise hint="Với mỗi dòng quyền ghi, kiểm tra xem cùng người nhận và cùng phạm vi có dòng SELECT hay không (bài cơ bản về EXISTS)." starter={"CREATE TABLE quyen (nguoi_nhan TEXT, doi_tuong TEXT, quyen TEXT);\nINSERT INTO quyen VALUES\n  ('web_shop', 'shop.*', 'SELECT'), ('web_shop', 'shop.*', 'INSERT'), ('web_shop', 'shop.*', 'UPDATE'),\n  ('kho', 'shop.products', 'UPDATE'), ('kho', 'shop.orders', 'SELECT'),\n  ('ke_toan', 'shop.orders', 'SELECT'), ('ke_toan', 'shop.order_items', 'SELECT'),\n  ('nv_cu', 'shop.*', 'DELETE'), ('nv_cu', 'shop.*', 'DROP'), ('nv_cu', 'shop.orders', 'SELECT'),\n  ('them_don', 'shop.orders', 'INSERT'), ('them_don', 'shop.orders', 'UPDATE'),\n  ('sao_luu', '*.*', 'SELECT');\n\n-- Viết câu rà soát ở đây"}>
+Bảng `quyen` có sẵn trong ô làm bài là danh sách quyền (dữ liệu ví dụ) lấy ra để rà soát. Một dấu hiệu cấu hình lạ: người nhận có quyền **ghi** (`INSERT`, `UPDATE` hoặc `DELETE`) trên một phạm vi mà **không** có `SELECT` trên **đúng phạm vi đó** (thường là quyền cấp vội hay còn sót). Liệt kê các cặp người nhận, phạm vi như vậy: 3 cột theo thứ tự, người nhận, phạm vi, số quyền ghi trên phạm vi đó; sắp theo người nhận rồi phạm vi.
+
+```sql
+CREATE TABLE quyen (nguoi_nhan TEXT, doi_tuong TEXT, quyen TEXT);
+INSERT INTO quyen VALUES
+  ('web_shop', 'shop.*', 'SELECT'), ('web_shop', 'shop.*', 'INSERT'), ('web_shop', 'shop.*', 'UPDATE'),
+  ('kho', 'shop.products', 'UPDATE'), ('kho', 'shop.orders', 'SELECT'),
+  ('ke_toan', 'shop.orders', 'SELECT'), ('ke_toan', 'shop.order_items', 'SELECT'),
+  ('nv_cu', 'shop.*', 'DELETE'), ('nv_cu', 'shop.*', 'DROP'), ('nv_cu', 'shop.orders', 'SELECT'),
+  ('them_don', 'shop.orders', 'INSERT'), ('them_don', 'shop.orders', 'UPDATE'),
+  ('sao_luu', '*.*', 'SELECT');
+
+SELECT q.nguoi_nhan,
+       q.doi_tuong,
+       COUNT(*) AS so_quyen_ghi
+FROM quyen AS q
+WHERE q.quyen IN ('INSERT', 'UPDATE', 'DELETE')
+  AND NOT EXISTS (
+    SELECT 1
+    FROM quyen AS s
+    WHERE s.nguoi_nhan = q.nguoi_nhan
+      AND s.doi_tuong = q.doi_tuong
+      AND s.quyen = 'SELECT'
+  )
+GROUP BY q.nguoi_nhan, q.doi_tuong
+ORDER BY q.nguoi_nhan, q.doi_tuong;
+```
+</Exercise>
+
+<Exercise hint="View gom theo thành phố, nối ba bảng, chỉ đơn đã giao; số đơn đếm bằng COUNT(DISTINCT …) vì một đơn có nhiều món.">
+Đối tác đầu tư chỉ được xem doanh thu theo thành phố, không thấy đơn hay khách cụ thể. Tạo view `doanh_thu_tp` với 3 cột: thành phố, số đơn **đã giao**, doanh thu của các đơn đó (tính từ giá lúc bán). Rồi đọc mọi hàng của view, sắp theo doanh thu giảm dần.
+
+```sql
+CREATE VIEW doanh_thu_tp AS
+SELECT c.city,
+       COUNT(DISTINCT o.id) AS so_don,
+       SUM(oi.quantity * oi.unit_price) AS doanh_thu
+FROM orders AS o
+JOIN customers AS c
+  ON c.id = o.customer_id
+JOIN order_items AS oi
+  ON oi.order_id = o.id
+WHERE o.status = 'đã giao'
+GROUP BY c.city;
+SELECT city,
+       so_don,
+       doanh_thu
+FROM doanh_thu_tp
+ORDER BY doanh_thu DESC;
+```
+</Exercise>
+
+Phân quyền bảo vệ dữ liệu khỏi người dùng sai; nó không bảo vệ khỏi ổ đĩa hỏng hay một câu `DELETE` nhầm của chính người có quyền. Bài tiếp theo nói về sao lưu bằng `mysqldump`, khôi phục tới một thời điểm bằng binary log, và replication sao chép dữ liệu sang máy khác.
