@@ -115,6 +115,9 @@ body {
 a { color: inherit; text-decoration-color: var(--rule-strong); text-underline-offset: 0.2em; }
 a:hover { text-decoration-color: currentColor; }
 
+/* Thuộc tính hidden luôn thắng, kể cả khi class đặt display: flex/grid */
+[hidden] { display: none !important; }
+
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;

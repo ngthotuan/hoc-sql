@@ -27,7 +27,7 @@ export function ResultTable({ set, label = 'Bảng kết quả' }: { set: Result
     return vals.length > 0 && vals.every(isNum);
   });
   return (
-    <div class="pg-grid" tabIndex={0} role="region" aria-label={label}>
+    <div class="pg-grid" tabIndex={0} role="group" aria-label={label}>
       <table>
         <thead>
           <tr>{set.columns.map((c, i) => <th scope="col" class={numeric[i] ? 'num' : undefined}>{c}</th>)}</tr>

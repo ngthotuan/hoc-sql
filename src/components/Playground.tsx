@@ -47,7 +47,7 @@ export default function Playground({ engine, dataset, code }: Props) {
   }
 
   return (
-    <section class="pg" aria-label={`Thực hành với ${label.name}`}>
+    <div class="pg" role="group" aria-label={`Thực hành với ${label.name}`}>
       <div class="pg-editor">
         {!editor.ready && <pre class="pg-fallback"><code>{code}</code></pre>}
         <div ref={editor.host} />
@@ -100,6 +100,6 @@ export default function Playground({ engine, dataset, code }: Props) {
           )}
         </div>
       )}
-    </section>
+    </div>
   );
 }

@@ -26,7 +26,7 @@ Tra cứu dữ liệu nhanh: `node scripts/sql.mjs [--pg] "SQL"`.
 - Tìm kiếm: `src/pages/search-index.json.ts` sinh chỉ mục lúc build (mỗi mục ##/### của mỗi bài một hàng, bỏ code và thẻ component); `src/components/Search.astro` (header, phím `/` hoặc Ctrl/⌘+K) tải chỉ mục ở lần mở đầu, tìm không dấu.
 - Trang `/tra-cuu/` sinh từ `introduces` trong syllabus: từ khóa → bài dạy nó.
 - Datasets: `public/datasets/<name>.sql`, tải bằng fetch khi worker khởi động. Không sửa dữ liệu đã có của `shop`.
-- Astro 7 dùng processor Markdown mới: cấu hình MDX (Shiki…) đặt trong `mdx({...})`; `markdown.rehypePlugins` không dùng được nếu không cài `@astrojs/markdown-remark`. Thẻ HTML trong MDX được thay bằng component qua `components={{ table: TableWrap }}`.
+- Astro 7 dùng processor Markdown mới: cấu hình MDX (Shiki…) đặt trong `mdx({...})`; `markdown.rehypePlugins` không dùng được nếu không cài `@astrojs/markdown-remark`. Thẻ HTML trong MDX được thay bằng component qua `components={{ table: TableWrap, th: TableHead }}` (`TableHead` vẽ ô góc trống của bảng so sánh thành `<td>`).
 
 ## Deploy
 

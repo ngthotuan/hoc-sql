@@ -4,6 +4,7 @@ import Base from '../../layouts/Base.astro';
 import Playground from '../../components/Playground.astro';
 import Callout from '../../components/Callout.astro';
 import TableWrap from '../../components/TableWrap.astro';
+import TableHead from '../../components/TableHead.astro';
 import Exercise from '../../components/Exercise.astro';
 import ShopDiagram from '../../components/ShopDiagram.astro';
 import TableAnatomy from '../../components/TableAnatomy.astro';
@@ -102,7 +103,7 @@ const { Content } = await render(lesson);
     <main id="main" class="prose">
       <h1>{lesson.data.title}</h1>
       <p class="lesson-desc">{lesson.data.description}</p>
-      <Content components={{ Playground, Callout, Exercise, ShopDiagram, TableAnatomy, MySQL, Download, table: TableWrap }} />
+      <Content components={{ Playground, Callout, Exercise, ShopDiagram, TableAnatomy, MySQL, Download, table: TableWrap, th: TableHead }} />
 
       <div class="finish" data-finish data-id={lesson.id} data-url={urlOf(lesson)} data-title={lesson.data.title}>
         <button type="button" class="finish-btn" aria-pressed="false" data-finish-btn>

@@ -12,7 +12,7 @@ const DEFAULT_TITLE = { try: 'Thử ngay', note: 'Ghi chú', warn: 'Cẩn thận
 const { type = 'note', title } = Astro.props;
 ---
 
-<aside class={`callout callout-${type}`}>
+<div class={`callout callout-${type}`} role="note">
   <strong class="callout-title">{title ?? DEFAULT_TITLE[type]}</strong>
   <div class="callout-body"><slot /></div>
-</aside>
+</div>

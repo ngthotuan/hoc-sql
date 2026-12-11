@@ -36,7 +36,7 @@ if (!solution) {
 const key = Astro.url.pathname + '#' + [...solution].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36);
 ---
 
-<section class="ex" aria-label="Bài tập">
+<div class="ex" role="group" aria-label="Bài tập">
   <div class="ex-prompt" set:html={prompt} />
   <Island client:visible engine={engine} dataset={dataset} solution={solution} hint={hint} starter={starter} storageKey={key} />
-</section>
+</div>

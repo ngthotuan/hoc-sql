@@ -1,0 +1,8 @@
+---
+// Thay cho thẻ <th> trong MDX. Bảng so sánh hay để trống ô góc trên trái (`| | SQLite | PostgreSQL |`):
+// ô tiêu đề rỗng làm trình đọc màn hình đọc "tiêu đề cột: trống", nên ô rỗng được vẽ thành <td>.
+const html = Astro.slots.has('default') ? await Astro.slots.render('default') : '';
+const empty = html.replace(/<!--[\s\S]*?-->/g, '').trim() === '';
+---
+
+{empty ? <td {...Astro.props} /> : <th {...Astro.props} set:html={html} />}
