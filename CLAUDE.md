@@ -22,6 +22,9 @@ Tra cứu dữ liệu nhanh: `node scripts/sql.mjs [--pg] "SQL"`.
 - `src/content/lessons/<track>/<NN-slug>.mdx`: bài học. `title`/`order` phải khớp `curriculum/syllabus.json`.
 - `src/components/Playground.astro` → `Playground.tsx` (island `client:visible`) → `src/engines/client.ts` tạo Web Worker (`sqlite.worker.ts` dùng sql.js, `postgres.worker.ts` dùng PGlite) ở lần bấm Chạy đầu tiên. Mỗi playground có database riêng.
 - SQL trong playground viết bằng khối ` ```sql ` bên trong `<Playground>`. **Không** dùng `code={...}`: MDX xóa thụt lề.
+- Tiến độ học (`src/lib/progress.ts`, chỉ localStorage): `done:<id bài>`, `last`, `last:<lộ trình>`. Nút "Đánh dấu đã học xong" cuối bài; dấu ✓ ở mục lục và trang lộ trình (phần tử có `data-lesson-id`); "Học tiếp" ở trang chủ và trang lộ trình.
+- Tìm kiếm: `src/pages/search-index.json.ts` sinh chỉ mục lúc build (mỗi mục ##/### của mỗi bài một hàng, bỏ code và thẻ component); `src/components/Search.astro` (header, phím `/` hoặc Ctrl/⌘+K) tải chỉ mục ở lần mở đầu, tìm không dấu.
+- Trang `/tra-cuu/` sinh từ `introduces` trong syllabus: từ khóa → bài dạy nó.
 - Datasets: `public/datasets/<name>.sql`, tải bằng fetch khi worker khởi động. Không sửa dữ liệu đã có của `shop`.
 - Astro 7 dùng processor Markdown mới: cấu hình MDX (Shiki…) đặt trong `mdx({...})`; `markdown.rehypePlugins` không dùng được nếu không cài `@astrojs/markdown-remark`. Thẻ HTML trong MDX được thay bằng component qua `components={{ table: TableWrap }}`.
 

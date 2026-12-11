@@ -1,0 +1,313 @@
+---
+// Ô tìm kiếm trong header: nút mở một <dialog>, chỉ mục (/search-index.json) tải ở lần mở đầu tiên.
+// Tìm không phân biệt hoa thường và dấu tiếng Việt; mọi từ trong câu tìm phải có trong mục.
+// Phím tắt: "/" hoặc Ctrl/⌘+K để mở, mũi tên lên/xuống để chọn, Enter để đi tới, Esc để đóng.
+---
+
+<button type="button" class="search-open" data-search-open aria-haspopup="dialog" title="Tìm trong các bài (phím /)">
+  <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+    <circle cx="8.5" cy="8.5" r="5.25" fill="none" stroke="currentColor" stroke-width="1.6" />
+    <path d="M12.5 12.5l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+  </svg>
+  <span class="search-open-text">Tìm kiếm</span>
+  <kbd>/</kbd>
+</button>
+
+<dialog class="search" data-search aria-label="Tìm trong các bài">
+  <form method="dialog" class="search-bar" role="search">
+    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+      <circle cx="8.5" cy="8.5" r="5.25" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <path d="M12.5 12.5l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+    </svg>
+    <input
+      type="search"
+      data-search-input
+      placeholder="Tìm bài, từ khóa SQL, khái niệm…"
+      aria-label="Tìm trong các bài"
+      aria-controls="search-results"
+      autocomplete="off"
+      spellcheck="false"
+    />
+    <button type="submit" class="search-close" value="close">Đóng</button>
+  </form>
+  <p class="search-status" data-search-status role="status" aria-live="polite"></p>
+  <ol class="search-results" id="search-results" data-search-results></ol>
+</dialog>
+
+<script>
+  import { withBase } from '../lib/url';
+
+  interface Row {
+    u: string;
+    t: string;
+    h: string;
+    k: string;
+    x: string;
+  }
+  interface Indexed extends Row {
+    nt: string;
+    nh: string;
+    nx: string;
+  }
+
+  const LIMIT = 30;
+  const dialog = document.querySelector<HTMLDialogElement>('[data-search]')!;
+  const input = dialog.querySelector<HTMLInputElement>('[data-search-input]')!;
+  const status = dialog.querySelector<HTMLElement>('[data-search-status]')!;
+  const list = dialog.querySelector<HTMLOListElement>('[data-search-results]')!;
+  let index: Indexed[] | null = null;
+  let loading: Promise<void> | null = null;
+
+  /** Bỏ dấu, đ → d, chữ thường. Giữ nguyên độ dài để vị trí khớp với chuỗi gốc. */
+  function norm(s: string) {
+    let out = '';
+    for (const c of s) {
+      const n = c.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase();
+      out += n.length === c.length ? n : c.toLowerCase();
+    }
+    return out;
+  }
+
+  function load() {
+    loading ??= fetch(withBase('/search-index.json'))
+      .then((r) => r.json())
+      .then((rows: Row[]) => {
+        index = rows.map((r) => ({ ...r, nt: norm(r.t), nh: norm(r.h), nx: norm(r.x) }));
+      })
+      .catch(() => {
+        loading = null;
+        status.textContent = 'Không tải được chỉ mục tìm kiếm. Kiểm tra mạng rồi thử lại.';
+      });
+    return loading;
+  }
+
+  const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+  /** Tô các từ tìm thấy trong chuỗi gốc (so khớp trên bản đã bỏ dấu). */
+  function highlight(text: string, ntext: string, terms: string[]) {
+    const marks: [number, number][] = [];
+    for (const t of terms) {
+      let i = ntext.indexOf(t);
+      while (i !== -1) {
+        marks.push([i, i + t.length]);
+        i = ntext.indexOf(t, i + t.length);
+      }
+    }
+    marks.sort((a, b) => a[0] - b[0]);
+    let out = '';
+    let pos = 0;
+    for (const [a, b] of marks) {
+      if (a < pos) continue;
+      out += esc(text.slice(pos, a)) + '<mark>' + esc(text.slice(a, b)) + '</mark>';
+      pos = b;
+    }
+    return out + esc(text.slice(pos));
+  }
+
+  /** Đoạn trích quanh lần xuất hiện đầu tiên của một từ tìm. */
+  function snippet(r: Indexed, terms: string[]) {
+    const at = Math.min(...terms.map((t) => r.nx.indexOf(t)).filter((i) => i >= 0));
+    if (!Number.isFinite(at)) return highlight(r.x.slice(0, 160), r.nx.slice(0, 160), terms) + (r.x.length > 160 ? '…' : '');
+    let a = Math.max(0, at - 60);
+    let b = Math.min(r.x.length, at + 120);
+    if (a > 0) a = r.x.indexOf(' ', a) + 1 || a;
+    if (b < r.x.length) b = r.x.lastIndexOf(' ', b) > at ? r.x.lastIndexOf(' ', b) : b;
+    return (a > 0 ? '…' : '') + highlight(r.x.slice(a, b), r.nx.slice(a, b), terms) + (b < r.x.length ? '…' : '');
+  }
+
+  function search() {
+    const q = norm(input.value.trim());
+    list.replaceChildren();
+    if (!q) {
+      status.textContent = '';
+      return;
+    }
+    if (!index) {
+      status.textContent = 'Đang tải chỉ mục…';
+      load()?.then(search);
+      return;
+    }
+    const terms = [...new Set(q.split(/\s+/))].sort((a, b) => b.length - a.length);
+    const hits: { r: Indexed; score: number }[] = [];
+    for (const r of index) {
+      let score = 0;
+      let ok = true;
+      for (const t of terms) {
+        const inT = r.nt.includes(t);
+        const inH = r.nh.includes(t);
+        if (!inT && !inH && !r.nx.includes(t)) {
+          ok = false;
+          break;
+        }
+        score += (inT ? 4 : 0) + (inH ? 3 : 0) + 1;
+      }
+      if (!ok) continue;
+      if (r.nh.includes(q)) score += 6;
+      if (r.nt.includes(q)) score += 8;
+      // Mục mở đầu của bài: chỉ ưu tiên khi tên bài khớp
+      if (!r.h && !r.nt.includes(q)) score -= 1;
+      hits.push({ r, score });
+    }
+    hits.sort((a, b) => b.score - a.score);
+    status.textContent = hits.length === 0
+      ? 'Không tìm thấy. Thử từ khác, hoặc bớt một từ.'
+      : hits.length > LIMIT ? `${hits.length} kết quả, hiện ${LIMIT} kết quả đầu.` : `${hits.length} kết quả.`;
+    list.innerHTML = hits
+      .slice(0, LIMIT)
+      .map(({ r }) => `<li><a href="${esc(r.u)}">
+        <span class="sr-title">${highlight(r.t, r.nt, terms)}${r.h ? ` <span class="sr-sep">›</span> ${highlight(r.h, r.nh, terms)}` : ''}</span>
+        <span class="sr-track">${esc(r.k)}</span>
+        <span class="sr-text">${snippet(r, terms)}</span>
+      </a></li>`)
+      .join('');
+  }
+
+  function open() {
+    if (dialog.open) return;
+    dialog.showModal();
+    input.select();
+    load();
+  }
+
+  document.querySelector('[data-search-open]')!.addEventListener('click', open);
+  input.addEventListener('input', search);
+
+  document.addEventListener('keydown', (e) => {
+    const typing = (e.target as HTMLElement).closest?.('input, textarea, [contenteditable], .cm-editor');
+    if ((e.key === '/' && !typing) || (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey))) {
+      e.preventDefault();
+      open();
+    }
+  });
+
+  // Mũi tên lên/xuống di chuyển giữa ô tìm và các kết quả; Enter ở ô tìm đi tới kết quả đầu
+  dialog.addEventListener('keydown', (e) => {
+    const links = [...list.querySelectorAll<HTMLAnchorElement>('a')];
+    const i = links.indexOf(document.activeElement as HTMLAnchorElement);
+    if (e.key === 'ArrowDown' && links.length) {
+      e.preventDefault();
+      links[Math.min(i + 1, links.length - 1)].focus();
+    } else if (e.key === 'ArrowUp' && links.length) {
+      e.preventDefault();
+      if (i <= 0) input.focus();
+      else links[i - 1].focus();
+    } else if (e.key === 'Enter' && document.activeElement === input && links.length) {
+      e.preventDefault();
+      links[0].click();
+    }
+  });
+
+  // Bấm ra ngoài khung thì đóng; đi tới một kết quả cùng trang (chỉ khác #mục) cũng đóng
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog) dialog.close();
+    if ((e.target as HTMLElement).closest('a')) dialog.close();
+  });
+</script>
+
+<style>
+  .search-open {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0.3rem 0.45rem 0.3rem 0.55rem;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius-s);
+    background: var(--surface);
+    color: var(--ink-soft);
+    font: inherit;
+    font-size: var(--step--1);
+    cursor: pointer;
+  }
+  .search-open:hover { color: var(--ink); }
+  .search-open kbd {
+    font-family: var(--font-code);
+    font-size: 0.75rem;
+    padding: 0 0.35rem;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-s);
+    color: var(--ink-soft);
+  }
+
+  .search {
+    width: min(42rem, calc(100vw - 2 * var(--gutter)));
+    max-height: min(36rem, calc(100dvh - 6rem));
+    margin: 4rem auto auto;
+    padding: 0;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius-m);
+    background: var(--surface);
+    color: var(--ink);
+  }
+  .search[open] { display: flex; flex-direction: column; }
+  .search::backdrop { background: rgb(10 16 24 / 0.45); }
+
+  .search-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink-soft);
+  }
+  .search-bar input {
+    flex: 1;
+    min-width: 0;
+    padding: var(--space-2) 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--step-0);
+  }
+  .search-bar input:focus { outline: none; }
+  .search-bar:has(input:focus-visible) { box-shadow: inset 0 -2px 0 var(--focus); }
+  .search-close {
+    padding: 0.25rem 0.55rem;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius-s);
+    background: none;
+    color: var(--ink-soft);
+    font: inherit;
+    font-size: var(--step--1);
+    cursor: pointer;
+  }
+
+  .search-status {
+    margin: 0;
+    padding: var(--space-2) var(--space-4) 0;
+    font-size: var(--step--1);
+    color: var(--ink-soft);
+  }
+  .search-status:empty { display: none; }
+
+  .search-results {
+    list-style: none;
+    margin: 0;
+    padding: var(--space-2);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .search-results:empty { display: none; }
+  .search-results :global(a) {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.15rem var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-s);
+    text-decoration: none;
+  }
+  .search-results :global(a:hover),
+  .search-results :global(a:focus-visible) { background: var(--row-hover); outline-offset: -2px; }
+  .search-results :global(.sr-title) { font-weight: 600; }
+  .search-results :global(.sr-sep) { color: var(--ink-faint); font-weight: 400; }
+  .search-results :global(.sr-track) { font-size: 0.8rem; color: var(--ink-soft); white-space: nowrap; padding-top: 0.15rem; }
+  .search-results :global(.sr-text) { grid-column: 1 / -1; font-size: var(--step--1); color: var(--ink-soft); }
+  .search-results :global(mark) { background: var(--mark); color: var(--mark-ink); border-radius: 2px; }
+
+  @media (max-width: 720px) {
+    .search-open-text,
+    .search-open kbd { display: none; }
+    .search { margin-top: var(--space-4); max-height: calc(100dvh - 2rem); }
+    .search-results :global(a) { grid-template-columns: 1fr; }
+  }
+</style>

@@ -31,6 +31,10 @@ const requires = track.requires.map((id) => trackById(id)!).filter(Boolean);
         <>Nên học trước: {requires.map((r, i) => <>{i > 0 && ', '}<a href={withBase(`/${r.id}/`)}>{r.name}</a></>)}.</>
       )}
     </p>
+    <p class="progress" data-progress data-track={track.id} data-total={written.size} hidden>
+      <span data-progress-count></span>
+      <a data-progress-next href="#"></a>
+    </p>
 
     {modules.map((m) => (
       <section class="module" aria-labelledby={`m-${m.lessons[0].order}`}>
@@ -41,7 +45,7 @@ const requires = track.requires.map((id) => trackById(id)!).filter(Boolean);
             return (
               <li class={entry ? undefined : 'is-planned'}>
                 {entry ? (
-                  <a href={urlOf(entry)} data-astro-prefetch>
+                  <a href={urlOf(entry)} data-lesson-id={l.id} data-astro-prefetch>
                     <span class="n">{l.order}</span>
                     <span class="t">{l.title}</span>
                     <span class="d">{entry.data.description}</span>
@@ -62,7 +66,49 @@ const requires = track.requires.map((id) => trackById(id)!).filter(Boolean);
   </main>
 </Base>
 
+<script>
+  import { isDone, lastLesson, markDone } from '../../lib/progress';
+
+  markDone();
+  const box = document.querySelector<HTMLElement>('[data-progress]')!;
+  const links = [...document.querySelectorAll<HTMLAnchorElement>('.lessons a[data-lesson-id]')];
+  const done = links.filter((a) => isDone(a.dataset.lessonId!)).length;
+  const last = lastLesson(box.dataset.track);
+  // Học tiếp: bài mở gần nhất nếu chưa xong, nếu không thì bài đầu tiên chưa học
+  const lastLink = last && links.find((a) => a.dataset.lessonId === last.id);
+  const target =
+    lastLink && !isDone(last!.id) ? lastLink : links.find((a) => !isDone(a.dataset.lessonId!));
+  if (done > 0 || last) {
+    box.querySelector('[data-progress-count]')!.textContent =
+      done === links.length ? `Bạn đã học xong cả ${done} bài.` : `Bạn đã học xong ${done}/${links.length} bài.`;
+    const next = box.querySelector<HTMLAnchorElement>('[data-progress-next]')!;
+    if (target) {
+      next.href = target.href;
+      next.textContent = `Học tiếp: ${target.querySelector('.t')!.textContent}`;
+    } else next.remove();
+    box.style.setProperty('--pct', `${(done / links.length) * 100}%`);
+    box.hidden = false;
+  }
+</script>
+
 <style>
+  .progress {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+    align-items: baseline;
+    margin: calc(var(--space-6) * -0.5) 0 var(--space-6);
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-m);
+    background: linear-gradient(to right, var(--pass-bg) var(--pct, 0%), var(--surface) var(--pct, 0%));
+  }
+  .progress a { font-weight: 600; }
+  .lessons a.is-done .t::after {
+    content: '✓' / 'đã học';
+    margin-left: var(--space-2);
+    color: var(--pass);
+  }
   .track { padding-block: clamp(2rem, 5vw, 4rem) var(--space-8); }
   .track > * { max-width: 46rem; }
   h1 { font-size: var(--step-3); letter-spacing: -0.02em; line-height: 1.15; margin: 0 0 var(--space-2); }

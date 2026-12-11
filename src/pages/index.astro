@@ -40,7 +40,7 @@ const rows = await Promise.all(
                 </td>
                 <td>{t.level}</td>
                 <td class="col-wide">{t.summary}</td>
-                <td class="num">{t.count}</td>
+                <td class="num" data-count-track={t.id} data-count={t.count}>{t.count}</td>
               </tr>
             ))}
           </tbody>
@@ -49,6 +49,11 @@ const rows = await Promise.all(
       <figcaption>{rows.length} hàng. Chọn một hàng để bắt đầu học.</figcaption>
     </figure>
 
+    <p class="resume" data-resume hidden>
+      <span>Lần trước bạn đang học</span>
+      <a href="#" data-resume-link></a>
+    </p>
+
     <p class="order-note">
       Chưa biết SQL thì bắt đầu ở hàng đầu tiên. Hai lộ trình sau dùng chung kiến thức nền đó, học
       cái nào trước cũng được.
@@ -56,7 +61,47 @@ const rows = await Promise.all(
   </main>
 </Base>
 
+<script>
+  import { lastLesson } from '../lib/progress';
+
+  const last = lastLesson();
+  if (last) {
+    const box = document.querySelector<HTMLElement>('[data-resume]')!;
+    const a = box.querySelector<HTMLAnchorElement>('[data-resume-link]')!;
+    a.href = last.url;
+    a.textContent = last.title;
+    box.hidden = false;
+  }
+  // Cột so_bai: "đã học/tổng" khi đã học ít nhất một bài của lộ trình
+  try {
+    document.querySelectorAll<HTMLElement>('[data-count-track]').forEach((td) => {
+      let done = 0;
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)!;
+        if (k.startsWith(`done:${td.dataset.countTrack}/`)) done++;
+      }
+      if (done > 0) {
+        td.textContent = `${done}/${td.dataset.count}`;
+        td.title = `Đã học xong ${done} trên ${td.dataset.count} bài`;
+      }
+    });
+  } catch {
+    /* trình duyệt chặn lưu trữ */
+  }
+</script>
+
 <style>
+  .resume {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    align-items: baseline;
+    margin: var(--space-5) 0 0;
+    max-width: 62rem;
+    color: var(--ink-soft);
+  }
+  .resume a { font-weight: 600; color: var(--ink); }
+  .resume a::after { content: ' →'; }
   .home { padding-block: clamp(2.5rem, 7vw, 5.5rem) var(--space-8); }
   h1 {
     font-size: var(--step-4);
