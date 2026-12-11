@@ -14,6 +14,14 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-11: dọn nợ kỹ thuật (validate, khả năng truy cập, hiệu năng)
+- Validate: kiểm "điều kiện thừa" giờ bỏ qua câu UPDATE/DELETE nằm sẵn trong `starter` (người học không viết) và câu trong transaction kết thúc bằng ROLLBACK (bài cố ý cho thấy nó không để lại gì). Hết 2 cảnh báo basics/30, mysql/14. postgres/06 bài tập 1 đổi sang nhãn "quà tặng", tồn kho từ 30 để cả hai điều kiện đều cần (nhãn "bán chạy" thì mọi sản phẩm đều tồn kho ≥ 80 nên điều kiện tồn kho thừa). Toàn bộ: 0 lỗi, 0 cảnh báo.
+- Khả năng truy cập (axe-core 4.10 trên 6 trang, sáng + tối, cả ô tìm kiếm và ô thực hành sau khi chạy): sạch. Đã sửa:
+  - `[hidden]` bị `display: flex` của class đè, nên khung "Học tiếp" rỗng (link không tên) hiện ra với người chưa học bài nào → `[hidden] { display: none !important }` trong global.css.
+  - Ô góc trống của bảng so sánh (`| | SQLite | PostgreSQL |`, 70 bảng) là `<th>` rỗng → component `TableHead` (thay thẻ `th` trong MDX) vẽ ô rỗng thành `<td>`. Plugin rehype không dùng được với processor Markdown mới của Astro 7.
+  - Landmark trùng tên: Playground/Exercise (`section`), Callout (`aside`), TableWrap/lưới kết quả (`role="region"`) → `div role="group"` / `role="note"`.
+- Hiệu năng (đo bằng Playwright, chưa nén): trang chủ ~180 KB (phần lớn là font); trang bài ~60 KB HTML + font, CodeMirror ~345 KB chỉ khi ô thực hành hiện ra; SQLite ~340 KB nén ở lần Chạy đầu; PGlite ~5,1 MB nén trên GitHub Pages (wasm + data), dòng trạng thái đã báo "khoảng 5 MB". Không có thay đổi hiệu năng.
+
 ## 2026-12-11: rà soát nhất quán toàn khóa học + tiến độ, tìm kiếm, tra cứu
 - Rà soát: 4 agent đọc chéo basics/01–17, basics/18–33, postgres, mysql chỉ tìm lỗi **giữa các bài** (câu nối, tham chiếu "bài N", khái niệm dùng trước khi dạy, giải thích mâu thuẫn, thuật ngữ, lời hẹn giữa lộ trình). Không có lỗi sai kiến thức lớn; đã sửa:
   - Lời hẹn chưa giữ: basics/32 hẹn PostgreSQL nói về ghi qua view → thêm mục "Ghi qua view" (WITH CHECK OPTION) vào postgres/18; postgres/20 hẹn quyền với trigger → thêm câu ở postgres/22. WITH CHECK chuyển sang được dạy ở postgres/18, bài 22 nhắc lại.
