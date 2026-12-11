@@ -75,7 +75,10 @@ function parseLesson(file) {
   for (const m of body.matchAll(/<Exercise([^>]*)>([\s\S]*?)<\/Exercise>/g)) {
     const blocks = [...m[2].matchAll(/```sql\n([\s\S]*?)\n```/g)];
     const prompt = m[2].replace(/```sql\n[\s\S]*?\n```/g, '').trim();
-    exercises.push({ attrs: attrsOf(m[1]), sql: blocks.at(-1)?.[1] ?? '', prompt, line: lineAt(m.index) });
+    const sm = m[1].match(/starter=\{("(?:[^"\\]|\\.)*")\}/);
+    const attrs = attrsOf(m[1]);
+    if (sm) attrs.starter = JSON.parse(sm[1]);
+    exercises.push({ attrs, sql: blocks.at(-1)?.[1] ?? '', prompt, line: lineAt(m.index) });
   }
   // Khối ```sql tĩnh (ngoài Playground/Exercise): ví dụ không chạy được trên trang, kèm kết quả mẫu.
   const statics = [];
@@ -281,7 +284,7 @@ function splitWhere(sql) {
   return { before: s.slice(0, start - 5), parts, after: s.slice(end) };
 }
 
-function mutants(sql) {
+function mutants(sql, starter = '') {
   const out0 = [];
   if (/\bSELECT\s+DISTINCT\b/i.test(sql)) {
     out0.push({ label: 'bỏ DISTINCT', sql: sql.replace(/\bSELECT\s+DISTINCT\b/i, 'SELECT') });
@@ -309,11 +312,25 @@ function mutants(sql) {
       out0.push({ label: `chỉ giữ vế ${i + 1} của UNION`, sql: part.trim() + ';' });
     });
   }
-  // UPDATE/DELETE: bỏ WHERE của từng câu; nếu kết quả cuối không đổi, SELECT cuối không lộ ra hàng bị sửa/xóa thừa
+  // UPDATE/DELETE: bỏ WHERE của từng câu; nếu kết quả cuối không đổi, SELECT cuối không lộ ra hàng bị sửa/xóa thừa.
+  // Bỏ qua câu nằm sẵn trong starter (người học không viết nó) và câu trong transaction kết thúc bằng ROLLBACK
+  // (bài cố ý cho thấy nó không để lại gì).
   const stmts = sql.split(/;\s*\n/);
+  const flat = (t) => t.replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').trim();
+  const starterText = flat(starter);
+  const rolledBack = (i) => {
+    for (let j = i + 1; j < stmts.length; j++) {
+      const t = flat(stmts[j]).toUpperCase().replace(/;$/, '');
+      if (t === 'ROLLBACK') return true;
+      if (t === 'COMMIT' || t === 'END' || t.startsWith('BEGIN') || t.startsWith('START TRANSACTION')) return false;
+    }
+    return false;
+  };
   if (stmts.length > 1) {
     stmts.forEach((st, i) => {
       if (!/^\s*(--[^\n]*\n\s*)*(UPDATE|DELETE)\b/i.test(st)) return;
+      if (starterText && starterText.includes(flat(st))) return;
+      if (rolledBack(i)) return;
       const k = st.search(/\n\s*WHERE\b/i);
       if (k < 0) return;
       const copy = [...stmts];
@@ -478,7 +495,7 @@ for (const lesson of files) {
       if (res.length === 0) err(at, 'lời giải không trả về bảng kết quả (bài tập cần câu SELECT)');
       else if (res.at(-1).rows.length === 0) warn(at, 'lời giải trả về 0 hàng: người học khó biết mình đúng hay sai');
       else {
-        for (const m of mutants(ex.sql)) {
+        for (const m of mutants(ex.sql, ex.attrs.starter ?? '')) {
           try {
             const r2 = await run(engine, ds, m.sql);
             if (r2.length && sameRows(res, r2)) {

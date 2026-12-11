@@ -323,15 +323,15 @@ Nếu cần chuyển sang database khác, cột mảng là một trong những c
 ## Bài tập
 
 <Exercise engine="postgres" dataset="shop+shop-pg" hint="Nhãn nằm trong cột tags; điều kiện tồn kho là một vế AND bình thường.">
-Cửa hàng muốn quảng cáo những sản phẩm mang nhãn **"bán chạy"** mà kho còn nhiều (tồn kho **từ 100 trở lên**). Lấy các sản phẩm đó, gồm 3 cột theo thứ tự: mã sản phẩm, tên, giá; sắp theo mã sản phẩm.
+Dịp Tết, cửa hàng muốn quảng cáo những sản phẩm mang nhãn **"quà tặng"** mà kho còn đủ hàng (tồn kho **từ 30 trở lên**). Lấy các sản phẩm đó, gồm 3 cột theo thứ tự: mã sản phẩm, tên, giá; sắp theo mã sản phẩm.
 
 ```sql
 SELECT id,
        name,
        price
 FROM products
-WHERE 'bán chạy' = ANY(tags)
-  AND stock >= 100
+WHERE 'quà tặng' = ANY(tags)
+  AND stock >= 30
 ORDER BY id;
 ```
 </Exercise>
