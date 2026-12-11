@@ -94,7 +94,7 @@ Lý do khác nhau tùy database:
 
 Cách nào thì kết quả cũng là đơn đặt trong ngày cuối bị bỏ sót, còn điều kiện `< '2025-07-01'` thì đúng trên cả ba database.
 
-Dataset không có cột chứa giờ, nhưng bạn có thể **giả lập** bằng cách nối thêm `' 14:00'` vào ngày đặt (phép nối của bài 3), coi như mọi đơn được đặt lúc 14 giờ:
+Dataset không có cột chứa giờ, nhưng bạn có thể **giả lập** bằng cách nối thêm `' 14:00'` vào ngày đặt (phép nối chuỗi `||` của bài 3), coi như mọi đơn được đặt lúc 14 giờ:
 
 <Playground>
 ```sql

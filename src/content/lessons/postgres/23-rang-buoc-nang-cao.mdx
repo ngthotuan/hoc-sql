@@ -213,7 +213,7 @@ VALUES ('Hải', 19, '[2025-12-01 10:00, 2025-12-01 11:00)');
 ```
 </Playground>
 
-`conflicting key value violates exclusion constraint "lich_giao_shipper_khung_gio_excl"`. Trên server thật, thông báo còn kèm dòng chi tiết (`DETAIL`) nêu hai hàng va chạm. `INSERT … ON CONFLICT DO NOTHING` (không kèm cột, bài 9) cũng bỏ qua lặng lẽ hàng vi phạm ràng buộc loại trừ thay vì báo lỗi. Ràng buộc này giữ đúng cả khi hai nhân viên cùng xếp lịch một lúc ở hai phiên (session) khác nhau, điều mà kiểm tra bằng `SELECT` trước khi `INSERT` trong ứng dụng không làm được (bài 16: hai transaction cùng đọc thấy "chưa trùng" rồi cùng ghi).
+`conflicting key value violates exclusion constraint "lich_giao_shipper_khung_gio_excl"`. Trên server thật, thông báo còn kèm dòng chi tiết (`DETAIL`) nêu hai hàng va chạm. `INSERT … ON CONFLICT DO NOTHING` (không kèm cột, bài 9) cũng bỏ qua lặng lẽ hàng vi phạm ràng buộc loại trừ thay vì báo lỗi. Ràng buộc này giữ đúng cả khi hai nhân viên cùng xếp lịch một lúc ở hai phiên (session) khác nhau, điều mà kiểm tra bằng `SELECT` trước khi `INSERT` ở mức mặc định `READ COMMITTED` không làm được (bài 16: hai transaction cùng đọc thấy "chưa trùng" rồi cùng ghi; muốn tự kiểm trong ứng dụng thì phải dùng `SERIALIZABLE` và chạy lại khi bị hủy).
 
 ## DEFERRABLE: kiểm ràng buộc muộn hơn
 

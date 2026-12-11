@@ -14,6 +14,17 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-11: rà soát nhất quán toàn khóa học + tiến độ, tìm kiếm, tra cứu
+- Rà soát: 4 agent đọc chéo basics/01–17, basics/18–33, postgres, mysql chỉ tìm lỗi **giữa các bài** (câu nối, tham chiếu "bài N", khái niệm dùng trước khi dạy, giải thích mâu thuẫn, thuật ngữ, lời hẹn giữa lộ trình). Không có lỗi sai kiến thức lớn; đã sửa:
+  - Lời hẹn chưa giữ: basics/32 hẹn PostgreSQL nói về ghi qua view → thêm mục "Ghi qua view" (WITH CHECK OPTION) vào postgres/18; postgres/20 hẹn quyền với trigger → thêm câu ở postgres/22. WITH CHECK chuyển sang được dạy ở postgres/18, bài 22 nhắc lại.
+  - Mâu thuẫn giữa bài: SQLite nhận NULL ở khóa chính (basics/15 so với 27), truy vấn con trong FROM "tạo bảng tạm" (19 so với 22, 32), VACUUM không làm file nhỏ đi (postgres/24 so với 16), SELECT trước INSERT "không làm được" (postgres/23 so với 16 SERIALIZABLE), "Function cũng vậy" nói ngược (postgres/22).
+  - MySQL: các bài 11–16 thay đổi `shop` mà bài sau giả định `shop` sạch → thêm Callout "Bắt đầu từ shop sạch" (lệnh nạp lại) đầu bài 12–15, cuối bài 16 dặn nạp lại, bài 17 nạp lại cả shop và shop-big (bài 8 để lại index trên orders_big).
+  - Thuật ngữ: cột sinh (không "cột sinh tự động"), storage engine, bảng mã (character set), truy vấn con (subquery), index (chỉ mục), thủ tục lưu trữ, "lộ trình" thay "chương", "phép nối chuỗi" thay "phép nối" khi nói `||`.
+  - basics/13 thêm Callout thử GROUP BY customer_id vì bài 13, 14 coi như người học đã chạy câu đó.
+- Trang web: tiến độ học (localStorage), tìm kiếm toàn văn không dấu (chỉ mục sinh lúc build, ~360 KB nén, tải khi mở), trang /tra-cuu/ từ `introduces`. Kiểm bằng Playwright (máy tính + 390px, không lỗi console, không cuộn ngang); check:contrast thêm các cặp mới.
+- Cảnh báo validate còn lại (đã chấp nhận từ trước): basics/30:271, mysql/14 (starter), postgres/06:325.
+- Bài học kinh nghiệm: style-guide mục 8 đã có quy tắc "khung MySQL để lại tác dụng phụ phải dọn", nhưng chỉ áp cho đối tượng (trigger/event); với lộ trình chạy trên một database dùng chung, mỗi bài nên tự nói trạng thái bắt đầu của nó.
+
 ## 2026-12-10: mysql/11–17 (transaction, khóa, procedure, trigger/event, phân quyền, sao lưu/replication, dự án)
 - Đã làm (done, reviewer PASS hoặc sửa xong mọi vấn đề của vòng cuối): 11 transaction isolation, 12 khóa và deadlock, 13 procedure (vòng 4), 14 trigger và Event Scheduler (vòng 6), 15 người dùng và phân quyền (vòng 2), 16 sao lưu và replication (vòng 3), 17 dự án (vòng 2).
 - Vượt giới hạn 3 vòng của skill ở 13 và 14: mỗi vòng sau chỉ còn một hai lỗi cụ thể mới (múi giờ của event theo time_zone của phiên, dọn event trong câu hỏi viết tay…), nên tiếp tục sửa thay vì dừng. Vòng cuối của 14 và 17 chỉ còn lỗi nhỏ đã sửa đúng như đề xuất và kiểm lại bằng --mysql; đánh dấu done không chạy thêm vòng.

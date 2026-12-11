@@ -63,7 +63,7 @@ Query OK, 0 rows affected
 ```
 </MySQL>
 
-`ROLLBACK` chạy không báo lỗi, nhưng đơn 21 vẫn còn: `CREATE TABLE` đã chốt câu `INSERT` trước nó, và sau đó không còn transaction nào để hủy. Bảng `ghi_chu_don` cũng còn. SQLite (và PostgreSQL) thì hủy được cả hai:
+`ROLLBACK` chạy không báo lỗi, nhưng đơn 21 vẫn còn: `CREATE TABLE` đã chốt câu `INSERT` trước nó, và sau đó không còn transaction nào để hủy. Bảng `ghi_chu_don` cũng còn (bài sau bắt đầu bằng việc nạp lại `shop` để dọn chúng; xóa đơn 21 thôi không đủ vì bộ đếm `AUTO_INCREMENT` đã nhảy qua 21, bài 6). SQLite (và PostgreSQL) thì hủy được cả hai:
 
 <Playground>
 ```sql
@@ -132,7 +132,7 @@ Tiếp tục tình huống trên: A bán 5 cái và trừ tồn kho.
 
 A vừa thấy 120 ở thời điểm 4, nhưng sau câu `UPDATE` lại thấy 105, không phải 115. Lý do: câu ghi (`UPDATE`, `DELETE`) của InnoDB **không** dùng ảnh chụp; nó khóa hàng và đọc **bản mới nhất đã chốt** (110, của B), rồi trừ 5. Sau đó A thấy chính thay đổi của mình. Cả hai lần trừ đều có tác dụng: 120 − 10 − 5 = 105. Không ai mất phần của ai.
 
-PostgreSQL xử lý cùng tình huống khác hẳn: ở mức `REPEATABLE READ`, câu `UPDATE` của A gặp một hàng đã bị B sửa sau ảnh chụp của A, nên PostgreSQL báo lỗi `could not serialize access due to concurrent update` và ứng dụng phải chạy lại transaction. Nếu bạn đã học lộ trình PostgreSQL (bài 16), đây là chỗ khác đã được hẹn ở đó: cùng tên `REPEATABLE READ`, InnoDB chọn "ghi lên bản mới nhất", PostgreSQL chọn "báo lỗi để bạn làm lại".
+PostgreSQL xử lý cùng tình huống khác hẳn: ở mức `REPEATABLE READ`, câu `UPDATE` của A gặp một hàng đã bị B sửa sau ảnh chụp của A, nên PostgreSQL báo lỗi `could not serialize access due to concurrent update` và ứng dụng phải chạy lại transaction. Nếu bạn đã học bài MVCC và mức cô lập (bài 16) của lộ trình PostgreSQL, đây là chỗ khác đã được hẹn ở đó: cùng tên `REPEATABLE READ`, InnoDB chọn "ghi lên bản mới nhất", PostgreSQL chọn "báo lỗi để bạn làm lại".
 
 Cách InnoDB làm có một cái bẫy nếu ứng dụng **đọc rồi tự tính**. Giả sử ứng dụng của A đọc 120, tự tính 120 − 5 = 115, rồi ghi `UPDATE products SET stock = 115 WHERE id = 1;`. Câu này ghi đè số 110 của B: phần trừ 10 của kho biến mất (lost update, mất cập nhật). Cách tránh: để database tự tính trên bản mới nhất (`stock = stock - 5`), và gộp luôn điều kiện (condition) kiểm tra vào câu ghi:
 
@@ -397,4 +397,4 @@ ORDER BY id;
 Không. Mục mới (khách 9, đơn 21) nằm sau mục (9, 20), ngoài khoảng trống bị khóa (giữa khách 7 và mục (9, 13)). Chạy thật trên MySQL, câu `INSERT` của B được `1 row affected` ngay.
 </details>
 
-Bạn đã thấy một phiên phải chờ khóa của phiên khác. Bài tiếp theo đi sâu vào khóa của InnoDB: khóa hàng, khóa bảng, `SELECT … FOR UPDATE`, khi nào hai phiên chờ nhau vòng tròn (deadlock), cách đọc thông tin deadlock và cách giảm nó trong ứng dụng.
+Bạn đã thấy một phiên phải chờ khóa của phiên khác. Bài tiếp theo đi sâu vào khóa của InnoDB: khóa hàng S và X, `SKIP LOCKED` và `NOWAIT` khi nhiều người cùng lấy việc, khóa bảng, khi nào hai phiên chờ nhau vòng tròn (deadlock), cách đọc thông tin deadlock và cách giảm nó trong ứng dụng.

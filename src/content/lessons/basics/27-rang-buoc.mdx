@@ -213,7 +213,7 @@ WHERE id = 21;
 ```
 </Playground>
 
-Đơn 21 của khách số 99 được thêm, dù không có khách nào mang mã 99. Đây là một đơn "mồ côi": nó sẽ biến mất khỏi mọi báo cáo nối `orders` với `customers` bằng `INNER JOIN`. PostgreSQL và MySQL (với bảng InnoDB, loại bảng mặc định) mặc định kiểm tra khóa ngoại. Khi dùng SQLite trong ứng dụng thật, nhớ bật `PRAGMA foreign_keys = ON` mỗi lần kết nối.
+Đơn 21 của khách số 99 được thêm, dù không có khách nào mang mã 99. Đây là một đơn "mồ côi": nó sẽ biến mất khỏi mọi báo cáo nối `orders` với `customers` bằng `INNER JOIN`. PostgreSQL và MySQL (với storage engine mặc định InnoDB) mặc định kiểm tra khóa ngoại. Khi dùng SQLite trong ứng dụng thật, nhớ bật `PRAGMA foreign_keys = ON` mỗi lần kết nối.
 
 ## ON DELETE: khi hàng được trỏ tới bị xóa
 

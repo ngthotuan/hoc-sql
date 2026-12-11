@@ -186,7 +186,7 @@ WHERE city = 'Hà Nội'
 Kết quả chỉ có **4 khách** ở Hà Nội, anh Tuấn ở Huế bị bỏ sót. Database hiểu `OR 'Huế'` là "hoặc chữ 'Huế' tự nó là đúng", và SQLite coi một chuỗi như `'Huế'` là sai. PostgreSQL chặt chẽ hơn: nó báo lỗi `invalid input syntax for type boolean: "Huế"`. Cách viết đúng là lặp lại cả điều kiện: `city = 'Hà Nội' OR city = 'Huế'`. Bài sau sẽ dạy `IN`, một cách viết gọn hơn cho đúng trường hợp này.
 
 <Callout type="warn" title="Quên ngoặc khi trộn AND và OR">
-Như ví dụ trà và cà phê ở trên: câu lệnh chạy được, kết quả trông hợp lý, chỉ sai ở vài hàng. Kiểu lỗi này khó phát hiện nhất. Quy tắc an toàn: có cả `AND` và `OR` thì luôn đặt ngoặc, kể cả khi bạn tin là thứ tự mặc định đã đúng.
+Như ví dụ trà và cà phê ở trên: câu lệnh chạy được, kết quả trông hợp lý, chỉ sai ở vài hàng. Kiểu lỗi này rất khó phát hiện. Quy tắc an toàn: có cả `AND` và `OR` thì luôn đặt ngoặc, kể cả khi bạn tin là thứ tự mặc định đã đúng.
 </Callout>
 
 ## Tóm tắt

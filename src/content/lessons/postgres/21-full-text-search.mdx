@@ -154,7 +154,7 @@ ORDER BY diem DESC, p.id;
 
 ## Index GIN cho tìm kiếm
 
-Viết `TO_TSVECTOR(…)` trong `WHERE` nghĩa là mỗi lần tìm, PostgreSQL tách từ cho **mọi hàng** rồi mới so. Cách làm chuẩn là lưu sẵn tsvector trong một cột sinh tự động (generated column) `GENERATED ALWAYS AS (…) STORED` (bài 8), và tạo index `GIN` (bài 15) trên cột đó. GIN của mảng và JSONB ánh xạ từng phần tử tới các hàng chứa nó; GIN của tsvector làm đúng như vậy với từng từ.
+Viết `TO_TSVECTOR(…)` trong `WHERE` nghĩa là mỗi lần tìm, PostgreSQL tách từ cho **mọi hàng** rồi mới so. Cách làm chuẩn là lưu sẵn tsvector trong một cột sinh (generated column) `GENERATED ALWAYS AS (…) STORED` (bài 8), và tạo index `GIN` (bài 15) trên cột đó. GIN của mảng và JSONB ánh xạ từng phần tử tới các hàng chứa nó; GIN của tsvector làm đúng như vậy với từng từ.
 
 <Playground engine="postgres" dataset="shop+fts-pg">
 ```sql
@@ -181,11 +181,11 @@ WHERE tim_kiem @@ WEBSEARCH_TO_TSQUERY('vi', 'tra');
 
 Kế hoạch thực thi (execution plan) dùng `Bitmap Index Scan on products_tim_kiem_idx` với `Index Cond: (tim_kiem @@ '''tra'''::tsquery)`. Bảng `products` chỉ có 12 hàng nên bình thường PostgreSQL chọn `Seq Scan` (bài 14); `SET enable_seqscan = off` cấm nó quét tuần tự khi còn cách khác, một mẹo chỉ dùng để thử xem index **có thể** được dùng hay không, không bao giờ để trên server thật. Như các ô trước, chạy lại cần bấm Khôi phục.
 
-Cột sinh tự động đòi biểu thức (expression) `IMMUTABLE` (bài 19). `TO_TSVECTOR('vi', …)` có ghi rõ cấu hình nên được khai báo `IMMUTABLE`; bản một tham số `TO_TSVECTOR(văn_bản)` dùng cấu hình mặc định của phiên (session), có thể đổi bằng `SET`, nên chỉ là `STABLE`, và PostgreSQL từ chối nó với lỗi `generation expression is not immutable`. Hàm `UNACCENT(…)` cũng chỉ là `STABLE` (nó đọc một từ điển có thể bị sửa), nên muốn bỏ dấu trong cột sinh tự động hay index thì cách gọn nhất là đi qua cấu hình tìm kiếm như `vi`, không gọi `UNACCENT` trực tiếp.
+Cột sinh đòi biểu thức (expression) `IMMUTABLE` (bài 19). `TO_TSVECTOR('vi', …)` có ghi rõ cấu hình nên được khai báo `IMMUTABLE`; bản một tham số `TO_TSVECTOR(văn_bản)` dùng cấu hình mặc định của phiên (session), có thể đổi bằng `SET`, nên chỉ là `STABLE`, và PostgreSQL từ chối nó với lỗi `generation expression is not immutable`. Hàm `UNACCENT(…)` cũng chỉ là `STABLE` (nó đọc một từ điển có thể bị sửa), nên muốn bỏ dấu trong cột sinh hay index thì cách gọn nhất là đi qua cấu hình tìm kiếm như `vi`, không gọi `UNACCENT` trực tiếp.
 
 `IMMUTABLE` ở đây là một lời hứa: nếu sau này bạn `ALTER TEXT SEARCH CONFIGURATION vi`, các giá trị đã lưu trong cột và index không tự tính lại. Khi sửa cấu hình, phải tính lại cột (ví dụ xóa rồi thêm lại cột) và tạo lại index.
 
-Tsvector cũng có index `GIST` (bài 15 đã hẹn): nhỏ hơn và ghi nhanh hơn GIN, nhưng chỉ lưu dạng tóm tắt nên phải kiểm lại nhiều hàng hơn khi đọc. Với tìm kiếm, GIN là lựa chọn thường dùng.
+Tsvector cũng có index GiST (`USING GIST`, bài 15 đã hẹn): nhỏ hơn và ghi nhanh hơn GIN, nhưng chỉ lưu dạng tóm tắt nên phải kiểm lại nhiều hàng hơn khi đọc. Với tìm kiếm, GIN là lựa chọn thường dùng.
 
 ## Bên trong database
 

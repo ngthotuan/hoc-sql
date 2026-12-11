@@ -54,6 +54,10 @@ Bốn trạng thái, bốn hàng: `đã giao` 12 đơn, `chờ xác nhận` 3, `
 Bỏ dòng `ORDER BY` rồi chạy lại. SQLite có thể trả các nhóm theo thứ tự chữ của `status`, vì nó thường sắp xếp để chia nhóm (xem phần Bên trong database); PostgreSQL thì trả theo thứ tự khác. Đó là sự tình cờ của cách thực hiện, không phải lời hứa: `GROUP BY` chỉ chia nhóm, **không** hứa sắp xếp. Cần thứ tự thì luôn viết `ORDER BY`.
 </Callout>
 
+<Callout type="try">
+Đổi cả ba chỗ `status` thành `customer_id` rồi chạy lại: 9 hàng, mỗi khách có đơn một hàng; chị Hà (khách 1) có 4 đơn. Khách 8, 10, 12 không xuất hiện vì chưa đặt đơn nào (xem Lỗi hay gặp).
+</Callout>
+
 ## Quy tắc: cột nào được đứng trong SELECT?
 
 Sau khi gom, mỗi nhóm chỉ còn **một hàng**. Vì vậy mỗi cột trong `SELECT` phải có **một giá trị duy nhất cho cả nhóm**. Chỉ có hai loại cột thỏa điều đó:

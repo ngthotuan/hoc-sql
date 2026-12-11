@@ -4,7 +4,7 @@ description: "Chia một bảng lớn thành nhiều phân vùng theo khoảng n
 order: 24
 ---
 
-Bảng (table) `orders_big` của dataset `shop+shop-big-pg` (bài 14) có 200000 đơn từ đầu 2023 tới tháng 11/2025. Hai nhu cầu lặp lại hằng ngày: báo cáo gần như chỉ hỏi về tháng này, tháng trước; và theo quy định lưu trữ, mỗi đầu năm cửa hàng chuyển dữ liệu năm cũ nhất sang kho lưu trữ rồi xóa khỏi database. Với một bảng duy nhất, câu `DELETE` cho cả năm 2023 phải đánh dấu xóa từng hàng (row) trong số hơn 70000 hàng, sinh ra chừng ấy phiên bản hàng chết (bài 16); `VACUUM` chỉ cho dùng lại chỗ trống, file của bảng không nhỏ đi.
+Bảng (table) `orders_big` của dataset `shop+shop-big-pg` (bài 14) có 200000 đơn từ đầu 2023 tới tháng 11/2025. Hai nhu cầu lặp lại hằng ngày: báo cáo gần như chỉ hỏi về tháng này, tháng trước; và theo quy định lưu trữ, mỗi đầu năm cửa hàng chuyển dữ liệu năm cũ nhất sang kho lưu trữ rồi xóa khỏi database. Với một bảng duy nhất, câu `DELETE` cho cả năm 2023 phải đánh dấu xóa từng hàng (row) trong số hơn 70000 hàng, sinh ra chừng ấy phiên bản hàng chết (bài 16); `VACUUM` chỉ cho dùng lại chỗ trống; file của bảng chỉ nhỏ đi khi các trang trống nằm ở cuối file (bài 16), mà đơn 2023 lại rải khắp bảng.
 
 **Phân vùng (partitioning)** chia một bảng thành nhiều bảng con gọi là **phân vùng (partition)**, mỗi phân vùng giữ một phần dữ liệu theo một quy tắc (ví dụ mỗi năm một phân vùng). Ứng dụng vẫn đọc và ghi vào một bảng duy nhất; PostgreSQL tự đưa mỗi hàng vào đúng phân vùng, và khi đọc thì chỉ mở những phân vùng có thể chứa kết quả (result set).
 

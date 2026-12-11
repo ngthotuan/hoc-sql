@@ -182,7 +182,7 @@ Không phải database nào cũng có đủ ba kiểu nối này: xem bảng ở
 
 `INNER JOIN` không bao giờ tạo ra NULL mới: mọi giá trị trong kết quả đều có thật trong bảng. `LEFT JOIN` thì **tạo** NULL cho những hàng không có cặp. Hệ quả là mọi thứ phía sau (`WHERE`, `COUNT`, phép tính, so sánh) phải xử lý được NULL theo đúng các quy tắc ở bài 7 và bài 12. Ba cái bẫy liên quan tới NULL trong bài đều xuất phát từ đây: `COUNT(*)` đếm cả hàng NULL, `WHERE` loại hàng NULL, và `IS NULL` trên một cột có NULL sẵn cho kết quả lẫn lộn.
 
-Về cách thực hiện, database làm `LEFT JOIN` giống `INNER JOIN` (tra theo mã, hoặc dùng bảng băm (hash table) như bài 16 đã nói; bài 31 về index sẽ giải thích kỹ), thêm một bước: với mỗi hàng bên trái, nếu không dò được cặp nào thì vẫn xuất ra một hàng, điền NULL cho bên phải.
+Về cách thực hiện, database làm `LEFT JOIN` giống `INNER JOIN` (tra theo mã, hoặc dùng bảng băm (hash table) như bài 16 đã nói; bài 31 sẽ cho xem kế hoạch SQLite chọn cho phép nối), thêm một bước: với mỗi hàng bên trái, nếu không dò được cặp nào thì vẫn xuất ra một hàng, điền NULL cho bên phải.
 
 ## Lỗi hay gặp
 

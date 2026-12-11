@@ -150,7 +150,7 @@ Hà Nội 9 đơn, TP.HCM 5, Đà Nẵng 3, Cần Thơ 2, Huế 1. Tổng 20 đ�
 
 Về mặt ý nghĩa, `A INNER JOIN B ON điều_kiện` là: xét **mọi cặp** (một hàng của A, một hàng của B), giữ những cặp làm điều kiện đúng. `orders` có 20 hàng, `customers` có 12, nên có 20 × 12 = 240 cặp có thể; `ON o.customer_id = c.id` giữ lại 20 cặp. Điều kiện ra "không xác định" (ví dụ một bên là NULL) cũng bị loại, giống `WHERE` ở bài 7.
 
-Database không thật sự tạo 240 cặp rồi lọc. Nó có vài cách làm nhanh hơn. Một cách là với mỗi đơn, tra thẳng khóa chính `customers.id` để nhảy tới đúng khách; SQLite trong ô thực hành làm như vậy. Cách khác là dựng một bảng băm (hash table, giống một cuốn danh bạ tra theo mã) từ một bên rồi dò bằng bên kia; PostgreSQL hay dùng cách này. Kết quả vẫn y như định nghĩa "mọi cặp, giữ cặp khớp". Bài 31 sẽ cho bạn xem database chọn cách nào.
+Database không thật sự tạo 240 cặp rồi lọc. Nó có vài cách làm nhanh hơn. Một cách là với mỗi đơn, tra thẳng khóa chính `customers.id` để nhảy tới đúng khách; SQLite trong ô thực hành làm như vậy. Cách khác là dựng một bảng băm (hash table, giống một cuốn danh bạ tra theo mã) từ một bên rồi dò bằng bên kia; PostgreSQL hay dùng cách này. Kết quả vẫn y như định nghĩa "mọi cặp, giữ cặp khớp". Bài 31 sẽ cho bạn xem SQLite chọn cách nào; kế hoạch của PostgreSQL được dạy trong lộ trình PostgreSQL.
 
 Thứ tự xử lý cũng mở rộng: `FROM` cùng các `JOIN` chạy **đầu tiên** để tạo ra bảng đã ghép, rồi mới tới `WHERE`, `GROUP BY`, `HAVING`, `SELECT`, `ORDER BY`, `LIMIT` như bài 14. Đó là lý do `WHERE` và `GROUP BY` ở trên dùng được cột của cả hai bảng.
 

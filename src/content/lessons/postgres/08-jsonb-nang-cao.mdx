@@ -171,7 +171,7 @@ JSONB cho phép mỗi hàng một cấu trúc, nhưng cái giá là PostgreSQL k
 - **Cột thường** cho thông tin mọi hàng đều có, cần ràng buộc (constraint), hay dùng trong `WHERE`, `JOIN`, `GROUP BY`: `name`, `price`, `stock`, `category` của sản phẩm.
 - **JSONB** cho thông tin thay đổi theo loại, có ở một số hàng, ít khi lọc, hoặc đến nguyên khối từ hệ thống khác (phản hồi của cổng thanh toán, cấu hình hiển thị): thuộc tính riêng như `attrs`.
 
-Khi một key trong JSONB trở nên quan trọng (báo cáo nào cũng cần khối lượng), có thể đưa nó ra thành cột mà không phải chép tay: **cột sinh tự động** (generated column) `GENERATED ALWAYS AS (biểu_thức) STORED`, giá trị được PostgreSQL tính và lưu lại mỗi khi hàng thay đổi.
+Khi một key trong JSONB trở nên quan trọng (báo cáo nào cũng cần khối lượng), có thể đưa nó ra thành cột mà không phải chép tay: **cột sinh** (generated column) `GENERATED ALWAYS AS (biểu_thức) STORED`, giá trị được PostgreSQL tính và lưu lại mỗi khi hàng thay đổi.
 
 <Playground engine="postgres" dataset="shop+shop-pg">
 ```sql
@@ -251,7 +251,7 @@ Trà sen Tây Hồ (mã 7) giờ có `attrs` là NULL: khối lượng, vùng tr
 - `JSONB_ARRAY_ELEMENTS(_TEXT)` trải mảng JSON, `JSONB_EACH` trải object thành cặp `key`, `value`, `JSONB_OBJECT_KEYS` chỉ lấy key; giá trị NULL không sinh hàng nào. Đếm key bằng `JSONB_OBJECT_KEYS` để khảo sát một cột JSONB.
 - Đường dẫn JSON: `$.a.b`, `$.mang[*]`, lọc `? (@ >= 250)`; `JSONB_PATH_QUERY` trả về các giá trị khớp (không khớp thì không có hàng), `JSONB_PATH_EXISTS` dùng trong `WHERE`, so sánh số trong JSON không cần ép kiểu.
 - `JSONB_SET` với NULL của SQL làm cả cột thành NULL: dùng `'null'` hoặc `COALESCE`.
-- Cột thường cho thông tin mọi hàng đều có và cần ràng buộc; JSONB cho thuộc tính thay đổi theo loại. Key quan trọng đưa ra thành cột sinh tự động `GENERATED ALWAYS AS (…) STORED`.
+- Cột thường cho thông tin mọi hàng đều có và cần ràng buộc; JSONB cho thuộc tính thay đổi theo loại. Key quan trọng đưa ra thành cột sinh `GENERATED ALWAYS AS (…) STORED`.
 
 ## Bài tập
 

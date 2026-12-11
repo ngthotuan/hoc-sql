@@ -256,7 +256,7 @@ Trên server thật, ứng dụng thường giữ sẵn vài kết nối và cho
 
 ## WITH CHECK: kiểm hàng được ghi vào
 
-`USING` lọc những hàng **đã có** mà câu lệnh được đọc hay sửa. Với hàng **mới** (từ `INSERT`, hay giá trị sau `UPDATE`), policy dùng điều kiện **`WITH CHECK`**: hàng ghi vào phải làm nó ra `true`, nếu không cả câu lệnh bị từ chối. Khách được đặt đơn, nhưng chỉ đơn của chính mình và ở trạng thái chờ xác nhận:
+`USING` lọc những hàng **đã có** mà câu lệnh được đọc hay sửa. Với hàng **mới** (từ `INSERT`, hay giá trị sau `UPDATE`), policy dùng điều kiện **`WITH CHECK`** (cùng ý với `WITH CHECK OPTION` của view ở bài 18): hàng ghi vào phải làm nó ra `true`, nếu không cả câu lệnh bị từ chối. Khách được đặt đơn, nhưng chỉ đơn của chính mình và ở trạng thái chờ xác nhận:
 
 <Playground engine="postgres">
 ```sql
@@ -317,7 +317,7 @@ Hai quy tắc cần nhớ khi viết policy:
 
 **View chạy với quyền của chủ view.** Một view (bài cơ bản 32) mặc định đọc bảng gốc bằng quyền của role tạo ra view, không phải của người đang đọc. Đó là cách cũ để chỉ cho xem một số cột: tạo view gồm các cột đó và chỉ `GRANT SELECT` trên view. Nhưng nếu chủ view là `postgres`, view sẽ bỏ qua RLS của bảng gốc: chạy thử, `khach_web` đọc qua một view như vậy thấy đủ 20 đơn. Từ PostgreSQL 15, tạo view với `WITH (security_invoker = true)` để view kiểm quyền và RLS theo người đọc.
 
-**Function cũng vậy.** Function (hàm, bài 19) mặc định chạy với quyền của người gọi, và mọi role được gọi function mới tạo (quyền `EXECUTE` cấp sẵn cho tất cả qua role đặc biệt `PUBLIC`). Function khai báo `SECURITY DEFINER` chạy với quyền của chủ function: `khach_web` không có quyền đọc `orders` vẫn gọi được một function `SECURITY DEFINER` đếm đơn. Đây là cách mở một "cửa" có kiểm soát vào dữ liệu, và cũng là chỗ dễ hở nhất, nên chỉ dùng khi thật cần.
+**Function thì ngược lại.** Function (hàm, bài 19) mặc định chạy với quyền của người gọi, và mọi role được gọi function mới tạo (quyền `EXECUTE` cấp sẵn cho tất cả qua role đặc biệt `PUBLIC`). Function khai báo `SECURITY DEFINER` mới chạy với quyền của chủ function, giống view: `khach_web` không có quyền đọc `orders` vẫn gọi được một function `SECURITY DEFINER` đếm đơn. Đây là cách mở một "cửa" có kiểm soát vào dữ liệu, và cũng là chỗ dễ hở nhất, nên chỉ dùng khi thật cần. **Trigger** (bài 20) cũng chạy function của nó với quyền của người làm câu ghi kích hoạt nó: function trigger ghi vào bảng nhật ký sẽ báo `permission denied` nếu người đó không có quyền trên bảng nhật ký, trừ khi function đó khai báo `SECURITY DEFINER`.
 
 **Extension.** Bài 21 nói `CREATE EXTENSION unaccent` cần quyền phù hợp. `unaccent` thuộc loại extension "tin cậy" (trusted): role có quyền `CREATE` trên database là cài được (`GRANT CREATE ON DATABASE …`); thiếu quyền đó thì báo `permission denied to create extension "unaccent"`. Các extension không thuộc loại này chỉ superuser cài được.
 

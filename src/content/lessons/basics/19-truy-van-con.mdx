@@ -136,7 +136,7 @@ Câu lệnh đã khá dài. Bài 22 sẽ giới thiệu CTE (common table expres
 
 ## Bên trong database: chạy một lần hay nhiều lần?
 
-Mọi truy vấn con trong bài này **không phụ thuộc** vào truy vấn chính: `SELECT AVG(price) FROM products` cho cùng một kết quả dù truy vấn chính đang xét hàng nào. Database chỉ cần chạy nó **một lần**, nhớ kết quả, rồi dùng lại cho mọi hàng. Truy vấn con trong `FROM` cũng chạy một lần để tạo bảng tạm.
+Mọi truy vấn con trong bài này **không phụ thuộc** vào truy vấn chính: `SELECT AVG(price) FROM products` cho cùng một kết quả dù truy vấn chính đang xét hàng nào. Database chỉ cần chạy nó **một lần**, nhớ kết quả, rồi dùng lại cho mọi hàng. Truy vấn con trong `FROM` cũng chỉ cần tính một lần; database có thể lưu kết quả lại như một bảng tạm, hoặc chuyển từng hàng thẳng lên truy vấn chính (bài 22 và 32 sẽ nói thêm).
 
 Có một loại truy vấn con khác nhắc tới cột của truy vấn chính, ví dụ "giá trung bình **của danh mục hàng đang xét**". Kết quả của nó thay đổi theo từng hàng, nên về mặt ý nghĩa nó phải chạy lại cho mỗi hàng. Đó là truy vấn con tương quan (correlated subquery), chủ đề của bài 20.
 

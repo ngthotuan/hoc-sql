@@ -8,6 +8,15 @@ Từ bài 2 tới giờ, bạn kết nối MySQL bằng tài khoản `root`: tà
 
 Bài này tạo các tài khoản riêng với đúng những quyền (privilege) họ cần. SQLite không có tài khoản hay quyền (ai mở được file là đọc được hết), nên phần quyền được trình bày bằng ví dụ MySQL. Các ví dụ chạy thật trên MySQL 8.4, mỗi khung ghi rõ tài khoản đang kết nối. Ô thực hành dùng cho **view**, công cụ đi kèm quyền để giới hạn những cột (column) và hàng (row) một tài khoản được thấy.
 
+<Callout type="note" title="Bắt đầu từ shop sạch">
+Kết quả mẫu của các ví dụ MySQL trong bài tính từ `shop` vừa nạp lại, vì các bài trước đã thêm đơn, sửa dữ liệu hay tạo đối tượng mới trên đó. Trước khi thử, nạp lại dataset như bài 2 (nếu file `/tmp/shop.mysql.sql` trong container không còn, chép lại bằng `docker cp`):
+
+```bash
+docker exec hoc-mysql mysql -u root -pmatkhau123 -e "DROP DATABASE shop; CREATE DATABASE shop;"
+docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop.mysql.sql"
+```
+</Callout>
+
 ## Tài khoản: tên và nơi kết nối
 
 Trong MySQL, một tài khoản gồm **hai phần**: tên người dùng và **host**, nơi họ được phép kết nối từ đó, viết `'tên'@'host'`. `'web_shop'@'localhost'` và `'web_shop'@'%'` là **hai tài khoản khác nhau**: cái đầu chỉ nhận kết nối từ chính máy chạy server (với MySQL trong Docker của bài 2: chỉ từ bên trong container), cái sau (`%` là "mọi nơi") từ bất kỳ máy nào. Tạo tài khoản cho trang web, đăng nhập bằng `root`:
@@ -406,7 +415,7 @@ WHERE city = 'TP.HCM';
 ```
 </Exercise>
 
-<Exercise hint="Với mỗi dòng quyền ghi, kiểm tra xem cùng người nhận và cùng phạm vi có dòng SELECT hay không (bài cơ bản về EXISTS)." starter={"CREATE TABLE quyen (nguoi_nhan TEXT, doi_tuong TEXT, quyen TEXT);\nINSERT INTO quyen VALUES\n  ('web_shop', 'shop.*', 'SELECT'), ('web_shop', 'shop.*', 'INSERT'), ('web_shop', 'shop.*', 'UPDATE'),\n  ('kho', 'shop.products', 'UPDATE'), ('kho', 'shop.orders', 'SELECT'),\n  ('ke_toan', 'shop.orders', 'SELECT'), ('ke_toan', 'shop.order_items', 'SELECT'),\n  ('nv_cu', 'shop.*', 'DELETE'), ('nv_cu', 'shop.*', 'DROP'), ('nv_cu', 'shop.orders', 'SELECT'),\n  ('them_don', 'shop.orders', 'INSERT'), ('them_don', 'shop.orders', 'UPDATE'),\n  ('sao_luu', '*.*', 'SELECT');\n\n-- Viết câu rà soát ở đây"}>
+<Exercise hint="Với mỗi hàng quyền ghi, kiểm tra xem cùng người nhận và cùng phạm vi có hàng SELECT hay không (EXISTS, bài cơ bản 20)." starter={"CREATE TABLE quyen (nguoi_nhan TEXT, doi_tuong TEXT, quyen TEXT);\nINSERT INTO quyen VALUES\n  ('web_shop', 'shop.*', 'SELECT'), ('web_shop', 'shop.*', 'INSERT'), ('web_shop', 'shop.*', 'UPDATE'),\n  ('kho', 'shop.products', 'UPDATE'), ('kho', 'shop.orders', 'SELECT'),\n  ('ke_toan', 'shop.orders', 'SELECT'), ('ke_toan', 'shop.order_items', 'SELECT'),\n  ('nv_cu', 'shop.*', 'DELETE'), ('nv_cu', 'shop.*', 'DROP'), ('nv_cu', 'shop.orders', 'SELECT'),\n  ('them_don', 'shop.orders', 'INSERT'), ('them_don', 'shop.orders', 'UPDATE'),\n  ('sao_luu', '*.*', 'SELECT');\n\n-- Viết câu rà soát ở đây"}>
 Bảng `quyen` có sẵn trong ô làm bài là danh sách quyền (dữ liệu ví dụ) lấy ra để rà soát. Một dấu hiệu cấu hình lạ: người nhận có quyền **ghi** (`INSERT`, `UPDATE` hoặc `DELETE`) trên một phạm vi mà **không** có `SELECT` trên **đúng phạm vi đó** (thường là quyền cấp vội hay còn sót). Liệt kê các cặp người nhận, phạm vi như vậy: 3 cột theo thứ tự, người nhận, phạm vi, số quyền ghi trên phạm vi đó; sắp theo người nhận rồi phạm vi.
 
 ```sql

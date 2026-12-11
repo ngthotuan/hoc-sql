@@ -185,7 +185,7 @@ Vì hàm tổng hợp gộp mọi hàng thành một, kết quả của nó ch�
 </Callout>
 
 <Callout type="warn" title="Hàm tổng hợp trong WHERE">
-Câu "tìm sản phẩm đắt hơn giá trung bình" rất tự nhiên, nhưng `WHERE price > AVG(price)` báo lỗi trên cả hai database: SQLite ghi `misuse of aggregate function AVG()`, PostgreSQL ghi `aggregate functions are not allowed in WHERE`. Lý do nằm ở phần "Bên trong database" phía trên. Bài 19 về truy vấn con sẽ giải bài toán này.
+Câu "tìm sản phẩm đắt hơn giá trung bình" rất tự nhiên, nhưng `WHERE price > AVG(price)` báo lỗi trên cả hai database: SQLite ghi `misuse of aggregate function AVG()`, PostgreSQL ghi `aggregate functions are not allowed in WHERE`. Lý do nằm ở phần "Bên trong database" phía trên. Bài 19 về truy vấn con (subquery) sẽ giải bài toán này.
 </Callout>
 
 <Callout type="warn" title="Tự tính trung bình bằng SUM / COUNT">

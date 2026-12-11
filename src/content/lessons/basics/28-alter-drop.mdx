@@ -62,7 +62,7 @@ Cả 12 khách cũ nhận hạng `thường` lúc thêm cột. Câu `UPDATE` nâ
 
 Bỏ `DEFAULT 'thường'` đi thì SQLite báo `Cannot add a NOT NULL column with default value NULL`: không có `DEFAULT`, các hàng cũ sẽ nhận NULL, vi phạm `NOT NULL` ngay lúc thêm cột. PostgreSQL cũng từ chối, với thông báo `column "tier" of relation "customers" contains null values`.
 
-SQLite còn giới hạn thêm: không thêm được cột có `UNIQUE` hay `PRIMARY KEY` bằng `ADD COLUMN` (báo `Cannot add a UNIQUE column` hay `Cannot add a PRIMARY KEY column`). SQLite thêm cột chỉ bằng cách sửa mô tả bảng (xem phần "Bên trong database"), nên không dựng được index mà `UNIQUE` cần; PostgreSQL thì dựng index và kiểm dữ liệu cũ ngay lúc thêm, nên cho thêm cột `UNIQUE`. Thêm cột khóa chính (primary key) vào `customers` thì PostgreSQL cũng từ chối (`multiple primary keys for table "customers" are not allowed`), vì mỗi bảng chỉ có một khóa chính.
+SQLite còn giới hạn thêm: không thêm được cột có `UNIQUE` hay `PRIMARY KEY` bằng `ADD COLUMN` (báo `Cannot add a UNIQUE column` hay `Cannot add a PRIMARY KEY column`). SQLite thêm cột chỉ bằng cách sửa mô tả bảng (xem phần "Bên trong database"), nên không dựng được index (chỉ mục) mà `UNIQUE` cần; PostgreSQL thì dựng index và kiểm dữ liệu cũ ngay lúc thêm, nên cho thêm cột `UNIQUE`. Thêm cột khóa chính (primary key) vào `customers` thì PostgreSQL cũng từ chối (`multiple primary keys for table "customers" are not allowed`), vì mỗi bảng chỉ có một khóa chính.
 
 ## Đổi tên: RENAME
 

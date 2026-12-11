@@ -1021,6 +1021,7 @@
         "Chọn giữa view, materialized view và bảng tổng hợp"
       ],
       "introduces": [
+        "WITH CHECK",
         "MATERIALIZED VIEW",
         "REFRESH",
         "CONCURRENTLY"
@@ -1129,7 +1130,6 @@
         "LOGIN",
         "NOLOGIN",
         "SESSION_USER",
-        "WITH CHECK",
         "HAS_TABLE_PRIVILEGE",
         "HAS_COLUMN_PRIVILEGE",
         "USAGE"

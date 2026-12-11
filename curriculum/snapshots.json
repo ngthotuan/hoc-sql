@@ -4974,6 +4974,17 @@
       "hash": "ff0a2e791500"
     }
   ],
+  "postgres/18-view-materialized#d6f788553865": [
+    {
+      "columns": [
+        "id",
+        "name",
+        "price"
+      ],
+      "rows": 1,
+      "hash": "54de2bfae572"
+    }
+  ],
   "postgres/18-view-materialized#ee5f1886bf14": [
     {
       "columns": [

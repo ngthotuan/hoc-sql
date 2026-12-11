@@ -6,7 +6,16 @@ order: 13
 
 Việc "đặt hàng" của cửa hàng gồm nhiều bước: kiểm tồn kho, thêm đơn, thêm món, trừ kho, tất cả trong một transaction (giao dịch), như bài 11 và 12 đã thấy. Hiện mỗi ứng dụng (trang web, phần mềm bán tại quầy) tự viết lại chuỗi câu lệnh (statement) đó, và mỗi nơi viết hơi khác nhau. Một cách khác là đặt chuỗi đó **trong database**, đặt tên, rồi mọi ứng dụng chỉ gọi một lệnh.
 
-MySQL cho làm điều đó bằng **stored procedure** (thủ tục lưu sẵn) và **function** (hàm do bạn định nghĩa). SQLite không có hai thứ này, nên phần cú pháp riêng được trình bày bằng ví dụ MySQL; ô thực hành dùng cho phần SQL bên trong chúng, và cho một câu hỏi thực tế: logic nào nên viết thành SQL theo tập hợp, không cần procedure.
+MySQL cho làm điều đó bằng **stored procedure** (thủ tục lưu trữ) và **function** (hàm do bạn định nghĩa). SQLite không có hai thứ này, nên phần cú pháp riêng được trình bày bằng ví dụ MySQL; ô thực hành dùng cho phần SQL bên trong chúng, và cho một câu hỏi thực tế: logic nào nên viết thành SQL theo tập hợp, không cần procedure.
+
+<Callout type="note" title="Bắt đầu từ shop sạch">
+Kết quả mẫu của các ví dụ MySQL trong bài tính từ `shop` vừa nạp lại, vì các bài trước đã thêm đơn, sửa dữ liệu hay tạo đối tượng mới trên đó. Trước khi thử, nạp lại dataset như bài 2 (nếu file `/tmp/shop.mysql.sql` trong container không còn, chép lại bằng `docker cp`):
+
+```bash
+docker exec hoc-mysql mysql -u root -pmatkhau123 -e "DROP DATABASE shop; CREATE DATABASE shop;"
+docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop.mysql.sql"
+```
+</Callout>
 
 ## Procedure đầu tiên và DELIMITER
 

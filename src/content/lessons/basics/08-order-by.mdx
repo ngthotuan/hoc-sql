@@ -145,7 +145,7 @@ MySQL không hỗ trợ `NULLS FIRST` / `NULLS LAST` (MySQL xếp NULL đầu ti
 
 ## Chữ tiếng Việt có dấu
 
-Quay lại thứ tự thành phố "lạ" ở trên. Khi sắp xếp chữ, cả SQLite lẫn PostgreSQL trong các ô thực hành so từng ký tự từ trái sang phải, như bài 4 đã làm với ngày tháng, và mỗi ký tự được so bằng **mã số** của nó, chứ không theo thứ tự từ điển tiếng Việt. Máy tính lưu mỗi ký tự bằng một con số theo bảng mã Unicode: `T` là 84, `u` là 117, `à` là 224, `ô` là 244, `Đ` là 272. So hai chuỗi là so lần lượt các con số đó. Cụ thể:
+Quay lại thứ tự thành phố "lạ" ở trên. Khi sắp xếp chữ, cả SQLite lẫn PostgreSQL trong các ô thực hành so từng ký tự từ trái sang phải, như bài 4 đã làm với ngày tháng, và mỗi ký tự được so bằng **mã số** của nó, chứ không theo thứ tự từ điển tiếng Việt. Máy tính lưu mỗi ký tự bằng một con số theo bảng mã (character set) Unicode: `T` là 84, `u` là 117, `à` là 224, `ô` là 244, `Đ` là 272. So hai chuỗi là so lần lượt các con số đó. Cụ thể:
 
 - Chữ cái không dấu `a`–`z` có mã nhỏ hơn mọi chữ có dấu. Vì vậy "Huế" đứng trước "Hà Nội": ký tự thứ hai `u` (không dấu) có mã nhỏ hơn `à` (có dấu).
 - `Đ` có mã lớn hơn mọi chữ cái Latin không dấu, nên "Đà Nẵng" xếp **sau** "TP.HCM", cũng như "Đặng Gia Linh" sẽ xếp sau mọi tên bắt đầu bằng chữ không dấu.

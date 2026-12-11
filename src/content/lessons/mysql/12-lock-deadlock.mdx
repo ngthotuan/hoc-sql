@@ -8,6 +8,15 @@ order: 12
 
 Bài này đi qua các loại khóa (lock) của InnoDB mà ứng dụng hay chạm tới, rồi tới deadlock (khóa chết): nó xảy ra thế nào, MySQL xử lý ra sao, và viết ứng dụng thế nào để ít gặp nó. Các tình huống hai phiên lấy từ hai phiên MySQL 8.4 chạy song song thật; ô thực hành SQLite dùng cho các cách viết câu lệnh giúp giảm khóa.
 
+<Callout type="note" title="Bắt đầu từ shop sạch">
+Kết quả mẫu của các ví dụ MySQL trong bài tính từ `shop` vừa nạp lại, vì các bài trước đã thêm đơn, sửa dữ liệu hay tạo đối tượng mới trên đó. Trước khi thử, nạp lại dataset như bài 2 (nếu file `/tmp/shop.mysql.sql` trong container không còn, chép lại bằng `docker cp`):
+
+```bash
+docker exec hoc-mysql mysql -u root -pmatkhau123 -e "DROP DATABASE shop; CREATE DATABASE shop;"
+docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop.mysql.sql"
+```
+</Callout>
+
 ## Khóa hàng: chia sẻ và độc quyền
 
 Bài 11 đã giới thiệu hai kiểu khóa hàng (row):

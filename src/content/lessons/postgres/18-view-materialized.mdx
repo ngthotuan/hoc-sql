@@ -10,6 +10,51 @@ Bài cơ bản 32 cũng hẹn sẽ nói về materialized view ở lộ trình P
 
 Các ví dụ dùng `shop+shop-big-pg` (bảng `orders_big`). Ô thực hành mất khoảng một giây để nạp ở lần bấm Chạy đầu tiên. Các ô có `CREATE` không chạy lại được; bấm Khôi phục trước khi chạy lại.
 
+## Ghi qua view
+
+Trước khi sang materialized view, trả nốt một lời hẹn khác của bài cơ bản 32: PostgreSQL cho ghi qua view **đơn giản**, tức view đọc từ đúng một bảng, không gom nhóm, không `DISTINCT`, không `LIMIT`, không phép tập hợp. Câu `UPDATE`, `INSERT`, `DELETE` trên view được chuyển xuống bảng gốc:
+
+<Playground engine="postgres">
+```sql
+CREATE VIEW ca_phe AS
+SELECT id,
+       name,
+       category,
+       price
+FROM products
+WHERE category = 'Cà phê'
+WITH CHECK OPTION;
+UPDATE ca_phe
+SET price = price + 5000
+WHERE id = 2;
+SELECT id,
+       name,
+       price
+FROM products
+WHERE id = 2;
+```
+</Playground>
+
+Giá Robusta trong bảng `products` lên 125000. `WITH CHECK OPTION` ở cuối `CREATE VIEW` thêm một ràng buộc: hàng ghi qua view phải **vẫn thỏa** điều kiện `WHERE` của view. Không có nó, một câu ghi qua view `ca_phe` có thể đổi danh mục của sản phẩm thành Trà, và hàng đó biến mất khỏi chính view vừa ghi:
+
+<Playground engine="postgres" expect="error">
+```sql
+CREATE VIEW ca_phe AS
+SELECT id,
+       name,
+       category,
+       price
+FROM products
+WHERE category = 'Cà phê'
+WITH CHECK OPTION;
+UPDATE ca_phe
+SET category = 'Trà'
+WHERE id = 2;
+```
+</Playground>
+
+PostgreSQL báo `new row violates check option for view "ca_phe"`. View có `GROUP BY` thì không ghi được: `UPDATE` trên nó báo `cannot update view`, vì một hàng của view ứng với nhiều hàng của bảng gốc.
+
 ## Materialized view: lưu sẵn kết quả
 
 Cú pháp giống `CREATE VIEW`, thêm chữ `MATERIALIZED`. Khác biệt nằm ở thời điểm câu `SELECT` chạy: với materialized view, nó chạy **ngay lúc tạo**, và kết quả được ghi xuống đĩa như một bảng (table).

@@ -1,6 +1,7 @@
 ---
 import '../styles/global.css';
 import ThemeSwitch from '../components/ThemeSwitch.astro';
+import Search from '../components/Search.astro';
 import { tracks } from '../data/tracks';
 import { withBase } from '../lib/url';
 
@@ -46,8 +47,12 @@ const {
               {t.name}
             </a>
           ))}
+          <a href={withBase('/tra-cuu/')} aria-current={current === 'tra-cuu' ? 'page' : undefined} data-astro-prefetch>Tra cứu</a>
         </nav>
-        <ThemeSwitch />
+        <div class="head-tools">
+          <Search />
+          <ThemeSwitch />
+        </div>
       </div>
     </header>
     <div class="page">
@@ -93,6 +98,8 @@ const {
     white-space: nowrap;
   }
   .site-nav a:hover { color: var(--ink); background: var(--surface); }
+
+  .head-tools { display: flex; align-items: center; gap: var(--space-3); }
 
   .page { flex: 1; }
 

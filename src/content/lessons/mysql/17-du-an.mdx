@@ -6,6 +6,16 @@ order: 17
 
 Đây là bài cuối của lộ trình MySQL. Bài không dạy từ khóa mới. Tình huống: cửa hàng đã chạy trên SQLite (đúng dữ liệu bạn dùng trong các ô thực hành), nay chuyển sang MySQL 8.4 để nhiều người dùng cùng lúc. Việc chuyển gồm ba phần, cũng là ba phần của bài: kiểm tra và chuyển schema cùng dữ liệu, viết lại các báo cáo, rồi tìm và sửa câu truy vấn (query) chậm. Cuối bài là 9 bài tập; gợi ý của mỗi bài nhắc lại kỹ thuật cần dùng.
 
+Các bài trước đã thay đổi `shop` (bài 16 còn xóa cả database), và bài 8 đã tạo thêm index trên `orders_big`. Để số liệu khớp với bài, nạp lại cả hai dataset như bài 2 và bài 8 (chạy ở thư mục chứa hai file đã tải):
+
+```bash
+docker exec hoc-mysql mysql -u root -pmatkhau123 -e "DROP DATABASE shop; CREATE DATABASE shop;"
+docker cp shop.mysql.sql hoc-mysql:/tmp/
+docker cp shop-big.mysql.sql hoc-mysql:/tmp/
+docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop.mysql.sql"
+docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop-big.mysql.sql"
+```
+
 ## Phần 1: Kiểm tra dữ liệu, rồi chuyển schema
 
 SQLite dễ tính với dữ liệu: cột (column) `TEXT` nhận chuỗi dài bao nhiêu cũng được, cột ngày chỉ là chuỗi, cột trạng thái nhận mọi giá trị. MySQL khắt khe hơn: `VARCHAR(50)` từ chối chuỗi dài hơn 50 ký tự (strict mode, bài 3), `DATE` từ chối ngày sai định dạng, `ENUM` từ chối giá trị lạ. Vì vậy trước khi chuyển, **đo** dữ liệu đang có:

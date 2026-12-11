@@ -12,7 +12,7 @@ Như bài 16, ô thực hành chỉ có một kết nối: một transaction (gi
 
 ## Khóa hàng khi đọc: SELECT … FOR UPDATE
 
-Thêm `FOR UPDATE` vào cuối câu `SELECT` thì mọi hàng câu lệnh trả về đều bị khóa **như thể sắp bị sửa**, tới khi transaction kết thúc (`COMMIT` hoặc `ROLLBACK`). Phiên khác muốn `UPDATE`, `DELETE`, hay `SELECT … FOR UPDATE` chính các hàng đó phải chờ. Câu `SELECT` thường vẫn đọc bình thường, không chờ (MVCC của bài 16).
+Thêm `FOR UPDATE` vào cuối câu `SELECT` (thành một câu đọc có khóa, locking read) thì mọi hàng câu lệnh trả về đều bị khóa **như thể sắp bị sửa**, tới khi transaction kết thúc (`COMMIT` hoặc `ROLLBACK`). Phiên khác muốn `UPDATE`, `DELETE`, hay `SELECT … FOR UPDATE` chính các hàng đó phải chờ. Câu `SELECT` thường vẫn đọc bình thường, không chờ (MVCC của bài 16).
 
 Dòng thời gian bán hộp Trà sen của bài 16, lần này ứng dụng tự tính nhưng khóa trước khi đọc:
 

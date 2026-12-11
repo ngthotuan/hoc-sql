@@ -8,6 +8,15 @@ Procedure ở bài 13 chỉ chạy khi có người gọi `CALL`. Cửa hàng c�
 
 Việc thứ nhất là của **trigger** (bộ kích hoạt): một đoạn SQL gắn vào bảng (table), tự chạy khi có `INSERT`, `UPDATE` hay `DELETE`. Việc thứ hai là của **Event Scheduler** (bộ lập lịch sự kiện) của MySQL. SQLite có trigger (cú pháp hơi khác), nên phần trigger chạy được trong ô thực hành; Event Scheduler chỉ có trên MySQL.
 
+<Callout type="note" title="Bắt đầu từ shop sạch">
+Kết quả mẫu của các ví dụ MySQL trong bài tính từ `shop` vừa nạp lại, vì các bài trước đã thêm đơn, sửa dữ liệu hay tạo đối tượng mới trên đó. Trước khi thử, nạp lại dataset như bài 2 (nếu file `/tmp/shop.mysql.sql` trong container không còn, chép lại bằng `docker cp`):
+
+```bash
+docker exec hoc-mysql mysql -u root -pmatkhau123 -e "DROP DATABASE shop; CREATE DATABASE shop;"
+docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop.mysql.sql"
+```
+</Callout>
+
 ## Trigger ghi lịch sử giá
 
 Mỗi lần giá một sản phẩm đổi, cửa hàng muốn lưu giá cũ và giá mới. Một trigger trên MySQL:
