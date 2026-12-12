@@ -52,6 +52,9 @@ jobs:
       - name: Check comparison page (runs every cell on SQLite, PostgreSQL and MySQL)
         run: npm run check:so-sanh
 
+      - name: Check MySQL lesson outputs (reruns every <MySQL> example and compares with the lesson)
+        run: npm run check:mysql
+
       - name: Configure Pages
         id: pages
         uses: actions/configure-pages@v5

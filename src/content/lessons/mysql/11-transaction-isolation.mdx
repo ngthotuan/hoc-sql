@@ -235,7 +235,7 @@ Cùng một transaction, cùng điều kiện, `SELECT` thường thấy 0 đơn
 
 Câu `FOR UPDATE` của A không tìm thấy hàng nào, nhưng vẫn khóa "chỗ mà đơn của khách 8 sẽ nằm" trong index `customer_id` (index MySQL tự tạo cho khóa ngoại). B thêm đơn cho khách 8 thì phải chờ; thêm đơn cho khách 10 thì không vướng. Trong lúc B đang chờ ở thời điểm 4, A xem các khóa trên bảng `orders` qua `performance_schema.data_locks` (cột `LOCK_MODE`: `X` là độc quyền, `S` là chia sẻ, `GAP` là chỉ khóa khoảng trống):
 
-<MySQL>
+<MySQL check="skip">
 ```sql
 SELECT INDEX_NAME,
        LOCK_TYPE,

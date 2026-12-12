@@ -32,7 +32,7 @@ WHERE customer_id = 4242;
 
 Cột `detail` ghi `SCAN orders_big`: SQLite đọc lần lượt cả 200000 hàng để tìm 10 hàng của khách 4242. MySQL có câu lệnh (statement) `EXPLAIN` (không có `QUERY PLAN`), in kế hoạch thực thi (execution plan) dạng bảng. (Trên MySQL 9.x, `EXPLAIN` mặc định in dạng cây; viết `EXPLAIN FORMAT=TRADITIONAL` để thấy bảng như trong bài.)
 
-<MySQL>
+<MySQL check="estimate">
 ```sql
 EXPLAIN
 SELECT id,
@@ -160,7 +160,7 @@ Covering index là một cách tăng tốc hiệu quả cho những câu chạy 
 
 Index nhiều cột `(customer_id, ordered_on)` sắp các mục theo `customer_id` trước, cùng khách thì theo `ordered_on`, giống danh bạ sắp theo họ rồi mới tới tên. Hệ quả, gọi là **quy tắc tiền tố trái nhất** (leftmost prefix): index chỉ tìm thẳng được khi câu truy vấn (query) có điều kiện trên cột đầu tiên (và các cột liền sau nó, theo thứ tự). Bài cơ bản 31 đã gặp điều này ở SQLite; trên MySQL:
 
-<MySQL>
+<MySQL check="estimate">
 ```sql
 DROP INDEX idx_ob_kh ON orders_big;
 CREATE INDEX idx_ob_kh_ngay ON orders_big (customer_id, ordered_on);
@@ -241,7 +241,7 @@ Ba bảng kết quả: `SEARCH orders_big USING COVERING INDEX idx_ob_kh_ngay (c
 
 Quy tắc tiền tố trái nhất có một ngoại lệ trên MySQL 8: **skip scan**. Nếu index bao phủ câu truy vấn và cột đầu có ít giá trị khác nhau, MySQL có thể nhảy qua từng giá trị của cột đầu, mỗi lần tìm thẳng theo cột thứ hai. Xóa index đúng thứ tự của phần trước (để MySQL không chọn nó), rồi đặt một index "ngược", ngày trước rồi khách sau:
 
-<MySQL>
+<MySQL check="estimate">
 ```sql
 DROP INDEX idx_ob_kh_ngay ON orders_big;
 CREATE INDEX idx_ob_ngay_kh ON orders_big (ordered_on, customer_id);
@@ -276,7 +276,7 @@ Index chỉ giúp khi MySQL so sánh được **giá trị đã lưu trong index
 - **Bọc cột trong hàm hoặc phép tính.** `WHERE YEAR(ordered_on) = 2025` hay `WHERE customer_id + 0 = 4242`: index lưu `ordered_on` và `customer_id`, không lưu `YEAR(ordered_on)` hay `customer_id + 0`. Với index `idx_ob_kh_ngay` của phần tiền tố trái nhất, câu `SELECT id FROM orders_big WHERE YEAR(ordered_on) = 2025 AND customer_id + 0 = 4242` cho `possible_keys` `NULL` (không index nào tìm thẳng được), `type` `index` với `key` `idx_ob_kh_ngay` và `rows` khoảng 199810: MySQL vẫn đọc cả index, nhưng chỉ vì index bao phủ được câu (cần mỗi `id`), không phải nhờ điều kiện. Thêm cột `total` vào `SELECT` thì kế hoạch thành `ALL`. Viết lại thành khoảng (`ordered_on >= '2025-01-01' AND ordered_on < '2026-01-01'`) như bài cơ bản 31.
 - **So sánh khác collation** (bài 4 đã hẹn). Index `email` của `customers` sắp theo collation `utf8mb4_0900_ai_ci` của cột. Ép một collation khác vào điều kiện thì thứ tự đó vô dụng:
 
-<MySQL>
+<MySQL check="estimate">
 ```sql
 EXPLAIN
 SELECT id

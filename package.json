@@ -10,7 +10,8 @@
     "check": "astro check",
     "check:contrast": "node scripts/check-contrast.mjs",
     "validate": "node scripts/validate-lessons.mjs",
-    "check:so-sanh": "node scripts/check-so-sanh.mjs"
+    "check:so-sanh": "node scripts/check-so-sanh.mjs",
+    "check:mysql": "node scripts/check-mysql-lessons.mjs"
   },
   "dependencies": {
     "@astrojs/mdx": "^8.1.6",

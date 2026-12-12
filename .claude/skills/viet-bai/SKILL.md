@@ -54,6 +54,7 @@ Lập dàn ý (trong đầu hoặc trong scratchpad, không lưu vào repo) theo
 ## Bước 5: Tự kiểm tra
 
 1. `npm run validate -- <id>`: sửa tới khi **0 lỗi**, và xử lý mọi cảnh báo (hoặc ghi lý do vào log nếu cố ý giữ).
+   Bài lộ trình `mysql`: thêm `npm run check:mysql -- <NN>` (chạy lại mọi khung `<MySQL>` trên MySQL thật, so với kết quả mẫu): 0 lệch. Khung không so nguyên văn được thì ghi `check="estimate"` hoặc `check="skip"` (xem `src/components/MySQL.astro`).
 2. Đối chiếu từng con số trong phần chữ với kết quả thật.
 3. `npx astro build` thành công.
 

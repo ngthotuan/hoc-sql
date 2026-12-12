@@ -9,6 +9,7 @@ Trang tự học SQL tiếng Việt: SQL cơ bản → PostgreSQL → MySQL. Ful
 - `npm run validate`: kiểm tra mọi bài học (chạy thật mọi playground, từ khóa chưa dạy, thuật ngữ, cấu trúc) và sinh `curriculum/PROGRESS.md`
 - `npm run check:contrast`: kiểm tra độ tương phản màu (WCAG) ở cả giao diện sáng và tối
 - `npm run check:so-sanh`: chạy thật mọi ô của trang `/so-sanh/` trên ba engine (cần Docker MySQL; CI cũng chạy)
+- `npm run check:mysql [-- NN]`: chạy lại mọi khung `<MySQL>` của lộ trình mysql trên MySQL thật, so với kết quả mẫu trong bài (cần Docker MySQL; CI cũng chạy)
 - `npx astro check`: kiểm tra type
 
 ## Viết bài
@@ -34,7 +35,7 @@ Tra cứu dữ liệu nhanh: `node scripts/sql.mjs [--pg] "SQL"`.
 
 ## Deploy
 
-- GitHub Pages qua `.github/workflows/deploy.yml`: mỗi lần push lên `main`, CI chạy `astro check`, `npm run validate`, `npm run check:so-sanh` (MySQL 8.4 trong Docker); tất cả 0 lỗi mới build và deploy.
+- GitHub Pages qua `.github/workflows/deploy.yml`: mỗi lần push lên `main`, CI chạy `astro check`, `npm run validate`, `npm run check:so-sanh`, `npm run check:mysql` (MySQL 8.4 trong Docker); tất cả 0 lỗi mới build và deploy.
 - Trang nằm dưới thư mục con (`https://ngthotuan.github.io/hoc-sql/`). CI đặt `SITE_URL`/`BASE_PATH`; local để trống nên vẫn chạy ở `/`.
 - **Mọi đường dẫn nội bộ phải đi qua `withBase()`** (`src/lib/url.ts`), kể cả `fetch` trong worker. Link bài học dùng `urlOf()` (đã gọi `withBase`). Không viết `href="/…"` trực tiếp.
 - Commit: tiếng Anh, Conventional Commits, **không** thêm dòng `Co-Authored-By`.

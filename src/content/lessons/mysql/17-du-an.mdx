@@ -233,7 +233,7 @@ ORDER BY thang;
 
 Bảng `orders_big` (200000 đơn, dataset `shop-big` của bài 8) đóng vai dữ liệu sau vài năm bán hàng. Báo cáo "5 khách mua nhiều tiền nhất từ tháng 7/2025, chỉ tính đơn đã giao" chạy mỗi sáng. Xem kế hoạch thực thi (execution plan) trước:
 
-<MySQL title="Ví dụ trên MySQL 8.4 · database shop có orders_big">
+<MySQL check="estimate" title="Ví dụ trên MySQL 8.4 · database shop có orders_big">
 ```sql
 EXPLAIN
 SELECT customer_id,

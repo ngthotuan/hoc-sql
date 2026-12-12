@@ -262,7 +262,7 @@ Vì bảng là cây sắp theo khóa chính, **thứ tự** của giá trị kh�
 
 Thí nghiệm dưới tạo bốn bảng đơn hàng giống nhau, chỉ khác khóa chính: ngoài khóa chính, mỗi hàng có cột `customer_id INT` và cột `ghi_chu CHAR(60)`; mỗi bảng 200000 hàng và một index phụ (secondary index) trên `customer_id`. Tỷ lệ chênh lệch giữa các bảng phụ thuộc vào độ rộng của hàng, nên bảng thật của bạn sẽ cho con số khác, nhưng cùng xu hướng. Hàm `UUID()` của MySQL sinh UUID phiên bản 1, dựa trên thời gian, nhưng chuỗi của nó bắt đầu bằng phần thời gian **thay đổi nhanh nhất**, phần này quay vòng khoảng mỗi 7 phút; về lâu dài, giá trị mới rơi vào giữa cây. `UUID_TO_BIN(UUID(), 1)` đổi nó thành 16 byte và đưa phần thời gian thay đổi chậm lên đầu, nên tăng dần mãi. `UNHEX(MD5(n))` tạo 16 byte ngẫu nhiên như UUID phiên bản 4. Sau `ANALYZE TABLE` để cập nhật thống kê:
 
-<MySQL>
+<MySQL check="skip">
 ```sql
 SELECT TABLE_NAME,
        ROUND(DATA_LENGTH / 1024 / 1024, 1) AS du_lieu_mb,

@@ -14,8 +14,15 @@
 //   </MySQL>
 //
 // Khối ```sql là câu lệnh, khối ```text (nếu có) là kết quả mẫu lấy từ `node scripts/sql.mjs --mysql`.
+//
+// CI chạy lại mọi khung (scripts/check-mysql-lessons.mjs) và so với kết quả mẫu. Khung không so nguyên văn được
+// thì ghi `check`:
+//   check="estimate"  bỏ qua cột ước lượng rows/filtered của EXPLAIN (đổi theo thống kê mỗi lần nạp)
+//   check="skip"      không chạy: cần hai phiên song song, lệnh ngoài client (docker, mysqldump), hoặc
+//                     phụ thuộc máy (vị trí binlog, dung lượng file). Câu chữ quanh khung phải nói kết quả có thể khác.
 interface Props {
   title?: string;
+  check?: 'estimate' | 'skip';
 }
 const { title } = Astro.props;
 ---

@@ -86,7 +86,7 @@ Cả 35 món (34 món cũ và 1 món của đơn 21) biến mất. Đừng vội
 
 **Binary log** (binlog) là nhật ký MySQL ghi lại **mọi thay đổi** dữ liệu đã commit, theo đúng thứ tự. MySQL 8 bật nó sẵn. Mỗi file có giới hạn kích thước; khi đầy, hoặc khi có `--flush-logs`, MySQL mở file mới với số tăng dần:
 
-<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+<MySQL check="skip" title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
 ```sql
 SHOW BINARY LOGS;
 ```
@@ -105,7 +105,7 @@ SHOW BINARY LOGS;
 
 `binlog.000003` là file mở lúc sao lưu, chứa đúng những gì xảy ra sau đó. Xem bên trong bằng `SHOW BINLOG EVENTS`:
 
-<MySQL title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
+<MySQL check="skip" title="Ví dụ trên MySQL 8.4 · kết nối bằng root">
 ```sql
 SHOW BINLOG EVENTS IN 'binlog.000003';
 ```
@@ -189,7 +189,7 @@ docker exec hoc-mysql sh -c "mysql -u root -pmatkhau123 shop < /tmp/shop-backup.
 
 File bắt đầu mỗi bảng bằng `DROP TABLE IF EXISTS` rồi tạo lại, nên `shop` trở về đúng lúc sao lưu:
 
-<MySQL title="Ví dụ trên MySQL 8.4 · sau khi nạp bản sao lưu">
+<MySQL check="skip" title="Ví dụ trên MySQL 8.4 · sau khi nạp bản sao lưu">
 ```sql
 SELECT COUNT(*) AS so_mon
 FROM order_items;
@@ -225,7 +225,7 @@ mysqlbinlog --start-position=158 --stop-position=1116 binlog.000003 | docker exe
 
 Tên file, vị trí 158 và 1116 ở đây là của máy viết bài: thay bằng số đọc từ file sao lưu và `SHOW BINLOG EVENTS` của bạn. Việc nạp bản sao lưu ở trên cũng là thay đổi, nên nó đã được ghi tiếp vào `binlog.000003` sau vị trí 1991; điểm dừng 1116 nằm trước đó nên không đụng tới. Lệnh đầu chép file binlog ra máy bạn. Lệnh thứ hai đọc các sự kiện từ vị trí 158 tới trước 1116 và đưa vào client `mysql` trong container để chạy lại. Kết quả:
 
-<MySQL title="Ví dụ trên MySQL 8.4 · sau khi chạy lại binlog">
+<MySQL check="skip" title="Ví dụ trên MySQL 8.4 · sau khi chạy lại binlog">
 ```sql
 SELECT COUNT(*) AS so_mon
 FROM order_items;
@@ -362,7 +362,7 @@ docker run --name hoc-bansao --network hoc-net -e MYSQL_ROOT_PASSWORD=matkhau123
 
 Phần sau tên image (`--server-id=1 …`) là tùy chọn truyền cho chính server MySQL. Mỗi server cần một `server-id` khác nhau. Ví dụ bật GTID (mã định danh toàn cục cho mỗi transaction, để bản sao tự biết cần nhận từ đâu; lúc này `Anonymous_Gtid` trong binlog thành `Gtid`). Không cần mở cổng ra máy: kết nối vào từng server bằng `docker exec -it -e LANG=C.UTF-8 hoc-nguon mysql -u root -p` (hay `hoc-bansao`) như bài 2. Trên nguồn, tạo tài khoản cho bản sao kết nối:
 
-<MySQL title="Ví dụ trên MySQL 8.4 · nguồn hoc-nguon">
+<MySQL check="skip" title="Ví dụ trên MySQL 8.4 · nguồn hoc-nguon">
 ```sql
 CREATE USER 'repl'@'%' IDENTIFIED BY 'repl-test-123';
 GRANT REPLICATION SLAVE ON *.* TO 'repl'@'%';
@@ -377,7 +377,7 @@ Query OK, 0 rows affected
 
 Quyền vẫn mang tên cũ `REPLICATION SLAVE` dù các lệnh đã đổi sang chữ "replica". Trên bản sao, chỉ cho nó biết nguồn ở đâu rồi bật:
 
-<MySQL title="Ví dụ trên MySQL 8.4 · bản sao hoc-bansao">
+<MySQL check="skip" title="Ví dụ trên MySQL 8.4 · bản sao hoc-bansao">
 ```sql
 CHANGE REPLICATION SOURCE TO
   SOURCE_HOST = 'hoc-nguon',
@@ -424,7 +424,7 @@ Xem trạng thái ở bản sao bằng `SHOW REPLICA STATUS\G` (`\G` in mỗi c�
 
 Hai luồng đều chạy (`Yes`), bản sao chậm 0 giây so với nguồn, không có lỗi. Dữ liệu đã sang:
 
-<MySQL title="Ví dụ trên MySQL 8.4 · bản sao hoc-bansao">
+<MySQL check="skip" title="Ví dụ trên MySQL 8.4 · bản sao hoc-bansao">
 ```sql
 SELECT COUNT(*) AS so_don,
        MAX(id) AS don_moi_nhat
@@ -447,7 +447,7 @@ ERROR 1290 (HY000): The MySQL server is running with the --super-read-only optio
 
 Bản sao có đủ 21 đơn, kể cả đơn vừa thêm trên nguồn; ghi thẳng vào bản sao bị chặn. Bây giờ trên nguồn, ai đó xóa nhầm 2 món của đơn 20 (`DELETE FROM order_items WHERE order_id = 20;`). Hai giây sau, trên bản sao:
 
-<MySQL title="Ví dụ trên MySQL 8.4 · bản sao hoc-bansao">
+<MySQL check="skip" title="Ví dụ trên MySQL 8.4 · bản sao hoc-bansao">
 ```sql
 SELECT COUNT(*) AS so_mon
 FROM order_items;
