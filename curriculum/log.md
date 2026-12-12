@@ -14,6 +14,13 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-12: 404, thẻ chia sẻ, sitemap, tìm kiếm, cập nhật thư viện
+- Trang 404 (`src/pages/404.astro`, noindex): link về trang chủ, các lộ trình, tra cứu, so sánh; gợi ý phím `/`.
+- Base.astro: canonical, Open Graph, twitter:card. Ảnh xem trước `public/og.png` (1200×630, font và màu của trang; câu ví dụ trả đúng 4 hàng trên shop). Chỉ có địa chỉ tuyệt đối khi build với SITE_URL.
+- `sitemap.xml` (tự sinh, không thêm thư viện): trang chủ, lộ trình, 75 bài, tra cứu, so sánh. Trang nằm dưới /hoc-sql/ nên robots.txt không có tác dụng; gửi sitemap qua Google Search Console.
+- Chỉ mục tìm kiếm thêm 18 mục của trang so sánh (kèm tên hàm trong câu SQL: STRING_AGG, DATEDIFF…) và trang tra cứu.
+- npm update trong phạm vi semver: astro 7.5.1, @astrojs/mdx 8.2, CodeMirror, font. Giữ PGlite 0.5 (0.6 là bản lớn) và TypeScript 6. Validate, astro check, contrast, axe: sạch.
+
 ## 2026-12-12: tiến độ bài tập, sao lưu tiến độ, trang so sánh
 - Tiến độ: cuối bài và trang lộ trình hiện "Đã giải x/y bài tập" (đếm khóa `ex:<đường dẫn>#…` mà Exercise ghi).
 - Trang chủ có mục "Tiến độ học": tải file JSON tiến độ, nạp từ file (gộp, không xóa cái đang có; giữ "bài mở gần nhất" của máy này), xóa tiến độ (bấm hai lần).
