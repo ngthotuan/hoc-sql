@@ -76,7 +76,9 @@ Từ đây bài đặt tên index kiểu `bảng_cột_idx`, giống tên Postgr
 - **Khách 4242**: `Bitmap Heap Scan` đứng trên một `Bitmap Index Scan on orders_big_customer_idx`. PostgreSQL tra index để lấy vị trí của 10 đơn, đánh dấu vị trí các hàng theo trang (bitmap là danh sách đánh dấu), rồi đọc các trang đó theo thứ tự trên đĩa. Dòng `Recheck Cond` luôn được in ra, nhưng PostgreSQL chỉ thật sự kiểm lại điều kiện trên hàng khi bitmap quá lớn phải thu về mức trang (chỉ nhớ trang, không nhớ từng hàng). Chi phí giảm từ 3982 xuống 42.03.
 - **Đơn mã 5**: `Index Scan using orders_big_pkey`. Chỉ một hàng, nên PostgreSQL đi thẳng theo index của khóa chính tới đúng hàng đó, không cần bitmap. Chi phí 8.44.
 - **Khách mã nhỏ hơn 15000**: lại là `Seq Scan`, dù đã có index. PostgreSQL đoán điều kiện giữ khoảng 150000 hàng (`rows=149990`), tức 3/4 bảng. Nhảy qua index cho từng hàng còn tốn hơn đọc tuần tự cả bảng, nên nó **chọn không dùng** index.
-- **5 mã đơn nhỏ nhất**: `Limit` đứng trên `Index Only Scan using orders_big_pkey`. Index khóa chính đã sắp theo `id` và chứa sẵn cột `id`, nên PostgreSQL đọc 5 mục đầu của index rồi dừng, và **có thể** trả kết quả chỉ từ index. Bảng vừa nạp chưa được `VACUUM` nên nó vẫn ghé bảng để kiểm từng hàng còn hiệu lực: nếu chạy `EXPLAIN ANALYZE` (phần sau) câu này, bạn sẽ thấy `Heap Fetches: 5`. Bài 15, 16 giải thích vì sao.
+- **5 mã đơn nhỏ nhất**: `Limit` đứng trên `Index Only Scan using orders_big_pkey`. Index khóa chính đã sắp theo `id` và chứa sẵn cột `id`, nên PostgreSQL đọc 5 mục đầu của index rồi dừng, và **có thể** trả kết quả chỉ từ index. Bảng vừa nạp chưa được `VACUUM` nên nó vẫn phải ghé bảng để kiểm hàng còn hiệu lực: nếu chạy `EXPLAIN ANALYZE` (phần sau) câu này, bạn sẽ thấy `Heap Fetches: 1`. Bài 15, 16 giải thích vì sao.
+
+Đọc 5 hàng mà chỉ ghé bảng 1 lần, vì cả 5 hàng nằm chung một trang của bảng. Từ PostgreSQL 19, kiểm xong một trang thì PostgreSQL thường ghi nhớ luôn "mọi hàng trong trang này đều thấy được", nên 4 hàng còn lại không phải ghé nữa, và chạy lại câu đó sẽ ra `Heap Fetches: 0`. PostgreSQL 18 trở về trước ghé cả 5 hàng mỗi lần chạy.
 
 Đây là lý do một index "có mà không dùng" chưa chắc là lỗi: với điều kiện giữ lại phần lớn bảng, đọc tuần tự thường là cách nhanh nhất.
 
@@ -149,7 +151,7 @@ Mỗi nút giờ có hai ngoặc: `(cost=… rows=… width=…)` là ước tí
 - `Hash Join`: ước tính `rows=4800`, thực tế `rows=120.00` (khách mã 1–12, đúng 12 khách của `customers`, mỗi người 10 đơn trong `orders_big`).
 - `HashAggregate`: ước tính `rows=200` nhóm, thực tế `rows=12.00`. Khi không có thống kê về số giá trị khác nhau của cột, PostgreSQL mặc định đoán 200 nhóm.
 
-Ở cuối có `Planning Time` và `Execution Time`: phần tổng kết (không phải nút), thời gian lập kế hoạch và tổng thời gian chạy thật. PostgreSQL 18 còn ghi `Buffers`: `hit` là trang đã có trong bộ đệm của PostgreSQL, `read` là trang phải đọc từ bên ngoài (hệ điều hành hoặc đĩa).
+Ở cuối có `Planning Time` và `Execution Time`: phần tổng kết (không phải nút), thời gian lập kế hoạch và tổng thời gian chạy thật. Từ bản 18, PostgreSQL còn ghi `Buffers`: `hit` là trang đã có trong bộ đệm của PostgreSQL, `read` là trang phải đọc từ bên ngoài (hệ điều hành hoặc đĩa).
 
 Vì sao đoán 480? PostgreSQL dựa vào **thống kê** về từng bảng: số hàng, số trang, các giá trị hay gặp của mỗi cột. Thống kê được thu bằng lệnh `ANALYZE` (hoặc tiến trình autovacuum tự chạy định kỳ trên server thật). Bảng `orders_big` của dataset đã được `ANALYZE`, còn các bảng của `shop` thì chưa. Không có thống kê, PostgreSQL giả định bảng có ít nhất 10 trang và ước số hàng mỗi trang theo độ rộng các cột, ra 480.
 
@@ -179,7 +181,11 @@ GROUP BY c.name;
 
 Sau `ANALYZE customers`, ước tính đúng: `Seq Scan on customers c` có `rows=12`, `Hash Join` có `rows=120`. Và **kế hoạch đổi**: thay vì `HashAggregate`, PostgreSQL chọn sắp các hàng theo tên (`Sort`) rồi gom bằng `GroupAggregate`. Ước tính đổi thì chi phí các phương án đổi theo; với 120 hàng, hai cách gom (băm, hay sắp rồi gom) tốn gần như bằng nhau, và lần này PostgreSQL chọn sắp rồi gom. Cùng một câu lệnh, chỉ khác thống kê, ra kế hoạch khác.
 
-Kế hoạch thứ hai, sau khi có index trên `customer_id`, là kiểu nối thứ ba: `Merge Join` với `Merge Cond: (b.customer_id = c.id)`. Index đã cho các đơn theo thứ tự `customer_id` (`Index Only Scan using orders_big_customer_idx`), bảng khách được sắp theo `c.id` (`Sort`), và PostgreSQL đi song song hai danh sách đã sắp. Nó biết chỉ có 12 khách mã 1–12, nên chỉ đọc phần đầu của index rồi dừng: chi phí cả câu chỉ 10.45, so với hơn 4000 khi phải đọc cả bảng. Kế hoạch này lại gom bằng `HashAggregate` ở trên cùng: cả câu giờ chỉ tốn khoảng 10, nên bước sắp 120 hàng (khoảng 4 đơn vị) trở thành phần đáng kể, trong khi ở kế hoạch trước nó không đáng kể so với hơn 4000. Chạy lại ô này sẽ báo index đã tồn tại; bấm Khôi phục trước.
+Kế hoạch thứ hai, sau khi có index trên `customer_id`, là kiểu nối thứ ba: `Merge Join` với `Merge Cond: (b.customer_id = c.id)`. Index đã cho các đơn theo thứ tự `customer_id` (`Index Only Scan using orders_big_customer_idx`), bảng khách được sắp theo `c.id` (`Sort`), và PostgreSQL đi song song hai danh sách đã sắp.
+
+Kế hoạch này còn **gom nhóm sớm** (eager aggregation), có từ PostgreSQL 19: `Partial GroupAggregate` đếm đơn theo từng `customer_id` ngay khi đọc index (không cần `Sort` như `GroupAggregate` ở kế hoạch trước, vì index đã trả các đơn theo thứ tự `customer_id`), **trước** khi nối, nên phép nối chỉ ghép 12 hàng đã đếm sẵn (`Merge Join` có `rows=12`, không còn 120). `Finalize HashAggregate` ở trên cùng gom nốt theo `c.name`, cộng số đếm của những khách trùng tên nếu có (trong `shop` không ai trùng tên, nhưng bước này vẫn cần vì nhóm theo `c.name` khác nhóm theo `customer_id`): `Partial` là gom một phần, `Finalize` là gom phần còn lại. Câu lệnh không đổi; PostgreSQL tự thấy gom trước rồi nối thì rẻ hơn. Trên PostgreSQL 18 trở về trước không có bước này: phép nối ghép đủ 120 hàng rồi `HashAggregate` mới gom.
+
+PostgreSQL biết chỉ có 12 khách mã 1–12, nên phép nối dừng sau khi đọc phần đầu của index: `Partial GroupAggregate` ghi chi phí 11052 và `rows=20000` (20000 khách của `orders_big`) là ước tính nếu đọc hết index, nhưng cả câu chỉ tốn 9.21, so với hơn 4000 khi phải đọc cả bảng. Chạy lại ô này sẽ báo index đã tồn tại; bấm Khôi phục trước.
 
 Khi ước tính và thực tế lệch nhau nhiều lần (đoán 10, thật 100000), PostgreSQL rất dễ chọn sai: dùng nested loop cho 100000 hàng, hay đọc cả bảng khi chỉ cần vài hàng. Đó là thứ đầu tiên cần tìm khi đọc một kế hoạch chậm.
 
@@ -245,7 +251,7 @@ WHERE c.city = 'Hà Nội';
 ```
 </Playground>
 
-Nhìn cột thực tế của từng nút: `Seq Scan on customers c` có `rows=4.00 loops=1` (4 khách Hà Nội, chạy một lần); `Bitmap Heap Scan on orders_big b` có `rows=10.00 loops=4`: nhánh bên trong chạy **4 lần**, mỗi khách một lần. Với `loops` lớn hơn 1, `rows` thực tế là **trung bình mỗi lần**, nên tổng là 10 × 4 = 40, đúng bằng `rows=40.00` ở nút `Nested Loop`. Vì là trung bình, PostgreSQL 18 in `rows` có phần thập phân. Khi so ước tính với thực tế ở nhánh bên trong, hãy nhân `rows` với `loops`. Dòng `Rows Removed by Filter: 8` là 8 khách không ở Hà Nội bị `Filter` bỏ; các dòng như `Heap Blocks`, `Index Searches`, `Memory Usage` là chi tiết phụ, có thể bỏ qua lúc đầu.
+Nhìn cột thực tế của từng nút: `Seq Scan on customers c` có `rows=4.00 loops=1` (4 khách Hà Nội, chạy một lần); `Bitmap Heap Scan on orders_big b` có `rows=10.00 loops=4`: nhánh bên trong chạy **4 lần**, mỗi khách một lần. Với `loops` lớn hơn 1, `rows` thực tế là **trung bình mỗi lần**, nên tổng là 10 × 4 = 40, đúng bằng `rows=40.00` ở nút `Nested Loop`. Vì là trung bình, từ bản 18, PostgreSQL in `rows` có phần thập phân. Khi so ước tính với thực tế ở nhánh bên trong, hãy nhân `rows` với `loops`. Dòng `Rows Removed by Filter: 8` là 8 khách không ở Hà Nội bị `Filter` bỏ; các dòng như `Heap Blocks`, `Index Searches`, `Memory Usage` là chi tiết phụ, có thể bỏ qua lúc đầu.
 
 Như bài 10 đã nói, `MATERIALIZED` chặn việc đẩy điều kiện vào trong, nên chặn luôn việc dùng index qua CTE: chỉ dùng khi CTE tốn công mà kết quả nhỏ.
 

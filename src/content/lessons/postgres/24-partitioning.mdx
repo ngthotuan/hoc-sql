@@ -134,7 +134,7 @@ CREATE TABLE don_pv (
 ```
 </Playground>
 
-`unique constraint on partitioned table must include all partitioning columns`: khóa chính (primary key) chỉ gồm `id` không được phép. Khóa chính phải chứa cả `ordered_on`, ví dụ `PRIMARY KEY (id, ordered_on)`. Hệ quả: database không còn chặn hai đơn trùng `id` ở hai năm khác nhau. Thường điều này chấp nhận được vì `id` do `GENERATED ALWAYS AS IDENTITY` (bài 3) cấp nên không trùng, trừ khi ai đó cố ý chèn mã bằng tay; nhưng đó là một ràng buộc (constraint) bạn đánh đổi khi phân vùng. Khóa ngoại (foreign key) **trỏ tới** bảng phân vùng cũng phải trỏ tới khóa có cột phân vùng.
+`PRIMARY KEY constraint on partitioned table must include all partitioning columns`: khóa chính (primary key) chỉ gồm `id` không được phép (PostgreSQL 18 trở về trước ghi `unique constraint …`, cùng ý). Khóa chính phải chứa cả `ordered_on`, ví dụ `PRIMARY KEY (id, ordered_on)`. Hệ quả: database không còn chặn hai đơn trùng `id` ở hai năm khác nhau. Thường điều này chấp nhận được vì `id` do `GENERATED ALWAYS AS IDENTITY` (bài 3) cấp nên không trùng, trừ khi ai đó cố ý chèn mã bằng tay; nhưng đó là một ràng buộc (constraint) bạn đánh đổi khi phân vùng. Khóa ngoại (foreign key) **trỏ tới** bảng phân vùng cũng phải trỏ tới khóa có cột phân vùng.
 
 ## Quản lý phân vùng: xóa cả năm bằng một câu
 

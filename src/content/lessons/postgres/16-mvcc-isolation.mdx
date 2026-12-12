@@ -19,7 +19,7 @@ PostgreSQL không ghi đè một hàng khi bạn sửa nó. `UPDATE` **thêm m�
 Mỗi phiên bản mang theo vài cột (column) ẩn mà `SELECT *` không hiện, nhưng bạn gọi tên được:
 
 - `xmin`: mã của transaction đã **tạo** phiên bản này (bằng `INSERT` hoặc `UPDATE`).
-- `xmax`: mã của transaction đã **xóa hoặc thay** phiên bản này; `0` nghĩa là chưa ai đụng tới. `xmax` còn được dùng để ghi **khóa hàng** (row lock, bài 17): khi đó nó mang thêm một dấu "chỉ khóa", và hàng không bị coi là đã xóa. Vì vậy nếu bạn xem `xmax` của bảng `products`, bạn sẽ thấy phần lớn các hàng có `xmax` 752 (bằng `xmin`) mà hàng vẫn hiện bình thường; bài 17 giải thích con số đó.
+- `xmax`: mã của transaction đã **xóa hoặc thay** phiên bản này; `0` nghĩa là chưa ai đụng tới. `xmax` còn được dùng để ghi **khóa hàng** (row lock, bài 17): khi đó nó mang thêm một dấu "chỉ khóa", và hàng không bị coi là đã xóa. Vì vậy nếu bạn xem `xmax` của bảng `products`, bạn sẽ thấy phần lớn các hàng có `xmax` 662 (bằng `xmin`) mà hàng vẫn hiện bình thường; bài 17 giải thích con số đó.
 - `ctid`: vị trí vật lý của phiên bản, dạng `(trang, ô)`: trang 0, ô thứ 2 là `(0,2)`.
 
 Mỗi transaction được cấp một mã tăng dần, xem bằng `PG_CURRENT_XACT_ID()`. Ô dưới đây tạo bảng `kho` nhỏ chép tồn kho của ba loại trà, rồi bán một hộp Trà sen trong một transaction riêng.
@@ -67,9 +67,9 @@ ORDER BY id;
 ```
 </Playground>
 
-Bảng kết quả (result set) đầu tiên: ba hàng nằm ở `(0,1)`, `(0,2)`, `(0,3)` của trang 0, cùng `xmin` 753 (transaction đã tạo bảng và chép dữ liệu), `xmax` 0. Con số cụ thể tùy số transaction database đã chạy trước đó (trên server thật, nó có thể là hàng triệu); điều đáng chú ý là quan hệ giữa các con số.
+Bảng kết quả (result set) đầu tiên: ba hàng nằm ở `(0,1)`, `(0,2)`, `(0,3)` của trang 0, cùng `xmin` 663 (transaction đã tạo bảng và chép dữ liệu), `xmax` 0. Con số cụ thể tùy số transaction database đã chạy trước đó (trên server thật, nó có thể là hàng triệu); điều đáng chú ý là quan hệ giữa các con số.
 
-Transaction bán hàng có mã 754. Sau khi nó chốt, hàng Trà sen Tây Hồ có `so_luong` 7, `xmin` 754, và nằm ở **`(0,4)`**, một chỗ mới. Phiên bản cũ (8 hộp) vẫn nằm ở `(0,2)`, với `xmax` 754; nó không hiện ra vì đã bị transaction 754 thay. Hai hàng còn lại giữ nguyên `ctid` và `xmin`.
+Transaction bán hàng có mã 664. Sau khi nó chốt, hàng Trà sen Tây Hồ có `so_luong` 7, `xmin` 664, và nằm ở **`(0,4)`**, một chỗ mới. Phiên bản cũ (8 hộp) vẫn nằm ở `(0,2)`, với `xmax` 664; nó không hiện ra vì đã bị transaction 664 thay. Hai hàng còn lại giữ nguyên `ctid` và `xmin`.
 
 Vì `ctid` đổi mỗi lần sửa, đừng dùng nó làm mã của hàng: đó là việc của khóa chính (primary key).
 
@@ -123,11 +123,11 @@ ORDER BY id;
 ```
 </Playground>
 
-Bảng đầu đọc **bên trong** transaction 754 (chưa chốt): chỉ còn hai hàng. Hàng 12 biến mất vì chính transaction này đã xóa nó; hàng 7 là phiên bản mới ở `(0,4)` với `so_luong` 0 và `xmin` 754. Một người dùng khác đọc cùng lúc sẽ không thấy những thay đổi này, vì 754 chưa chốt.
+Bảng đầu đọc **bên trong** transaction 664 (chưa chốt): chỉ còn hai hàng. Hàng 12 biến mất vì chính transaction này đã xóa nó; hàng 7 là phiên bản mới ở `(0,4)` với `so_luong` 0 và `xmin` 664. Một người dùng khác đọc cùng lúc sẽ không thấy những thay đổi này, vì 664 chưa chốt.
 
-Bảng sau, sau `ROLLBACK`: hàng 12 hiện lại, hàng 7 quay về 8 hộp, cả hai ở đúng chỗ cũ `(0,2)` và `(0,3)` (hàng 6 không bị đụng tới, `xmax` vẫn 0). Điều thú vị là `xmax` của hai hàng 7 và 12 bây giờ là **754**, không phải 0. PostgreSQL không quay lại xóa dấu đó: transaction 754 được ghi nhận là **đã hủy**, nên khi trả lời câu hỏi thứ hai, nó coi như `xmax` không có. Phiên bản mới ở `(0,4)` cũng có `xmin` của một transaction đã hủy, nên vô hình với mọi người.
+Bảng sau, sau `ROLLBACK`: hàng 12 hiện lại, hàng 7 quay về 8 hộp, cả hai ở đúng chỗ cũ `(0,2)` và `(0,3)` (hàng 6 không bị đụng tới, `xmax` vẫn 0). Điều thú vị là `xmax` của hai hàng 7 và 12 bây giờ là **664**, không phải 0. PostgreSQL không quay lại xóa dấu đó: transaction 664 được ghi nhận là **đã hủy**, nên khi trả lời câu hỏi thứ hai, nó coi như `xmax` không có. Phiên bản mới ở `(0,4)` cũng có `xmin` của một transaction đã hủy, nên vô hình với mọi người.
 
-Đây là lý do `ROLLBACK` trên PostgreSQL rất rẻ, đúng như bài cơ bản 30 đã kể: không phải chép lại gì, chỉ cần ghi "754 đã hủy". Cái giá là bảng còn lại những phiên bản không ai nhìn thấy, phần cuối bài sẽ nói tới.
+Đây là lý do `ROLLBACK` trên PostgreSQL rất rẻ, đúng như bài cơ bản 30 đã kể: không phải chép lại gì, chỉ cần ghi "664 đã hủy". Cái giá là bảng còn lại những phiên bản không ai nhìn thấy, phần cuối bài sẽ nói tới.
 
 **Người đọc không chờ người ghi, người ghi không chờ người đọc.** Một transaction đang sửa hàng Trà sen không khóa (lock) người khác đọc hàng đó: người đọc chỉ đơn giản lấy phiên bản cũ đã chốt. Đây là ưu điểm lớn nhất của MVCC. Với các câu đọc và ghi dữ liệu thông thường, chỉ hai người cùng **ghi** một hàng mới phải chờ nhau (bài 17 nói đủ về khóa).
 
@@ -339,9 +339,9 @@ Có một điều autovacuum không tự giải quyết được: một phiên b
 ## Bên trong database
 
 - **Trạng thái của transaction** được ghi trong một vùng riêng gọi là commit log (thư mục `pg_xact`), mỗi transaction 2 bit: đang chạy, đã chốt, đã hủy. `COMMIT` và `ROLLBACK` chỉ cần ghi 2 bit này (cùng bản ghi WAL của bài cơ bản 30). Lần đầu đọc một phiên bản, PostgreSQL tra commit log rồi ghi kết quả vào chính phiên bản đó (hint bit), để lần sau khỏi tra lại.
-- **Ảnh chụp** thực chất là ba thông tin: mã transaction nhỏ nhất còn đang chạy, mã sẽ cấp tiếp theo, và danh sách các mã đang chạy ở giữa. Hàm `PG_CURRENT_SNAPSHOT()` in ba phần đó cách nhau bằng dấu hai chấm, ví dụ `753:753:`; trong ô thực hành chỉ có một kết nối nên danh sách đang chạy luôn trống.
+- **Ảnh chụp** thực chất là ba thông tin: mã transaction nhỏ nhất còn đang chạy, mã sẽ cấp tiếp theo, và danh sách các mã đang chạy ở giữa. Hàm `PG_CURRENT_SNAPSHOT()` in ba phần đó cách nhau bằng dấu hai chấm, ví dụ `663:663:`; trong ô thực hành chỉ có một kết nối nên danh sách đang chạy luôn trống.
 - **Mã transaction có 32 bit** (khoảng 4 tỷ số) nên phải quay vòng; `VACUUM` còn **đóng băng (freeze)** các phiên bản đủ cũ để mã cũ không bị nhầm thành mã "tương lai".
-- **Index cũng có phiên bản chết.** Mỗi phiên bản mới của hàng thường cần thêm một mục trong mỗi index của bảng, và `VACUUM` dọn cả các mục trỏ tới phiên bản chết. Mục index không chứa `xmin`/`xmax`, nên khi đọc qua index, PostgreSQL phải ghé bảng để biết phiên bản nào nhìn thấy được, trừ khi bản đồ hàng nhìn thấy được (visibility map, bài 15), do `VACUUM` cập nhật, báo trang đó chỉ toàn hàng ai cũng thấy: đây là lý do `Index Only Scan` ở bài 14 vẫn có `Heap Fetches` khi chưa `VACUUM`. PostgreSQL có một tối ưu tên HOT (heap-only tuple): khi `UPDATE` không đổi cột nào có index và trang còn chỗ, phiên bản mới nằm cùng trang và index không cần thêm mục.
+- **Index cũng có phiên bản chết.** Mỗi phiên bản mới của hàng thường cần thêm một mục trong mỗi index của bảng, và `VACUUM` dọn cả các mục trỏ tới phiên bản chết. Mục index không chứa `xmin`/`xmax`, nên khi đọc qua index, PostgreSQL phải ghé bảng để biết phiên bản nào nhìn thấy được, trừ khi bản đồ hàng nhìn thấy được (visibility map, bài 15), do `VACUUM` cập nhật (từ PostgreSQL 19 thì cả câu đọc ghé trang), báo trang đó chỉ toàn hàng ai cũng thấy: đây là lý do `Index Only Scan` ở bài 14 vẫn có `Heap Fetches` khi chưa `VACUUM`. PostgreSQL có một tối ưu tên HOT (heap-only tuple): khi `UPDATE` không đổi cột nào có index và trang còn chỗ, phiên bản mới nằm cùng trang và index không cần thêm mục.
 
 ## Lỗi hay gặp
 

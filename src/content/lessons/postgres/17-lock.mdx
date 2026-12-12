@@ -60,12 +60,12 @@ COMMIT;
 ```
 </Playground>
 
-Transaction này có mã 753. Sau `FOR UPDATE`, hàng Trà sen vẫn ở `(0,7)`, `xmin` vẫn là 752 (transaction đã nạp dữ liệu), nhưng `xmax` thành **753**: dấu "transaction 753 đang giữ hàng này". Khóa không tạo phiên bản hàng (row version) mới. Phiên khác gặp `xmax` của một transaction còn chạy, kèm dấu khóa, sẽ biết phải chờ nếu muốn ghi. Sau `UPDATE`, hàng là phiên bản mới ở `(0,13)` do 753 tạo (`xmin` 753), `stock` 7. `xmax` của phiên bản mới cũng là 753: dấu khóa được chép sang phiên bản mới, vì transaction vẫn giữ hàng này tới khi kết thúc.
+Transaction này có mã 663. Sau `FOR UPDATE`, hàng Trà sen vẫn ở `(0,7)`, `xmin` vẫn là 662 (transaction đã nạp dữ liệu), nhưng `xmax` thành **663**: dấu "transaction 663 đang giữ hàng này". Khóa không tạo phiên bản hàng (row version) mới. Phiên khác gặp `xmax` của một transaction còn chạy, kèm dấu khóa, sẽ biết phải chờ nếu muốn ghi. Sau `UPDATE`, hàng là phiên bản mới ở `(0,13)` do 663 tạo (`xmin` 663), `stock` 7. `xmax` của phiên bản mới cũng là 663: dấu khóa được chép sang phiên bản mới, vì transaction vẫn giữ hàng này tới khi kết thúc.
 
 Chạy lại ô sẽ ra mã transaction khác và `ctid` khác; bấm Khôi phục để thấy đúng các số trên.
 
 <Callout type="note">
-Ở ô trên, hàng Trà sen có `xmax` 752 ngay từ đầu, bằng `xmin`. Hầu hết hàng của `products`, `customers`, `orders` cũng vậy. Đó cũng là khóa: lúc nạp dữ liệu, mỗi hàng con (`order_items`, `orders`) thêm vào làm PostgreSQL kiểm khóa ngoại (foreign key) và khóa nhẹ hàng cha (sản phẩm, đơn hàng, khách) để không ai xóa nó giữa chừng. Khách 8, 10, 12 và Trà shan tuyết không có hàng con nào trỏ tới, nên `xmax` của chúng vẫn là 0. Phần sau nói về loại khóa này. Transaction 752 đã chốt từ lâu nên khóa không còn tác dụng, chỉ còn dấu.
+Ở ô trên, hàng Trà sen có `xmax` 662 ngay từ đầu, bằng `xmin`. Hầu hết hàng của `products`, `customers`, `orders` cũng vậy. Đó cũng là khóa: lúc nạp dữ liệu, mỗi hàng con (`order_items`, `orders`) thêm vào làm PostgreSQL kiểm khóa ngoại (foreign key) và khóa nhẹ hàng cha (sản phẩm, đơn hàng, khách) để không ai xóa nó giữa chừng. Khách 8, 10, 12 và Trà shan tuyết không có hàng con nào trỏ tới, nên `xmax` của chúng vẫn là 0. Phần sau nói về loại khóa này. Transaction 662 đã chốt từ lâu nên khóa không còn tác dụng, chỉ còn dấu.
 </Callout>
 
 **Khóa giữ tới hết transaction, không phải hết câu lệnh.** Không có `BEGIN`, mỗi câu tự là một transaction (bài cơ bản 30), nên `SELECT … FOR UPDATE` đứng một mình khóa rồi nhả ngay khi câu đó xong. Muốn khóa có tác dụng, câu đọc và câu ghi phải nằm trong cùng một transaction. (Riêng ô thực hành gửi cả ô một lần, nên mọi câu trong ô chạy trong một transaction ngầm, bài 3; bỏ `BEGIN` ở đây bạn vẫn thấy khóa còn giữ. Trong psql hay ứng dụng, mỗi câu gửi riêng sẽ tự chốt.)
@@ -131,7 +131,7 @@ COMMIT;
 ```
 </Playground>
 
-Thêm một hộp Trà sen vào đơn 20 trong transaction 753. Hàng Trà sen (7) có `xmax` thành 753, vẫn ở `(0,7)`: khóa `FOR KEY SHARE` do việc kiểm khóa ngoại lấy, không phải phiên bản mới. Trà ô long (6) không liên quan nên giữ `xmax` 752 từ lúc nạp. Bấm Khôi phục trước khi chạy lại.
+Thêm một hộp Trà sen vào đơn 20 trong transaction 663. Hàng Trà sen (7) có `xmax` thành 663, vẫn ở `(0,7)`: khóa `FOR KEY SHARE` do việc kiểm khóa ngoại lấy, không phải phiên bản mới. Trà ô long (6) không liên quan nên giữ `xmax` 662 từ lúc nạp. Bấm Khôi phục trước khi chạy lại.
 
 ## Không chờ: NOWAIT và SKIP LOCKED
 
@@ -279,7 +279,7 @@ ROLLBACK;
 
 `relation::REGCLASS` đổi mã nội bộ của bảng thành tên dễ đọc. Câu `UPDATE` giữ `RowExclusiveLock` trên bảng `products` và trên index (chỉ mục) khóa chính `products_pkey`: câu ghi khóa **mọi** index của bảng, vì phiên bản mới có thể cần thêm mục vào index, dù nó có dùng index đó để tìm hàng hay không. Khóa hàng 7 thì không có trong `pg_locks`: khóa hàng nằm trong `xmax` của chính hàng đó, nên khóa một triệu hàng cũng không tốn bộ nhớ của server. Khi nhiều phiên cùng giữ `FOR SHARE` một hàng, `xmax` trỏ tới một nhóm transaction (multixact) thay cho một mã.
 
-Vậy một phiên **chờ** khóa hàng bằng cách nào? Nó đọc `xmax`, thấy transaction 753 đang giữ, rồi xin khóa trên chính **mã transaction 753** (mỗi transaction giữ một khóa trên mã của mình tới khi kết thúc). Trong `pg_locks`, phiên đang chờ hiện một dòng `locktype = 'transactionid'` với `granted = false`. Đó là cách tìm ai đang chặn ai trên server thật.
+Vậy một phiên **chờ** khóa hàng bằng cách nào? Nó đọc `xmax`, thấy transaction 663 đang giữ, rồi xin khóa trên chính **mã transaction 663** (mỗi transaction giữ một khóa trên mã của mình tới khi kết thúc). Trong `pg_locks`, phiên đang chờ hiện một dòng `locktype = 'transactionid'` với `granted = false`. Đó là cách tìm ai đang chặn ai trên server thật.
 
 ## Lỗi hay gặp
 

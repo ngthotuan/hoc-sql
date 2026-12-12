@@ -64,7 +64,7 @@ SELECT CURRENT_USER,
 ```
 </Playground>
 
-Hàm `VERSION()` trả về một chuỗi mô tả phiên bản. Trong ô thực hành, chuỗi đó bắt đầu bằng `PostgreSQL 18.7 (PGlite …) on wasm32-unknown-emscripten`: PostgreSQL bản 18, chạy trong môi trường WebAssembly (con số cụ thể có thể khác khi trang được cập nhật). Trên một máy chủ thật, phần sau sẽ là hệ điều hành của máy, ví dụ Linux.
+Hàm `VERSION()` trả về một chuỗi mô tả phiên bản. Trong ô thực hành, chuỗi đó bắt đầu bằng `PostgreSQL 19.0 (PGlite …) on wasm32-unknown-emscripten`: PostgreSQL bản 19, chạy trong môi trường WebAssembly (con số cụ thể có thể khác khi trang được cập nhật). Trên một máy chủ thật, phần sau sẽ là hệ điều hành của máy, ví dụ Linux.
 
 Bảng thứ hai cho biết bạn đang đăng nhập với tài khoản `postgres` và đang ở database tên `postgres`: dữ liệu cửa hàng được nạp vào database mặc định này. `CURRENT_USER` cũng giống `CURRENT_DATE` ở phần sau: là hàm đặc biệt của chuẩn SQL, gọi không có ngoặc; còn `CURRENT_DATABASE()` là hàm thường của PostgreSQL nên cần ngoặc, giống `VERSION()`. Trên máy chủ thật, một server chứa nhiều database, và mỗi người dùng một tài khoản; trong trình duyệt chỉ có một người dùng là bạn.
 

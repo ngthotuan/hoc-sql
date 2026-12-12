@@ -46,6 +46,7 @@ Từ ở cột **"Tránh"** sẽ bị `npm run validate` cảnh báo khi xuất 
 | view | view | khung nhìn | |
 | schema | schema | lược đồ | |
 | execution plan | kế hoạch thực thi | | Kết quả của EXPLAIN |
+| eager aggregation | gom nhóm sớm | | PostgreSQL 19: gom một phần (`Partial …Aggregate`) trước khi nối, `Finalize …Aggregate` gom nốt |
 | engine | engine | | SQLite, PostgreSQL, MySQL đều gọi là database; "engine" dùng cho phần chạy trong trình duyệt |
 | dataset | dataset | bộ dữ liệu mẫu | Dữ liệu cửa hàng `shop` |
 | normalization | chuẩn hóa | | |
