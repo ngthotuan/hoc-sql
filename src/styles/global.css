@@ -256,7 +256,7 @@ code, kbd, pre { font-family: var(--font-code); }
 .prose td :not(pre) > code, .prose th :not(pre) > code { white-space: normal; }
 
 /* Code block tĩnh (Shiki theme "css-variables"): cùng bảng màu với playground */
-.prose pre.astro-code {
+pre.astro-code {
   --astro-code-foreground: var(--ink);
   --astro-code-background: var(--surface);
   --astro-code-token-keyword: var(--code-keyword);
@@ -270,6 +270,8 @@ code, kbd, pre { font-family: var(--font-code); }
   --astro-code-token-link: var(--focus);
   background: var(--surface);
   color: var(--ink);
+}
+.prose pre.astro-code {
   border: 1px solid var(--rule);
   border-radius: var(--radius-m);
   padding: var(--space-4) 1.1rem;

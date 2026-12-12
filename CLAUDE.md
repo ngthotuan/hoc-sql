@@ -8,6 +8,7 @@ Trang tự học SQL tiếng Việt: SQL cơ bản → PostgreSQL → MySQL. Ful
 - `npm run build` / `npm run preview`: build tĩnh và xem bản build
 - `npm run validate`: kiểm tra mọi bài học (chạy thật mọi playground, từ khóa chưa dạy, thuật ngữ, cấu trúc) và sinh `curriculum/PROGRESS.md`
 - `npm run check:contrast`: kiểm tra độ tương phản màu (WCAG) ở cả giao diện sáng và tối
+- `npm run check:so-sanh`: chạy thật mọi ô của trang `/so-sanh/` trên ba engine (cần Docker MySQL)
 - `npx astro check`: kiểm tra type
 
 ## Viết bài
@@ -25,6 +26,7 @@ Tra cứu dữ liệu nhanh: `node scripts/sql.mjs [--pg] "SQL"`.
 - Tiến độ học (`src/lib/progress.ts`, chỉ localStorage): `done:<id bài>`, `last`, `last:<lộ trình>`. Nút "Đánh dấu đã học xong" cuối bài; dấu ✓ ở mục lục và trang lộ trình (phần tử có `data-lesson-id`); "Học tiếp" ở trang chủ và trang lộ trình.
 - Tìm kiếm: `src/pages/search-index.json.ts` sinh chỉ mục lúc build (mỗi mục ##/### của mỗi bài một hàng, bỏ code và thẻ component); `src/components/Search.astro` (header, phím `/` hoặc Ctrl/⌘+K) tải chỉ mục ở lần mở đầu, tìm không dấu.
 - Trang `/tra-cuu/` sinh từ `introduces` trong syllabus: từ khóa → bài dạy nó.
+- Trang `/so-sanh/` (cùng việc trên SQLite/PostgreSQL/MySQL) lấy từ `src/data/so-sanh.ts`. Sửa file đó thì chạy `npm run check:so-sanh` (cần container `hoc-mysql`): chạy thật mọi ô, so với `kq` ghi trong file. CI không chạy được vì thiếu MySQL.
 - Datasets: `public/datasets/<name>.sql`, tải bằng fetch khi worker khởi động. Không sửa dữ liệu đã có của `shop`.
 - Astro 7 dùng processor Markdown mới: cấu hình MDX (Shiki…) đặt trong `mdx({...})`; `markdown.rehypePlugins` không dùng được nếu không cài `@astrojs/markdown-remark`. Thẻ HTML trong MDX được thay bằng component qua `components={{ table: TableWrap, th: TableHead }}` (`TableHead` vẽ ô góc trống của bảng so sánh thành `<td>`).
 

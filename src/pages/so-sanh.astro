@@ -1,0 +1,145 @@
+---
+// Trang so sánh: cùng một việc viết thế nào trên SQLite, PostgreSQL và MySQL.
+// Dữ liệu ở src/data/so-sanh.ts; mọi ô đã chạy thật bằng `npm run check:so-sanh` (cần container hoc-mysql).
+import { Code } from 'astro:components';
+import { getCollection } from 'astro:content';
+import Base from '../layouts/Base.astro';
+import syllabus from '../../curriculum/syllabus.json';
+import { rows, type Engine } from '../data/so-sanh';
+import { urlOf, type Lesson } from '../lib/lessons';
+
+const ENGINES: { id: Engine; name: string }[] = [
+  { id: 'sqlite', name: 'SQLite' },
+  { id: 'postgres', name: 'PostgreSQL' },
+  { id: 'mysql', name: 'MySQL' },
+];
+const written = new Map((await getCollection('lessons')).map((l: Lesson) => [l.id, l]));
+const titles = new Map((syllabus.lessons as { id: string; title: string }[]).map((l) => [l.id, l.title]));
+const lessonLinks = (ids: string[]) =>
+  ids.filter((id) => written.has(id)).map((id) => ({ url: urlOf(written.get(id)!), title: titles.get(id)! }));
+---
+
+<Base
+  title="So sánh SQLite, PostgreSQL, MySQL | Học SQL"
+  description="Cùng một việc viết thế nào trên SQLite, PostgreSQL và MySQL: nối chuỗi, chia số nguyên, upsert, ngày tháng, JSON… Mọi câu đã chạy thật."
+  current="so-sanh"
+>
+  <main id="main" class="wrap cmp">
+    <h1>So sánh SQLite, PostgreSQL, MySQL</h1>
+    <p class="summary">
+      {rows.length} việc hay gặp, viết trên cả ba hệ quản trị. Mọi câu đều đã chạy thật trên dữ liệu cửa hàng
+      <code>shop</code> của khóa học; dòng <strong>kq</strong> dưới mỗi câu là kết quả nhận được.
+    </p>
+
+    <nav class="toc" aria-label="Các mục so sánh">
+      <ol>
+        {rows.map((r) => <li><a href={`#${r.id}`}>{r.topic}</a></li>)}
+      </ol>
+    </nav>
+
+    {rows.map((r) => (
+      <section class="topic" aria-labelledby={r.id}>
+        <h2 id={r.id}>{r.topic}</h2>
+        <p class="gist">{r.gist}</p>
+        <div class="cells">
+          {ENGINES.map((e) => {
+            const c = r.cells[e.id];
+            const err = c.kq === 'lỗi';
+            return (
+              <div class="cell">
+                <h3>{e.name}</h3>
+                <Code code={c.sql} lang="sql" theme="css-variables" />
+                <p class:list={['kq', { 'is-err': err }]}>
+                  {err ? <>Báo lỗi</> : <>kq: <code>{c.kq.trim() !== c.kq ? `'${c.kq}'` : c.kq}</code></>}
+                  {c.note && <span class="cell-note"> ({c.note})</span>}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+        {lessonLinks(r.lessons).length > 0 && (
+          <p class="learn">
+            Học kỹ hơn:{' '}
+            {lessonLinks(r.lessons).map((l, i) => (
+              <>
+                {i > 0 && ', '}
+                <a href={l.url}>{l.title}</a>
+              </>
+            ))}
+          </p>
+        )}
+      </section>
+    ))}
+  </main>
+</Base>
+
+<style>
+  .cmp { padding-block: clamp(2rem, 5vw, 4rem) var(--space-8); }
+  h1 { font-size: var(--step-3); letter-spacing: -0.02em; line-height: 1.15; margin: 0 0 var(--space-2); }
+  .summary { color: var(--ink-soft); margin: 0 0 var(--space-5); max-width: 62ch; }
+  .summary code, .kq code {
+    font-family: var(--font-code);
+    font-size: 0.88em;
+    background: var(--surface-sunken);
+    border-radius: var(--radius-s);
+    padding: 0.1em 0.35em;
+  }
+
+  .toc ol {
+    columns: 3 14rem;
+    column-gap: var(--space-5);
+    margin: 0 0 var(--space-7);
+    padding-left: 1.4rem;
+    font-size: var(--step--1);
+  }
+  .toc li { break-inside: avoid; padding-block: 0.15rem; }
+
+  .topic { padding-top: var(--space-5); border-top: 1px solid var(--rule); margin-top: var(--space-6); }
+  h2 { font-size: var(--step-1); margin: 0 0 var(--space-2); scroll-margin-top: var(--space-4); }
+  .gist { margin: 0 0 var(--space-4); max-width: 72ch; color: var(--ink-soft); }
+
+  .cells {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .cell {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-m);
+    background: var(--surface);
+    overflow: hidden;
+  }
+  h3 {
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--step--1);
+    font-weight: 600;
+    border-bottom: 1px solid var(--rule);
+  }
+  .cell :global(pre.astro-code) {
+    flex: 1;
+    margin: 0;
+    padding: var(--space-3);
+    overflow-x: auto;
+    font-size: 0.82rem;
+    line-height: 1.55;
+  }
+  .kq {
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    border-top: 1px solid var(--rule);
+    background: var(--pass-bg);
+    font-size: var(--step--1);
+    overflow-wrap: anywhere;
+  }
+  .kq.is-err { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+  .cell-note { color: var(--ink-soft); font-weight: 400; }
+  .learn { margin: var(--space-3) 0 0; font-size: var(--step--1); color: var(--ink-soft); }
+
+  @media (max-width: 860px) {
+    .cells { grid-template-columns: 1fr; }
+  }
+</style>
