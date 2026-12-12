@@ -21,6 +21,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # MySQL cho trang /so-sanh/ (npm run check:so-sanh). Khởi động sớm để chạy song song với các bước sau;
+      # cùng tên container và mật khẩu như máy viết bài (scripts/sql.mjs).
+      - name: Start MySQL 8.4
+        run: docker run -d --name hoc-mysql -e MYSQL_ROOT_PASSWORD=hocsql mysql:8.4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -33,6 +38,19 @@ jobs:
 
       - name: Validate lessons (runs every playground on SQLite and PostgreSQL)
         run: npm run validate
+
+      - name: Wait for MySQL
+        # Lúc khởi tạo, image chạy một server tạm (port 0) rồi khởi động lại; chờ server thật (port 3306)
+        run: |
+          for i in $(seq 1 90); do
+            docker logs hoc-mysql 2>&1 | grep -q "ready for connections.*port: 3306" && exit 0
+            sleep 2
+          done
+          docker logs hoc-mysql
+          exit 1
+
+      - name: Check comparison page (runs every cell on SQLite, PostgreSQL and MySQL)
+        run: npm run check:so-sanh
 
       - name: Configure Pages
         id: pages
