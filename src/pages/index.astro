@@ -75,11 +75,87 @@ const rows = await Promise.all(
       </div>
       <p class="backup-status" data-backup-status role="status" aria-live="polite"></p>
     </section>
+
+    <section class="backup offline" aria-labelledby="offline-title" data-offline hidden>
+      <h2 id="offline-title">Học không cần mạng</h2>
+      <p>
+        Tải sẵn mọi bài, hai engine SQLite và PostgreSQL cùng dữ liệu mẫu vào trình duyệt này
+        (chiếm <span data-offline-size>khoảng 25 MB</span> trên máy, tải qua mạng ít hơn nhờ nén). Sau đó mở bài và chạy SQL được cả khi không có mạng.
+      </p>
+      <div class="backup-actions">
+        <button type="button" data-offline-get>Tải về để học offline</button>
+        <button type="button" class="backup-clear" data-offline-remove hidden>Xóa bản offline</button>
+      </div>
+      <progress data-offline-bar max="1" value="0" hidden aria-label="Tiến độ tải bản offline"></progress>
+      <p class="backup-status" data-offline-status role="status" aria-live="polite"></p>
+    </section>
   </main>
 </Base>
 
 <script>
   import { clearProgress, exportProgress, importProgress, lastLesson } from '../lib/progress';
+  import * as offline from '../lib/offline';
+
+  // Bản offline: chỉ hiện khi trình duyệt hỗ trợ và đang chạy bản build (có service worker)
+  const off = document.querySelector<HTMLElement>('[data-offline]')!;
+  if (offline.supported() && import.meta.env.PROD) {
+    off.hidden = false;
+    const get = off.querySelector<HTMLButtonElement>('[data-offline-get]')!;
+    const rm = off.querySelector<HTMLButtonElement>('[data-offline-remove]')!;
+    const bar = off.querySelector<HTMLProgressElement>('[data-offline-bar]')!;
+    const st = off.querySelector<HTMLElement>('[data-offline-status]')!;
+    const fmtDate = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
+    let m: offline.Manifest | null = null;
+
+    function show() {
+      const saved = offline.savedVersion();
+      rm.hidden = !saved;
+      if (!saved) {
+        get.textContent = 'Tải về để học offline';
+        st.textContent = '';
+      } else if (m && saved.version !== m.version) {
+        get.textContent = 'Cập nhật bản offline';
+        st.textContent = `Bản offline tải ngày ${fmtDate(saved.at)} đã cũ: trang có nội dung mới.`;
+      } else {
+        get.textContent = 'Tải lại bản offline';
+        st.textContent = `Đã có bản offline (tải ngày ${fmtDate(saved.at)}).`;
+      }
+    }
+    show();
+    offline.manifest().then((x) => {
+      m = x;
+      off.querySelector('[data-offline-size]')!.textContent = offline.fmtMB(offline.totalBytes(x));
+      show();
+    }).catch(() => {});
+
+    get.addEventListener('click', async () => {
+      get.disabled = rm.disabled = true;
+      bar.hidden = false;
+      bar.value = 0;
+      try {
+        m = await offline.manifest();
+        // Xin trình duyệt giữ dữ liệu, không tự xóa khi thiếu dung lượng (có thể bị từ chối, vẫn tải tiếp)
+        await navigator.storage?.persist?.().catch(() => false);
+        const total = offline.fmtMB(offline.totalBytes(m));
+        await offline.download(m, (done, all) => {
+          bar.value = done / all;
+          st.textContent = `Đang tải… ${offline.fmtMB(done)} / ${total}`;
+        });
+        show();
+        st.textContent = 'Xong. Giờ bạn mở bài và chạy SQL được cả khi không có mạng.';
+      } catch (err) {
+        st.textContent = `Chưa tải xong: ${err instanceof Error ? err.message : 'lỗi mạng'}. Bấm lại để tải tiếp (phần đã tải được giữ lại).`;
+      } finally {
+        get.disabled = rm.disabled = false;
+        bar.hidden = true;
+      }
+    });
+    rm.addEventListener('click', async () => {
+      await offline.remove();
+      show();
+      st.textContent = 'Đã xóa bản offline khỏi trình duyệt này.';
+    });
+  }
 
   const status = document.querySelector<HTMLElement>('[data-backup-status]')!;
   document.querySelector('[data-export]')!.addEventListener('click', () => {
@@ -197,6 +273,9 @@ const rows = await Promise.all(
   }
   .backup-import:has(input:focus-visible) span { outline: 2px solid var(--focus); outline-offset: 2px; }
   .backup-clear { color: var(--warn) !important; }
+  .offline progress { display: block; width: min(100%, 24rem); margin-top: var(--space-3); accent-color: var(--pass); }
+  .offline progress[hidden] { display: none; }
+  .backup-actions button:disabled { opacity: 0.6; cursor: progress; }
   .backup-status { margin: var(--space-2) 0 0; font-size: var(--step--1); color: var(--ink-soft); min-height: 1.4em; }
   .resume a::after { content: ' →'; }
   .home { padding-block: clamp(2.5rem, 7vw, 5.5rem) var(--space-8); }

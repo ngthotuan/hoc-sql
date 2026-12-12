@@ -83,6 +83,11 @@ const ogImage = site ? new URL(withBase('/og.png'), site).href : undefined;
         <p>Các ô thực hành chạy SQLite và PostgreSQL ngay trong trình duyệt của bạn. Dữ liệu bạn sửa chỉ nằm trên máy bạn.</p>
       </div>
     </footer>
+    <script>
+      // Service worker: giữ engine và file tĩnh sau lần tải đầu, mở lại trang đã xem khi mất mạng
+      import { register } from '../lib/offline';
+      register();
+    </script>
   </body>
 </html>
 

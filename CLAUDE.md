@@ -26,6 +26,7 @@ Tra cứu dữ liệu nhanh: `node scripts/sql.mjs [--pg] "SQL"`.
 - Tiến độ học (`src/lib/progress.ts`, chỉ localStorage): `done:<id bài>`, `last`, `last:<lộ trình>`. Nút "Đánh dấu đã học xong" cuối bài; dấu ✓ ở mục lục và trang lộ trình (phần tử có `data-lesson-id`); "Học tiếp" ở trang chủ và trang lộ trình.
 - Tìm kiếm: `src/pages/search-index.json.ts` sinh chỉ mục lúc build (mỗi mục ##/### của mỗi bài một hàng, bỏ code và thẻ component); `src/components/Search.astro` (header, phím `/` hoặc Ctrl/⌘+K) tải chỉ mục ở lần mở đầu, tìm không dấu.
 - Trang `/tra-cuu/` sinh từ `introduces` trong syllabus: từ khóa → bài dạy nó.
+- Offline: `public/sw.js` (chỉ đăng ký ở bản build): `_astro/*` lấy từ cache trước (tên có hash), mọi thứ khác lấy mạng trước rồi giữ bản dự phòng. `src/integrations/offline.mjs` sinh `offline-manifest.json` và ghi phiên bản build vào `sw.js`; nút "Tải về để học offline" ở trang chủ dùng `src/lib/offline.ts`. Tra cache luôn kèm `ignoreVary: true` (font, module script gửi `Origin`).
 - SEO: `Base.astro` sinh canonical + Open Graph (ảnh `public/og.png`) khi có `SITE_URL`; `src/pages/sitemap.xml.ts` liệt kê mọi trang (thêm trang mới thì thêm vào đó); `404.astro` truyền `noindex`.
 - Trang `/so-sanh/` (cùng việc trên SQLite/PostgreSQL/MySQL) lấy từ `src/data/so-sanh.ts`. Sửa file đó thì chạy `npm run check:so-sanh` (cần container `hoc-mysql`): chạy thật mọi ô, so với `kq` ghi trong file. CI không chạy được vì thiếu MySQL.
 - Datasets: `public/datasets/<name>.sql`, tải bằng fetch khi worker khởi động. Không sửa dữ liệu đã có của `shop`.

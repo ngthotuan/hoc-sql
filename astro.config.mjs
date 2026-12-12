@@ -1,6 +1,7 @@
 import { defineConfig } from 'astro/config';
 import mdx from '@astrojs/mdx';
 import preact from '@astrojs/preact';
+import offline from './src/integrations/offline.mjs';
 
 export default defineConfig({
   // GitHub Pages: CI đặt SITE_URL và BASE_PATH (ví dụ https://ngthotuan.github.io + /hoc-sql).
@@ -14,6 +15,8 @@ export default defineConfig({
       shikiConfig: { theme: 'css-variables' },
     }),
     preact(),
+    // offline-manifest.json + phiên bản cho public/sw.js (bản học offline)
+    offline(),
   ],
   // Chỉ tải trước HTML của trang kế tiếp khi rê chuột vào link
   prefetch: { prefetchAll: false, defaultStrategy: 'hover' },
