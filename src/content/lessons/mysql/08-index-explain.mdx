@@ -302,10 +302,13 @@ WHERE email = 'chi.ly@example.com' COLLATE utf8mb4_0900_as_cs;
 |  1 | SIMPLE      | customers | NULL       | index | email         | email | 403     | NULL |   12 |    10.00 | Using where; Using index |
 +----+-------------+-----------+------------+-------+---------------+-------+---------+------+------+----------+--------------------------+
 1 row in set, 3 warnings
+
+Warning (Code 1739): Cannot use ref access on index 'email' due to type or collation conversion on field 'email'
+Warning (Code 1739): Cannot use range access on index 'email' due to type or collation conversion on field 'email'
 ```
 </MySQL>
 
-Câu đầu là `const`: email là `UNIQUE`, tra thẳng ra một hàng. Câu sau rơi xuống `index` (đọc cả 12 mục của index), và có 3 cảnh báo. Chạy `SHOW WARNINGS;` ngay sau đó sẽ thấy hai cảnh báo mã 1739, cảnh báo đầu là `Cannot use ref access on index 'email' due to type or collation conversion on field 'email'`. Trên bảng 12 hàng không ai thấy khác biệt; trên bảng triệu hàng, đó là khác biệt giữa tra thẳng vài mục và đọc cả index. (`key_len` 403 là 100 ký tự × 4 byte của `utf8mb4` + 2 byte độ dài + 1 byte đánh dấu NULL.)
+Câu đầu là `const`: email là `UNIQUE`, tra thẳng ra một hàng. Câu sau rơi xuống `index` (đọc cả 12 mục của index), và có 3 cảnh báo. Hai cảnh báo mã 1739 in bên dưới nói thẳng lý do: không tra (`ref`) hay quét khoảng (`range`) được trên index `email` vì phải đổi kiểu hoặc collation của cột. (Cảnh báo còn lại là ghi chú mà mọi `EXPLAIN` đều có, chứa câu truy vấn MySQL đã viết lại; các ví dụ trong lộ trình không in nó.) Trong client `mysql` gõ tay, cảnh báo không tự hiện: chạy `SHOW WARNINGS;` ngay sau câu đó để xem. Trên bảng 12 hàng không ai thấy khác biệt; trên bảng triệu hàng, đó là khác biệt giữa tra thẳng vài mục và đọc cả index. (`key_len` 403 là 100 ký tự × 4 byte của `utf8mb4` + 2 byte độ dài + 1 byte đánh dấu NULL.)
 - **So sánh khác kiểu**: một cột chữ có index đem so với số (ví dụ `WHERE phone = 912345678` nếu `phone` có index) buộc MySQL đổi từng giá trị của cột sang số, cũng làm mất index. Luôn so cùng kiểu: `WHERE phone = '0912345678'`.
 
 ## Bên trong database: rows là ước lượng
