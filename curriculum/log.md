@@ -14,6 +14,12 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-12: CI kiểm lại kết quả mẫu của lộ trình MySQL
+- `scripts/check-mysql-lessons.mjs` (`npm run check:mysql`): chạy lại 97 khung `<MySQL>` trên MySQL 8.4, so với khối text trong bài. Mỗi bài từ shop sạch + các `*.mysql.sql` bài nhắc tới; khung nối tiếp, mỗi khung một phiên; "kết nối bằng X" chạy bằng user X; bài 2 bắt đầu khi chưa có shop và nạp dữ liệu ngay sau khung `CREATE DATABASE`. Bỏ phần in lại câu lệnh của `-vv`, `Database changed`, Note 1003 của EXPLAIN. Phần định dạng đầu ra tách ra `scripts/lib/mysql-output.mjs`, dùng chung với `sql.mjs`.
+- Thuộc tính `check` của `<MySQL>`: `estimate` (5 khung EXPLAIN của bài 8, 17: rows/filtered đổi theo thống kê, có khung đổi giữa 11 và 12 qua các lần chạy) và `skip` (10 khung: 07 dung lượng bảng thí nghiệm, 11 hai phiên `data_locks`, 16 binlog/khôi phục/nguồn/bản sao). Chốt an toàn: khung có `SET GLOBAL`/replication mà không `skip` thì báo lỗi (lần chạy thử đầu đã bật super_read_only trên container kiểm tra).
+- Phát hiện: bài 8 khung so sánh khác collation ghi "3 warnings" mà không in hai cảnh báo 1739 (các bài khác đều in cảnh báo) → thêm hai dòng và sửa câu giải thích, nói thêm client gõ tay phải `SHOW WARNINGS`.
+- Kết quả: 87 khung khớp, 10 bỏ qua; 8 lần chạy liền ổn định.
+
 ## 2026-12-12: CI kiểm tra trang so sánh
 - deploy.yml: khởi động `mysql:8.4` (container `hoc-mysql`) ngay sau checkout để chạy song song với npm ci/astro check/validate; trước khi build thì chờ server thật (log "ready for connections … port: 3306", bỏ qua server tạm lúc khởi tạo) rồi chạy `npm run check:so-sanh`. Sai một ô thì không deploy.
 
