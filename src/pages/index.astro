@@ -58,11 +58,78 @@ const rows = await Promise.all(
       Chưa biết SQL thì bắt đầu ở hàng đầu tiên. Hai lộ trình sau dùng chung kiến thức nền đó, học
       cái nào trước cũng được.
     </p>
+
+    <section class="backup" aria-labelledby="backup-title">
+      <h2 id="backup-title">Tiến độ học</h2>
+      <p>
+        Bài đã học và bài tập đã giải chỉ lưu trên trình duyệt này. Lưu thành file để chuyển sang máy
+        khác, hoặc để giữ lại trước khi xóa dữ liệu trình duyệt.
+      </p>
+      <div class="backup-actions">
+        <button type="button" data-export>Tải file tiến độ</button>
+        <label class="backup-import">
+          <input type="file" accept="application/json,.json" data-import />
+          <span>Nạp từ file</span>
+        </label>
+        <button type="button" class="backup-clear" data-clear>Xóa tiến độ</button>
+      </div>
+      <p class="backup-status" data-backup-status role="status" aria-live="polite"></p>
+    </section>
   </main>
 </Base>
 
 <script>
-  import { lastLesson } from '../lib/progress';
+  import { clearProgress, exportProgress, importProgress, lastLesson } from '../lib/progress';
+
+  const status = document.querySelector<HTMLElement>('[data-backup-status]')!;
+  document.querySelector('[data-export]')!.addEventListener('click', () => {
+    const progress = exportProgress();
+    const n = Object.keys(progress).length;
+    if (n === 0) {
+      status.textContent = 'Chưa có tiến độ nào để lưu.';
+      return;
+    }
+    const day = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([JSON.stringify({ app: 'hoc-sql', version: 1, exported: new Date().toISOString(), progress }, null, 1)], {
+      type: 'application/json',
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `hoc-sql-tien-do-${day}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    status.textContent = `Đã lưu ${n} mục tiến độ vào file ${a.download}.`;
+  });
+  document.querySelector<HTMLInputElement>('[data-import]')!.addEventListener('change', async (e) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const n = importProgress(JSON.parse(await file.text()));
+      status.textContent = `Đã nạp ${n} mục tiến độ. Tải lại trang để thấy.`;
+    } catch (err) {
+      status.textContent = `Không nạp được: ${err instanceof Error ? err.message : 'file không đúng định dạng'}.`;
+    }
+    input.value = '';
+  });
+  // Xóa cần bấm hai lần, để không mất tiến độ vì lỡ tay
+  const clear = document.querySelector<HTMLButtonElement>('[data-clear]')!;
+  let armed = 0;
+  clear.addEventListener('click', () => {
+    if (!armed) {
+      clear.textContent = 'Bấm lần nữa để xóa hết';
+      armed = window.setTimeout(() => {
+        armed = 0;
+        clear.textContent = 'Xóa tiến độ';
+      }, 4000);
+      return;
+    }
+    clearTimeout(armed);
+    armed = 0;
+    clearProgress();
+    clear.textContent = 'Xóa tiến độ';
+    status.textContent = 'Đã xóa tiến độ trên trình duyệt này.';
+  });
 
   const last = lastLesson();
   if (last) {
@@ -101,6 +168,36 @@ const rows = await Promise.all(
     color: var(--ink-soft);
   }
   .resume a { font-weight: 600; color: var(--ink); }
+
+  .backup { margin-top: var(--space-7); max-width: 56ch; }
+  .backup h2 { font-size: var(--step-1); margin: 0 0 var(--space-2); }
+  .backup > p { margin: 0 0 var(--space-3); color: var(--ink-soft); }
+  .backup-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .backup-actions button,
+  .backup-import span {
+    display: inline-block;
+    padding: 0.45rem 0.8rem;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius-s);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--step--1);
+    cursor: pointer;
+  }
+  .backup-actions button:hover,
+  .backup-import:hover span { border-color: var(--ink-soft); }
+  .backup-import { position: relative; }
+  .backup-import input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    width: 100%;
+    cursor: pointer;
+  }
+  .backup-import:has(input:focus-visible) span { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .backup-clear { color: var(--warn) !important; }
+  .backup-status { margin: var(--space-2) 0 0; font-size: var(--step--1); color: var(--ink-soft); min-height: 1.4em; }
   .resume a::after { content: ' →'; }
   .home { padding-block: clamp(2.5rem, 7vw, 5.5rem) var(--space-8); }
   h1 {

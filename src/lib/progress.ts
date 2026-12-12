@@ -46,6 +46,52 @@ export function setLast(lesson: LastLesson) {
   set(`last:${lesson.id.split('/')[0]}`, v);
 }
 
+/** Số bài tập đã giải của một bài (khóa `ex:<đường dẫn bài>#…` do Exercise.tsx ghi). */
+export function solvedCount(url: string) {
+  let n = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)!;
+      if (k.startsWith(`ex:${url}#`) && localStorage.getItem(k) === '1') n++;
+    }
+  } catch {
+    /* bỏ qua */
+  }
+  return n;
+}
+
+/** Mọi khóa tiến độ (bài đã học, bài tập đã giải, bài mở gần nhất), để xuất/nhập. */
+const PROGRESS_KEY = /^(done:|ex:|last(:|$))/;
+export function exportProgress(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)!;
+      if (PROGRESS_KEY.test(k)) out[k] = localStorage.getItem(k)!;
+    }
+  } catch {
+    /* bỏ qua */
+  }
+  return out;
+}
+/** Gộp tiến độ từ file vào máy này (không xóa gì đang có). Trả về số khóa đã nạp. */
+export function importProgress(data: unknown): number {
+  if (!data || typeof data !== 'object') throw new Error('File không đúng định dạng');
+  const entries = Object.entries((data as { progress?: unknown }).progress ?? data).filter(
+    ([k, v]) => PROGRESS_KEY.test(k) && typeof v === 'string',
+  ) as [string, string][];
+  if (entries.length === 0) throw new Error('File không có dữ liệu tiến độ');
+  for (const [k, v] of entries) {
+    // Bài mở gần nhất: giữ của máy này nếu đã có
+    if (k.startsWith('last') && get(k) !== null) continue;
+    set(k, v);
+  }
+  return entries.length;
+}
+export function clearProgress() {
+  for (const k of Object.keys(exportProgress())) set(k, null);
+}
+
 /** Gắn class `is-done` cho mọi phần tử có data-lesson-id của bài đã học xong. */
 export function markDone(root: ParentNode = document) {
   root.querySelectorAll<HTMLElement>('[data-lesson-id]').forEach((el) => {

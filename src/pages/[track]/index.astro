@@ -49,6 +49,7 @@ const requires = track.requires.map((id) => trackById(id)!).filter(Boolean);
                     <span class="n">{l.order}</span>
                     <span class="t">{l.title}</span>
                     <span class="d">{entry.data.description}</span>
+                    <span class="ex-count" data-ex-total={(entry.body ?? '').match(/<Exercise\b/g)?.length ?? 0} hidden></span>
                   </a>
                 ) : (
                   <div class="row">
@@ -67,9 +68,18 @@ const requires = track.requires.map((id) => trackById(id)!).filter(Boolean);
 </Base>
 
 <script>
-  import { isDone, lastLesson, markDone } from '../../lib/progress';
+  import { isDone, lastLesson, markDone, solvedCount } from '../../lib/progress';
 
   markDone();
+  // Số bài tập đã giải của từng bài
+  document.querySelectorAll<HTMLAnchorElement>('.lessons a[data-lesson-id]').forEach((a) => {
+    const el = a.querySelector<HTMLElement>('.ex-count')!;
+    const solved = solvedCount(new URL(a.href).pathname);
+    if (solved > 0) {
+      el.textContent = `Đã giải ${solved}/${el.dataset.exTotal} bài tập`;
+      el.hidden = false;
+    }
+  });
   const box = document.querySelector<HTMLElement>('[data-progress]')!;
   const links = [...document.querySelectorAll<HTMLAnchorElement>('.lessons a[data-lesson-id]')];
   const done = links.filter((a) => isDone(a.dataset.lessonId!)).length;
@@ -104,6 +114,7 @@ const requires = track.requires.map((id) => trackById(id)!).filter(Boolean);
     background: linear-gradient(to right, var(--pass-bg) var(--pct, 0%), var(--surface) var(--pct, 0%));
   }
   .progress a { font-weight: 600; }
+  .ex-count { grid-column: 2; font-size: 0.8rem; color: var(--pass); font-weight: 600; }
   .lessons a.is-done .t::after {
     content: '✓' / 'đã học';
     margin-left: var(--space-2);

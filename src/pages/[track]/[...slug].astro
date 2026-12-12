@@ -113,7 +113,7 @@ const { Content } = await render(lesson);
           </svg>
           <span data-finish-text>Đánh dấu đã học xong</span>
         </button>
-        <p>Tiến độ chỉ lưu trên trình duyệt này.</p>
+        <p><span data-ex-solved data-total={(lesson.body ?? '').match(/<Exercise\b/g)?.length ?? 0}></span>Tiến độ chỉ lưu trên trình duyệt này.</p>
       </div>
 
       <nav class="pager" aria-label="Chuyển bài">
@@ -125,7 +125,7 @@ const { Content } = await render(lesson);
 </Base>
 
 <script>
-  import { isDone, markDone, setDone, setLast } from '../../lib/progress';
+  import { isDone, markDone, setDone, setLast, solvedCount } from '../../lib/progress';
 
   const box = document.querySelector<HTMLElement>('[data-finish]')!;
   const btn = box.querySelector<HTMLButtonElement>('[data-finish-btn]')!;
@@ -134,11 +134,17 @@ const { Content } = await render(lesson);
   setLast({ id, url: box.dataset.url!, title: box.dataset.title! });
 
   function sync() {
+    const ex = box.querySelector<HTMLElement>('[data-ex-solved]')!;
+    const solved = solvedCount(location.pathname);
+    ex.textContent = Number(ex.dataset.total) > 0 ? `Đã giải ${solved}/${ex.dataset.total} bài tập. ` : '';
     const done = isDone(id);
     btn.setAttribute('aria-pressed', String(done));
     text.textContent = done ? 'Đã học xong bài này' : 'Đánh dấu đã học xong';
     markDone();
   }
+  // Giải xong một bài tập (Exercise.tsx ghi localStorage) thì cập nhật số đếm khi người học quay lại cuối bài
+  document.addEventListener('visibilitychange', sync);
+  box.addEventListener('pointerenter', sync);
   btn.addEventListener('click', () => {
     setDone(id, !isDone(id));
     sync();
