@@ -14,6 +14,12 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-12: tiến độ bài tập, sao lưu tiến độ, trang so sánh
+- Tiến độ: cuối bài và trang lộ trình hiện "Đã giải x/y bài tập" (đếm khóa `ex:<đường dẫn>#…` mà Exercise ghi).
+- Trang chủ có mục "Tiến độ học": tải file JSON tiến độ, nạp từ file (gộp, không xóa cái đang có; giữ "bài mở gần nhất" của máy này), xóa tiến độ (bấm hai lần).
+- Trang `/so-sanh/`: 18 việc hay gặp viết trên SQLite, PostgreSQL, MySQL, kèm kết quả. Dữ liệu `src/data/so-sanh.ts`; `npm run check:so-sanh` chạy thật cả 54 ô (MySQL qua Docker) và so với `kq` ghi trong file. Phát hiện khi viết: MySQL chỉ cho `->>` sau tên cột, không sau biểu thức `CAST(... AS JSON)`.
+- Thêm link "So sánh" ở header. axe-core: sạch ở cả hai giao diện.
+
 ## 2026-12-11: dọn nợ kỹ thuật (validate, khả năng truy cập, hiệu năng)
 - Validate: kiểm "điều kiện thừa" giờ bỏ qua câu UPDATE/DELETE nằm sẵn trong `starter` (người học không viết) và câu trong transaction kết thúc bằng ROLLBACK (bài cố ý cho thấy nó không để lại gì). Hết 2 cảnh báo basics/30, mysql/14. postgres/06 bài tập 1 đổi sang nhãn "quà tặng", tồn kho từ 30 để cả hai điều kiện đều cần (nhãn "bán chạy" thì mọi sản phẩm đều tồn kho ≥ 80 nên điều kiện tồn kho thừa). Toàn bộ: 0 lỗi, 0 cảnh báo.
 - Khả năng truy cập (axe-core 4.10 trên 6 trang, sáng + tối, cả ô tìm kiếm và ô thực hành sau khi chạy): sạch. Đã sửa:
