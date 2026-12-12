@@ -4468,7 +4468,7 @@
       "columns": [
         "QUERY PLAN"
       ],
-      "rows": 8
+      "rows": 10
     }
   ],
   "postgres/14-explain#af85f96158c3": [
@@ -4523,7 +4523,7 @@
         "QUERY PLAN"
       ],
       "rows": 2,
-      "hash": "d2a029a5c064"
+      "hash": "4fc281dddadc"
     }
   ],
   "postgres/15-index-chuyen-sau#03239f97ec4c": [
@@ -4671,14 +4671,14 @@
         "so_luong"
       ],
       "rows": 3,
-      "hash": "7b5d042d4633"
+      "hash": "9cd5d65e389e"
     },
     {
       "columns": [
         "ma_transaction"
       ],
       "rows": 1,
-      "hash": "b5fff5849d96"
+      "hash": "fc756e0632be"
     },
     {
       "columns": [
@@ -4690,7 +4690,7 @@
         "so_luong"
       ],
       "rows": 3,
-      "hash": "a64a6eae5c37"
+      "hash": "b43be33000c7"
     }
   ],
   "postgres/16-mvcc-isolation#22e316809e77": [
@@ -4713,7 +4713,7 @@
         "so_luong"
       ],
       "rows": 2,
-      "hash": "8ab46879f00d"
+      "hash": "27bea12c4b5e"
     },
     {
       "columns": [
@@ -4724,7 +4724,7 @@
         "so_luong"
       ],
       "rows": 3,
-      "hash": "89fd88f87e65"
+      "hash": "9fe4237cea8e"
     }
   ],
   "postgres/16-mvcc-isolation#9b22672b3ab9": [
@@ -4776,7 +4776,7 @@
         "ma_transaction"
       ],
       "rows": 1,
-      "hash": "ed21357bc64e"
+      "hash": "a883eca4db70"
     },
     {
       "columns": [
@@ -4786,7 +4786,7 @@
         "stock"
       ],
       "rows": 1,
-      "hash": "3d889b2ace2f"
+      "hash": "2dda9da3e708"
     },
     {
       "columns": [
@@ -4796,7 +4796,7 @@
         "stock"
       ],
       "rows": 1,
-      "hash": "f48f08445049"
+      "hash": "4e3a3bdce690"
     }
   ],
   "postgres/17-lock#0354ee62cc30": [
@@ -4805,7 +4805,7 @@
         "ma_transaction"
       ],
       "rows": 1,
-      "hash": "ed21357bc64e"
+      "hash": "a883eca4db70"
     },
     {
       "columns": [
@@ -4815,7 +4815,7 @@
         "xmax"
       ],
       "rows": 2,
-      "hash": "e576478b816c"
+      "hash": "acef6df12692"
     }
   ],
   "postgres/17-lock#04fadebe34a7": [
