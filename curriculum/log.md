@@ -14,6 +14,9 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-12: CI kiểm tra trang so sánh
+- deploy.yml: khởi động `mysql:8.4` (container `hoc-mysql`) ngay sau checkout để chạy song song với npm ci/astro check/validate; trước khi build thì chờ server thật (log "ready for connections … port: 3306", bỏ qua server tạm lúc khởi tạo) rồi chạy `npm run check:so-sanh`. Sai một ô thì không deploy.
+
 ## 2026-12-12: học không cần mạng (service worker)
 - `public/sw.js`: `_astro/*` cache trước (engine PostgreSQL ~5 MB, SQLite chỉ tải một lần); trang, dataset, chỉ mục tìm kiếm lấy mạng trước, giữ bản dự phòng; trang chưa lưu khi mất mạng thì hiện thông báo "Đang không có mạng" (503).
 - Trang chủ, mục "Học không cần mạng": tải sẵn 150 file (24,5 MB trên máy), thanh tiến độ, báo bản offline đã cũ khi có build mới, xóa bản offline. Tải lại chỉ lấy file `_astro` chưa có và dọn file của build cũ.
