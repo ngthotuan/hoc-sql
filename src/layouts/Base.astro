@@ -9,12 +9,19 @@ interface Props {
   title: string;
   description?: string;
   current?: string;
+  /** Trang chưa đủ để đưa lên kết quả tìm kiếm (404) */
+  noindex?: boolean;
 }
 const {
   title,
   description = 'Học SQL từ đầu, rồi đi sâu vào PostgreSQL và MySQL. Viết và chạy SQL ngay trên trình duyệt.',
   current,
+  noindex = false,
 } = Astro.props;
+// Địa chỉ tuyệt đối cho thẻ chia sẻ; chỉ có khi build với SITE_URL (CI). Local thì bỏ qua.
+const site = Astro.site;
+const canonical = site ? new URL(Astro.url.pathname, site).href : undefined;
+const ogImage = site ? new URL(withBase('/og.png'), site).href : undefined;
 ---
 
 <!doctype html>
@@ -27,6 +34,18 @@ const {
     <meta name="theme-color" content="#10161f" media="(prefers-color-scheme: dark)" />
     <link rel="icon" href={withBase("/favicon.svg")} type="image/svg+xml" />
     <title>{title}</title>
+    {noindex && <meta name="robots" content="noindex" />}
+    {canonical && !noindex && <link rel="canonical" href={canonical} />}
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="vi_VN" />
+    <meta property="og:site_name" content="Học SQL" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {canonical && <meta property="og:url" content={canonical} />}
+    {ogImage && <meta property="og:image" content={ogImage} />}
+    {ogImage && <meta property="og:image:width" content="1200" />}
+    {ogImage && <meta property="og:image:height" content="630" />}
+    <meta name="twitter:card" content="summary_large_image" />
     <!-- Đặt giao diện trước khi vẽ trang để không bị nháy màu -->
     <script is:inline>
       try {

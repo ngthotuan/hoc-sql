@@ -1,0 +1,49 @@
+---
+// GitHub Pages trả file này cho mọi đường dẫn không có trong trang.
+import Base from '../layouts/Base.astro';
+import { tracks } from '../data/tracks';
+import { withBase } from '../lib/url';
+---
+
+<Base title="Không tìm thấy trang | Học SQL" noindex>
+  <main id="main" class="wrap nf">
+    <p class="code" aria-hidden="true">SELECT * FROM trang WHERE url = …;<br /><span>(0 hàng)</span></p>
+    <h1>Không tìm thấy trang này</h1>
+    <p>Đường dẫn có thể đã gõ sai, hoặc bài học đã đổi tên. Bạn thử một trong các chỗ dưới đây:</p>
+    <ul>
+      <li><a href={withBase('/')}>Trang chủ</a></li>
+      {tracks.map((t) => <li><a href={withBase(`/${t.id}/`)}>{t.name}</a></li>)}
+      <li><a href={withBase('/tra-cuu/')}>Tra cứu từ khóa</a></li>
+      <li><a href={withBase('/so-sanh/')}>So sánh SQLite, PostgreSQL, MySQL</a></li>
+    </ul>
+    <p class="hint">Hoặc bấm phím <kbd>/</kbd> để tìm trong nội dung các bài.</p>
+  </main>
+</Base>
+
+<style>
+  .nf { padding-block: clamp(2.5rem, 8vw, 5rem) var(--space-8); max-width: 44rem; }
+  .code {
+    font-family: var(--font-code);
+    font-size: var(--step--1);
+    color: var(--ink-soft);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-m);
+    padding: var(--space-3) var(--space-4);
+    margin: 0 0 var(--space-5);
+    overflow-wrap: anywhere;
+  }
+  .code span { color: var(--ink-faint); }
+  h1 { font-size: var(--step-3); letter-spacing: -0.02em; line-height: 1.15; margin: 0 0 var(--space-3); }
+  ul { padding-left: 1.3rem; margin: var(--space-3) 0 var(--space-5); }
+  li { padding-block: 0.2rem; }
+  .hint { color: var(--ink-soft); }
+  kbd {
+    font-family: var(--font-code);
+    font-size: 0.85em;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius-s);
+    padding: 0.05em 0.4em;
+    background: var(--surface);
+  }
+</style>
