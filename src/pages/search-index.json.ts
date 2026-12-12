@@ -4,6 +4,8 @@ import { getCollection, render } from 'astro:content';
 import syllabus from '../../curriculum/syllabus.json';
 import { trackById } from '../data/tracks';
 import { trackOf, urlOf, type Lesson } from '../lib/lessons';
+import { withBase } from '../lib/url';
+import { rows as compareRows } from '../data/so-sanh';
 
 export interface SearchRow {
   /** đường dẫn (kèm #mục) */
@@ -67,5 +69,24 @@ export async function GET() {
       rows.push({ u: s.slug ? `${url}#${s.slug}` : url, t, h: s.h, k: track, x: plain(s.lines.join(' ')) });
     }
   }
+
+  // Trang so sánh: mỗi việc một hàng; chữ gồm câu giải thích và tên hàm/từ khóa trong các câu SQL
+  // (để tìm STRING_AGG, DATEDIFF… cũng ra). Tên trang không chứa "SQLite"/"MySQL" để không lấn kết quả bài học.
+  const COMMON = new Set(['SELECT', 'FROM', 'WHERE', 'AND', 'INTO', 'VALUES', 'LIMIT', 'NULL', 'NOT', 'TEXT', 'INT', 'INTEGER', 'KEY', 'PRIMARY', 'TABLE', 'CREATE']);
+  for (const r of compareRows) {
+    const words = new Set(
+      Object.values(r.cells)
+        .flatMap((c) => c.sql.match(/\b[A-Z][A-Z_]{2,}\b|->>|\|\|/g) ?? [])
+        .filter((w) => !COMMON.has(w)),
+    );
+    rows.push({ u: withBase(`/so-sanh/#${r.id}`), t: 'So sánh ba hệ quản trị', h: r.topic, k: 'So sánh', x: `${r.gist} ${[...words].join(' ')}` });
+  }
+  rows.push({
+    u: withBase('/tra-cuu/'),
+    t: 'Tra cứu từ khóa',
+    h: '',
+    k: 'Tra cứu',
+    x: 'Bảng tra mọi từ khóa, hàm và câu lệnh SQL trong khóa học, kèm link tới bài dạy nó.',
+  });
   return new Response(JSON.stringify(rows), { headers: { 'Content-Type': 'application/json' } });
 }
