@@ -14,6 +14,17 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-12: nâng PGlite 0.5.17 → 0.6.3 (PostgreSQL 18.7 → 19.0)
+- So toàn bộ đầu ra (cột, giá trị, notice, lỗi, EXPLAIN đã che thời gian) của 290 playground/bài tập PostgreSQL trên hai bản: 12 khác, trong đó 3 là nhiễu (UUID, now(), thời gian trigger). Snapshot của validate chỉ lưu số hàng nên không bắt được phần lớn các thay đổi này.
+- Sửa bài theo PostgreSQL 19:
+  - postgres/01: chuỗi `VERSION()` 19.0.
+  - postgres/16, 17: mã transaction 752/753/754 → 662/663/664; `PG_CURRENT_SNAPSHOT()` `663:663:`. Đo trong trình duyệt, khớp Node.
+  - postgres/24: lỗi đổi thành `PRIMARY KEY constraint on partitioned table must include all partitioning columns`.
+  - postgres/14: kế hoạch có index giờ gom nhóm sớm (eager aggregation): `Partial GroupAggregate` trên index trước `Merge Join` (rows=12), `Finalize HashAggregate` ở trên, chi phí 9.21; viết lại đoạn giải thích, thêm thuật ngữ vào glossary và recap.
+- Reviewer bắt thêm một chỗ không nằm trong playground: `Heap Fetches: 5` → `1` (bài 14). PostgreSQL 19 ghi trang vào visibility map khi đọc ghé trang (chạy lại ra 0; PG18 luôn 5). Sửa bài 14, 15 (câu về visibility map, callout bỏ VACUUM vẫn ra Bitmap Heap Scan 42.16 ở cả hai bản), 16. lesson-reviewer: PASS.
+- Thử các khẳng định "PostgreSQL không có…" (STRFTIME, IIF/IF, LIMIT k,n, ROUND(real, n), DISTINCT + ORDER BY, cấu hình FTS tiếng Việt): vẫn đúng trên 19.
+- Engine ~5,4 MB nén (wasm 3,4 + data 1,9), dòng "khoảng 5 MB" giữ nguyên. Validate, check:so-sanh, astro check: sạch.
+
 ## 2026-12-12: CI kiểm lại kết quả mẫu của lộ trình MySQL
 - `scripts/check-mysql-lessons.mjs` (`npm run check:mysql`): chạy lại 97 khung `<MySQL>` trên MySQL 8.4, so với khối text trong bài. Mỗi bài từ shop sạch + các `*.mysql.sql` bài nhắc tới; khung nối tiếp, mỗi khung một phiên; "kết nối bằng X" chạy bằng user X; bài 2 bắt đầu khi chưa có shop và nạp dữ liệu ngay sau khung `CREATE DATABASE`. Bỏ phần in lại câu lệnh của `-vv`, `Database changed`, Note 1003 của EXPLAIN. Phần định dạng đầu ra tách ra `scripts/lib/mysql-output.mjs`, dùng chung với `sql.mjs`.
 - Thuộc tính `check` của `<MySQL>`: `estimate` (5 khung EXPLAIN của bài 8, 17: rows/filtered đổi theo thống kê, có khung đổi giữa 11 và 12 qua các lần chạy) và `skip` (10 khung: 07 dung lượng bảng thí nghiệm, 11 hai phiên `data_locks`, 16 binlog/khôi phục/nguồn/bản sao). Chốt an toàn: khung có `SET GLOBAL`/replication mà không `skip` thì báo lỗi (lần chạy thử đầu đã bật super_read_only trên container kiểm tra).
