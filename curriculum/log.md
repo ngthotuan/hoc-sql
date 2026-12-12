@@ -14,6 +14,12 @@ Nhật ký giúp lần viết sau nắm được bối cảnh: đã quyết đ�
 
 ---
 
+## 2026-12-12: học không cần mạng (service worker)
+- `public/sw.js`: `_astro/*` cache trước (engine PostgreSQL ~5 MB, SQLite chỉ tải một lần); trang, dataset, chỉ mục tìm kiếm lấy mạng trước, giữ bản dự phòng; trang chưa lưu khi mất mạng thì hiện thông báo "Đang không có mạng" (503).
+- Trang chủ, mục "Học không cần mạng": tải sẵn 150 file (24,5 MB trên máy), thanh tiến độ, báo bản offline đã cũ khi có build mới, xóa bản offline. Tải lại chỉ lấy file `_astro` chưa có và dọn file của build cũ.
+- Lỗi gặp khi thử: `astro preview` trả `Vary: Origin`, font và module script gửi `Origin` nên `cache.match` trượt khi offline → thêm `ignoreVary: true`.
+- Thử bằng Playwright: tải bản offline, tắt mạng, mở bài postgres/11 chưa từng mở, chạy CTE đệ quy ra 1..5; basics/02 chạy SQLite; trang lạ ra 503 thông báo offline. axe sạch.
+
 ## 2026-12-12: 404, thẻ chia sẻ, sitemap, tìm kiếm, cập nhật thư viện
 - Trang 404 (`src/pages/404.astro`, noindex): link về trang chủ, các lộ trình, tra cứu, so sánh; gợi ý phím `/`.
 - Base.astro: canonical, Open Graph, twitter:card. Ảnh xem trước `public/og.png` (1200×630, font và màu của trang; câu ví dụ trả đúng 4 hàng trên shop). Chỉ có địa chỉ tuyệt đối khi build với SITE_URL.
